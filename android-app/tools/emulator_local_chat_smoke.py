@@ -249,11 +249,11 @@ def reviewed_facts():
     return records
 
 
-def scroll_dialog(root):
+def scroll_content(root):
     scrollable = [n for n in nodes(root) if n.get("scrollable") == "true"]
-    assert scrollable, "Dialog content is unavailable and cannot be scrolled"
+    assert scrollable, "Required UI content is unavailable and cannot be scrolled"
     points = [int(x) for x in re.findall(r"-?\d+", scrollable[-1].get("bounds", ""))]
-    assert len(points) == 4 and points[3] - points[1] > 80, "Invalid dialog scroll bounds"
+    assert len(points) == 4 and points[3] - points[1] > 80, "Invalid content scroll bounds"
     x = (points[0] + points[2]) // 2
     inset = min(60, (points[3] - points[1]) // 4)
     adb("shell", "input", "swipe", str(x), str(points[3] - inset), str(x), str(points[1] + inset), "350")
@@ -267,7 +267,7 @@ def dialog_control(text):
         except AssertionError:
             if attempt == 7:
                 raise
-            scroll_dialog(root)
+            scroll_content(root)
     raise AssertionError(f"Dialog control unavailable: {text!r}")
 
 
@@ -283,7 +283,7 @@ def inspect_model_input(question, fact):
             prompt = candidates[-1]
             break
         if attempt < 7:
-            scroll_dialog(root)
+            scroll_content(root)
             root = hierarchy()
     assert prompt is not None, "Exact submitted prompt absent from Model input dialog"
     assert fact in prompt, "Actual submitted prompt omitted the saved reviewed fact"
@@ -296,6 +296,23 @@ def inspect_model_input(question, fact):
 def assert_no_model_input(root):
     assert control(root, "Model input").get("enabled") == "false", "Previous model input snapshot survived restart/clear"
     assert not has_text(root, SUBMITTED) and not has_text(root, "Exact prompt"), "Previous input dialog restored"
+
+
+def inspect_reference_reply(root, reference, answer):
+    # The latest LazyColumn item begins with a tall reference card. Verify its
+    # literal content, then scroll to the separately labelled generated reply.
+    required = {"Reviewed reference", reference["fact"], "Source: " + reference["source"], "Model reply"}
+    seen = set()
+    for attempt in range(8):
+        seen.update(label(n) for n in nodes(root) if label(n))
+        if required <= seen and has_text(root, answer.strip()):
+            print("UI PASS: literal reviewed fact/source and separate Model reply displayed", flush=True)
+            return root
+        if attempt < 7:
+            scroll_content(root)
+            root = hierarchy()
+    raise AssertionError(f"Reference/reply UI incomplete; missing={sorted(required - seen)!r}; "
+                         f"actual answer visible={has_text(root, answer.strip())}")
 
 
 def history():
@@ -338,7 +355,7 @@ def window_holds_screen():
     return False
 
 
-def generate(message, expected_pairs, expected_answer, timeout):
+def generate(message, expected_pairs, expected_answer, timeout, *, reviewed_reference=None, semantic_failures=None):
     type_draft(message)
     send = control(hierarchy(), "Send")
     assert send.get("enabled") == "true", "Send unexpectedly disabled"
@@ -356,10 +373,20 @@ def generate(message, expected_pairs, expected_answer, timeout):
             answer = saved[-1][1]
             assert saved[-1][0] is False and answer.strip(), "No actual assistant-role output"
             assert answer not in (FIRST, SECOND), "Prompt echoed instead of an answer"
-            assert re.fullmatch(r"\s*" + re.escape(expected_answer) + r"[.!]?\s*", answer, re.IGNORECASE), f"Unexpected generated answer: {answer!r}"
-            assert has_text(root, answer.strip()), "Generated assistant output not displayed in UI"
+            correct = bool(re.fullmatch(r"\s*" + re.escape(expected_answer) + r"[.!]?\s*", answer, re.IGNORECASE))
+            if not correct:
+                failure = f"question={message!r}; expected={expected_answer!r}; actual={answer!r}"
+                if semantic_failures is None:
+                    raise AssertionError("Unexpected generated answer: " + failure)
+                semantic_failures.append(failure)
+                print("SEMANTIC FAIL (retained for final nonzero result):", failure, flush=True)
+            if reviewed_reference is not None:
+                root = inspect_reference_reply(root, reviewed_reference, answer)
+            else:
+                assert has_text(root, answer.strip()), "Generated assistant output not displayed in UI"
             assert not field(root).get("text", ""), "Successful send did not clear draft"
-            print(f"INFERENCE PASS: turn {expected_pairs}, assistant={answer!r}", flush=True)
+            outcome = "PASS" if correct else "COMPLETED WITH SEMANTIC FAILURE"
+            print(f"INFERENCE {outcome}: turn {expected_pairs}, assistant={answer!r}", flush=True)
             print(f"SCREEN-AWAKE observation: busy={observed_busy}, hold_flag={observed_awake}; "
                   "informational, not a screen/power-button guarantee", flush=True)
             return saved
@@ -450,14 +477,17 @@ def main():
     assert not any(has_text(root, text.strip()) for _, text in completed), "Cleared chat restored on screen"
     assert read_fact_prefs()["records"] == initial_fact_state, "Reviewed facts changed after cleared-chat restart"
     assert_no_model_input(root)
-    primary = generate(COSMIC_PRIMARY, 1, "space", args.generation_timeout)
+    semantic_failures = []
+    primary = generate(COSMIC_PRIMARY, 1, "space", args.generation_timeout,
+                       reviewed_reference=initial_facts[0], semantic_failures=semantic_failures)
     inspect_model_input(COSMIC_PRIMARY, initial_facts[0]["fact"])
     adb("shell", "am", "force-stop", APP)
     root = launch()
     assert history() == primary, "Cosmic-ray exchange did not survive restart"
     assert read_fact_prefs()["records"] == initial_fact_state, "Reviewed facts changed after actual inference/restart"
     assert_no_model_input(root)
-    generate(COSMIC_SECONDARY, 2, "secondary", args.generation_timeout)
+    generate(COSMIC_SECONDARY, 2, "secondary", args.generation_timeout,
+             reviewed_reference=initial_facts[0], semantic_failures=semantic_failures)
     tap(control(hierarchy(), "Saved facts (1)"))
     wait_ui(lambda r: has_text(r, "Saved facts"), "saved facts review opened")
     tap(dialog_control("Remove"))
@@ -472,6 +502,9 @@ def main():
     assert reviewed_facts() == [] and read_fact_prefs()["records"] == empty_fact_state, "Explicitly empty facts were reseeded after restart"
     assert_no_model_input(root)
     assert adb("shell", "settings", "get", "global", "airplane_mode_on") == "1"
+    print("PERSISTENCE/UI PASS: reviewed reference display, exact input preview, independent facts, "
+          "chat clear/restarts and persistent fact removal verified", flush=True)
+    assert not semantic_failures, "Actual Qwen semantic failures:\n" + "\n".join(semantic_failures)
     print("LOCAL CHAT SMOKE PASS: actual offline inference/followup, saved history/draft, independent reviewed facts, "
           "native-input preview, restart/clear and persistent fact removal", flush=True)
 

@@ -69,6 +69,7 @@ private data class ModelInputSnapshot(
     val facts: List<ReviewedFact>,
     val historyLines: Int?
 )
+private data class ReplyReference(val responseId: Int, val facts: List<ReviewedFact>)
 
 class MainActivity : ComponentActivity() {
     private val generationStop = AtomicBoolean(false)
@@ -129,6 +130,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
     var showFacts by remember { mutableStateOf(false) }
     var showInput by remember { mutableStateOf(false) }
     var inputSnapshot by remember { mutableStateOf<ModelInputSnapshot?>(null) }
+    var replyReference by remember { mutableStateOf<ReplyReference?>(null) }
     val restored = remember { ChatHistoryCodec.decode(prefs.getString("chat_history", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
@@ -206,6 +208,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
         if (resume && (prior == null || draft.isNotBlank())) return
         val typed = if (resume) "Continue" else draft.trim()
         if (typed.isEmpty() || busy || !ready) return
+        replyReference = null
         if (typed.length > 16384) { status = "Message is too long. Shorten it before generating."; return }
         val selected = model ?: return
         val sourceLabel = if (prior != null) prior.label else if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
@@ -245,8 +248,15 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
             val response = withContext(Dispatchers.Default) {
                 withVerifiedModel(context, selected, stop) { modelPath ->
                     verifiedAt = android.os.SystemClock.elapsedRealtime()
-                    nativeCalled.set(true)
-                    GenerationResult.parse(LocalEngine.generate(modelPath, promptBytes, stop))
+                    val generated = try {
+                        nativeCalled.set(true)
+                        LocalEngine.generate(modelPath, promptBytes, stop)
+                    } catch (e: LinkageError) {
+                        // Loading the library or resolving the JNI method failed before entry.
+                        nativeCalled.set(false)
+                        throw e
+                    }
+                    GenerationResult.parse(generated)
                 }
             }
             if (!stop.get()) {
@@ -262,6 +272,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                     check(messages.isNotEmpty() && !messages.last().fromHuman)
                     messages[messages.lastIndex] = ChatLine(nextId++, display, false)
                 }
+                replyReference = ReplyReference(messages.last().id, snapshot.facts.toList())
                 val chunks = (prior?.chunks ?: 0) + 1
                 if (ReplyRepetition.detected(combined)) {
                     finishNotice = "Repeated text detected. Continuation paused; ask a focused new question. Answer retained for review."
@@ -323,6 +334,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                     messages.clear()
                     draft = ""
                     inputSnapshot = null
+                    replyReference = null
                     showInput = false
                     prefs.edit().remove("chat_history").remove("chat_draft").commit()
                     status = "Chat cleared"
@@ -402,23 +414,46 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(messages, key = { it.id }) { line ->
-                    Row(
+                    val reference = replyReference?.takeIf {
+                        !line.fromHuman && it.responseId == line.id && it.facts.isNotEmpty()
+                    }
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Card(
+                        if (reference != null) Card(
                             modifier = Modifier.fillMaxWidth(0.88f),
-                            shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
-                                contentColor = readableText
+                                containerColor = Color(0xFF233C36), contentColor = readableText
                             )
                         ) {
-                            Text(
-                                line.content,
-                                modifier = Modifier.padding(12.dp),
-                                color = readableText
-                            )
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Reviewed reference", style = MaterialTheme.typography.labelLarge)
+                                reference.facts.forEach { fact ->
+                                    Text(fact.fact)
+                                    Text("Source: ${fact.source}", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text("Supplied for this reply. The model can still make mistakes.",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
+                        ) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(0.88f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
+                                    contentColor = readableText
+                                )
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (reference != null) Text("Model reply", style = MaterialTheme.typography.labelLarge)
+                                    Text(line.content, color = readableText)
+                                }
+                            }
                         }
                     }
                 }
