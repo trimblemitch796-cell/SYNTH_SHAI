@@ -18,9 +18,9 @@ android {
         applicationId = "org.tuuwanasavi.synthshai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.3.8-repetition-repair"
-        applicationIdSuffix = ".localchat.optimized037"
+        versionCode = 15
+        versionName = "0.3.9-corrections"
+        applicationIdSuffix = ".localchat.corrections039"
         ndk { abiFilters += shaiAbi }
         externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -47,6 +47,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -63,6 +64,8 @@ dependencies {
 val sourceInputs = listOf(
     "src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt",
     "src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt",
+    "src/main/java/org/tuuwanasavi/synthshai/ChatPrompt.kt",
+    "src/main/java/org/tuuwanasavi/synthshai/ReviewedFacts.kt",
     "src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt",
     "src/main/cpp/chat.cpp"
 )

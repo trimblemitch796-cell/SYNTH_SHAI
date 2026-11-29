@@ -4,7 +4,7 @@ import java.security.MessageDigest
 
 /** Only packaged build inputs are readable. No filesystem or model-selected paths. */
 internal object SourceReader {
-    val files = listOf("LocalEngine.kt", "ChatHistoryCodec.kt", "MainActivity.kt", "chat.cpp")
+    val files = listOf("LocalEngine.kt", "ChatHistoryCodec.kt", "ChatPrompt.kt", "ReviewedFacts.kt", "MainActivity.kt", "chat.cpp")
     const val pageSize = 700
     fun verify(name: String, bytes: ByteArray, expectedHash: String): String {
         require(name in files) { "Source is not included in this build." }
