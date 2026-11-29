@@ -63,6 +63,13 @@ private val secondaryText = Color(0xFFCEDCF0)
 private const val maxChatLines = 120
 
 private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean)
+private data class ModelInputSnapshot(
+    val text: String,
+    val sent: Boolean,
+    val facts: List<ReviewedFact>,
+    val historyLines: Int?
+)
+private data class ReplyReference(val responseId: Int, val facts: List<ReviewedFact>)
 
 class MainActivity : ComponentActivity() {
     private val generationStop = AtomicBoolean(false)
@@ -97,6 +104,33 @@ class MainActivity : ComponentActivity() {
 private fun ShaiOfflineScreen(stop: AtomicBoolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
+    val factsPrefs = remember { context.getSharedPreferences("reviewed_facts", 0) }
+    val initialFacts = remember {
+        runCatching {
+            if (factsPrefs.contains("records")) {
+                ReviewedFacts.decode(requireNotNull(factsPrefs.getString("records", null)) {
+                    "Saved reviewed facts are unavailable."
+                })
+            } else {
+                val seed = context.assets.open("reviewed_facts.tsv").bufferedReader().use { it.readText() }
+                val records = ReviewedFacts.seed(seed)
+                check(factsPrefs.edit().putString("records", ReviewedFacts.encode(records)).commit()) {
+                    "Could not save the initial reviewed facts."
+                }
+                records
+            }
+        }
+    }
+    val reviewedFacts = remember { mutableStateListOf<ReviewedFact>().apply {
+        addAll(initialFacts.getOrDefault(emptyList()))
+    } }
+    var factsWarning by remember { mutableStateOf(initialFacts.exceptionOrNull()?.let {
+        "Saved facts unavailable: ${it.message ?: "could not read local records"}"
+    }.orEmpty()) }
+    var showFacts by remember { mutableStateOf(false) }
+    var showInput by remember { mutableStateOf(false) }
+    var inputSnapshot by remember { mutableStateOf<ModelInputSnapshot?>(null) }
+    var replyReference by remember { mutableStateOf<ReplyReference?>(null) }
     val restored = remember { ChatHistoryCodec.decode(prefs.getString("chat_history", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
@@ -174,28 +208,35 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
         if (resume && (prior == null || draft.isNotBlank())) return
         val typed = if (resume) "Continue" else draft.trim()
         if (typed.isEmpty() || busy || !ready) return
+        replyReference = null
         if (typed.length > 16384) { status = "Message is too long. Shorten it before generating."; return }
         val selected = model ?: return
         val sourceLabel = if (prior != null) prior.label else if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
-        val prompt = if (prior != null) prior.nextPrompt() else if (sourceMode) {
-            try {
-                SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
-            } catch (e: Exception) {
-                status = e.message ?: "Source unavailable; no answer generated."
-                return
+        var prepared: PreparedChatPrompt? = null
+        val prompt = try {
+            when {
+                prior != null -> prior.nextPrompt()
+                sourceMode -> SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
+                else -> {
+                    val result = ChatPrompt.build(typed,
+                        messages.map { StoredChatLine(it.fromHuman, it.content) }, reviewedFacts.toList())
+                    prepared = result
+                    result.text
+                }
             }
-        } else buildString {
-            append("<|im_start|>system\nYou are SHAI, a helpful offline text companion. Answer briefly in complete sentences.<|im_end|>\n")
-            fun turn(role: String, text: String) {
-                append("<|im_start|>").append(role).append('\n')
-                append(text.replace("<|", "< |")).append("<|im_end|>\n")
-            }
-            // Keep only complete recent exchanges. Native code enforces the token limit.
-            messages.takeLast(4).forEach { turn(if (it.fromHuman) "user" else "assistant", it.content) }
-            turn("user", typed)
-            append("<|im_start|>assistant\n")
+        } catch (e: Exception) {
+            status = e.message ?: "Input unavailable; no answer generated."
+            return
         }
         if (prompt.length > 32768) { status = "Conversation is too long. Clear chat or shorten the message."; return }
+        val promptBytes = prompt.encodeToByteArray()
+        val snapshot = ModelInputSnapshot(
+            promptBytes.decodeToString(), false,
+            if (prior != null) inputSnapshot?.facts.orEmpty() else prepared?.facts.orEmpty(),
+            if (prior != null) inputSnapshot?.historyLines else prepared?.historyLines
+        )
+        inputSnapshot = snapshot
+        val nativeCalled = AtomicBoolean(false)
         continuation = null
         finishNotice = ""
         runWork("Generating on this phone…") {
@@ -207,7 +248,15 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
             val response = withContext(Dispatchers.Default) {
                 withVerifiedModel(context, selected, stop) { modelPath ->
                     verifiedAt = android.os.SystemClock.elapsedRealtime()
-                    GenerationResult.parse(LocalEngine.generate(modelPath, prompt.encodeToByteArray(), stop))
+                    val generated = try {
+                        nativeCalled.set(true)
+                        LocalEngine.generate(modelPath, promptBytes, stop)
+                    } catch (e: LinkageError) {
+                        // Loading the library or resolving the JNI method failed before entry.
+                        nativeCalled.set(false)
+                        throw e
+                    }
+                    GenerationResult.parse(generated)
                 }
             }
             if (!stop.get()) {
@@ -223,6 +272,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                     check(messages.isNotEmpty() && !messages.last().fromHuman)
                     messages[messages.lastIndex] = ChatLine(nextId++, display, false)
                 }
+                replyReference = ReplyReference(messages.last().id, snapshot.facts.toList())
                 val chunks = (prior?.chunks ?: 0) + 1
                 if (ReplyRepetition.detected(combined)) {
                     finishNotice = "Repeated text detected. Continuation paused; ask a focused new question. Answer retained for review."
@@ -238,6 +288,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                 }
             }
             } finally {
+                inputSnapshot = snapshot.copy(sent = nativeCalled.get())
                 prefs.edit().remove("generation_started").remove("generation_pid").apply()
             }
         }
@@ -262,7 +313,7 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                 color = readableText
             )
             Text(
-                "ON-DEVICE AI  •  144 HOLD  •  Recent chat saved locally",
+                "${BuildConfig.VERSION_NAME}  •  ON-DEVICE AI  •  144 HOLD  •  Recent chat saved locally",
                 style = MaterialTheme.typography.labelMedium,
                 color = Color(0xFFB8D6FF)
             )
@@ -277,8 +328,56 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
                 if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { continuation = null; finishNotice = ""; messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
+                if (!busy && (messages.isNotEmpty() || inputSnapshot != null)) Button(onClick = {
+                    continuation = null
+                    finishNotice = ""
+                    messages.clear()
+                    draft = ""
+                    inputSnapshot = null
+                    replyReference = null
+                    showInput = false
+                    prefs.edit().remove("chat_history").remove("chat_draft").commit()
+                    status = "Chat cleared"
+                }) { Text("Clear chat") }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = !busy, onClick = { showFacts = true }) {
+                    Text("Saved facts (${reviewedFacts.size})")
+                }
+                TextButton(enabled = !busy && inputSnapshot != null, onClick = { showInput = true }) {
+                    Text("Model input")
+                }
+            }
+            if (factsWarning.isNotEmpty()) Text(factsWarning, style = MaterialTheme.typography.labelSmall)
+            if (showFacts && !busy) ReviewedFactsDialog(
+                facts = reviewedFacts.toList(),
+                warning = factsWarning,
+                onSave = { records ->
+                    try {
+                        val encoded = ReviewedFacts.encode(records)
+                        check(factsPrefs.edit().putString("records", encoded).commit()) {
+                            "Could not save reviewed facts. Try again."
+                        }
+                        reviewedFacts.clear()
+                        reviewedFacts.addAll(records)
+                        factsWarning = ""
+                        continuation = null
+                        finishNotice = ""
+                        null
+                    } catch (e: Exception) {
+                        (e.message ?: "Could not save reviewed facts.").also { factsWarning = it }
+                    }
+                },
+                onDismiss = { showFacts = false }
+            )
+            val inspectedInput = inputSnapshot
+            if (showInput && !busy && inspectedInput != null) ModelInputDialog(
+                text = inspectedInput.text,
+                sent = inspectedInput.sent,
+                facts = inspectedInput.facts,
+                historyLines = inspectedInput.historyLines,
+                onDismiss = { showInput = false }
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(enabled = !busy, onClick = { continuation = null; finishNotice = ""; sourceMode = !sourceMode }) {
                     Text(if (sourceMode) "Read my code: ON" else "Read my code: OFF")
@@ -315,23 +414,46 @@ private fun ShaiOfflineScreen(stop: AtomicBoolean) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(messages, key = { it.id }) { line ->
-                    Row(
+                    val reference = replyReference?.takeIf {
+                        !line.fromHuman && it.responseId == line.id && it.facts.isNotEmpty()
+                    }
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Card(
+                        if (reference != null) Card(
                             modifier = Modifier.fillMaxWidth(0.88f),
-                            shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
-                                contentColor = readableText
+                                containerColor = Color(0xFF233C36), contentColor = readableText
                             )
                         ) {
-                            Text(
-                                line.content,
-                                modifier = Modifier.padding(12.dp),
-                                color = readableText
-                            )
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Reviewed reference", style = MaterialTheme.typography.labelLarge)
+                                reference.facts.forEach { fact ->
+                                    Text(fact.fact)
+                                    Text("Source: ${fact.source}", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text("Supplied for this reply. The model can still make mistakes.",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
+                        ) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(0.88f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
+                                    contentColor = readableText
+                                )
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (reference != null) Text("Model reply", style = MaterialTheme.typography.labelLarge)
+                                    Text(line.content, color = readableText)
+                                }
+                            }
                         }
                     }
                 }

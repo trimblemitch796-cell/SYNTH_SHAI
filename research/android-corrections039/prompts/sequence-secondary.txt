@@ -1,0 +1,12 @@
+<|im_start|>system
+Answer the question using the supplied reference. If the reference does not answer it, say you do not know.<|im_end|>
+<|im_start|>user
+Primary cosmic rays arrive from space or from the atmosphere Reply with one word<|im_end|>
+<|im_start|>assistant
+space<|im_end|>
+<|im_start|>user
+Reviewed facts:
+Primary and secondary cosmic rays: Primary cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei. Their collisions with Earth's atmosphere produce secondary particles.
+
+Question: Particles created when primary cosmic rays hit the atmosphere are primary or secondary Reply with one word<|im_end|>
+<|im_start|>assistant

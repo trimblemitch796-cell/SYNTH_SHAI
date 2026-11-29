@@ -84,6 +84,48 @@ jobs:
       - name: Verify effective inference optimization
         run: python3 android-app/tools/check_native_optimization.py
 
+      - name: Verify APK identity, signature and native ABI
+        run: |
+          set -eu
+          APK=android-app/app/build/outputs/apk/debug/app-debug.apk
+          BUILD_TOOLS="${ANDROID_HOME:?Android SDK missing on runner}/build-tools/35.0.0"
+          mkdir -p deliverables/android-diagnostics
+          "$BUILD_TOOLS/aapt" dump badging "$APK" > deliverables/android-diagnostics/APK_BADGING.txt
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" > deliverables/android-diagnostics/APK_SIGNATURE.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import zipfile
+
+          evidence = Path("deliverables/android-diagnostics")
+          badging = (evidence / "APK_BADGING.txt").read_text()
+          package = next(line for line in badging.splitlines() if line.startswith("package: "))
+          fields = dict(re.findall(r"(\w+)='([^']*)'", package))
+          expected = {
+              "name": "org.tuuwanasavi.synthshai.localchat.corrections039",
+              "versionCode": "15",
+              "versionName": "0.3.9-corrections",
+          }
+          for key, value in expected.items():
+              if fields.get(key) != value:
+                  raise SystemExit(f"Unexpected APK {key}: {fields.get(key)!r}")
+          if "sdkVersion:'26'" not in badging.splitlines():
+              raise SystemExit("Unexpected APK minimum SDK")
+          if "application-label:'SHAI 0.3.9 Corrections'" not in badging.splitlines():
+              raise SystemExit("Unexpected APK launcher label")
+          forbidden = ("android.permission.INTERNET", "android.permission.RECORD_AUDIO", "android.permission.CAMERA")
+          if any(permission in badging for permission in forbidden):
+              raise SystemExit("Unexpected sensitive permission in packaged APK")
+          with zipfile.ZipFile("android-app/app/build/outputs/apk/debug/app-debug.apk") as apk:
+              libraries = sorted(name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so"))
+          if not libraries or {name.split('/')[1] for name in libraries} != {"arm64-v8a"}:
+              raise SystemExit("Expected only ARM64 native libraries")
+          if "lib/arm64-v8a/libshai_local.so" not in libraries:
+              raise SystemExit("Missing SHAI native runtime")
+          (evidence / "APK_NATIVE_LIBRARIES.txt").write_text("\n".join(libraries) + "\n")
+          print("Verified APK package, version, minimum SDK, launcher, permission exclusions and ARM64 runtime.")
+          PY
+
       - name: Package diagnostic APK and source evidence
         env:
           SOURCE_SHA: ${{ github.sha }}
@@ -92,7 +134,7 @@ jobs:
           mkdir -p deliverables/android-diagnostics
           cp android-app/app/build/outputs/apk/debug/app-debug.apk deliverables/android-diagnostics/
           find android-app/app/.cxx -name compile_commands.json -exec cp {} deliverables/android-diagnostics/compile_commands.json \;
-          printf 'Source commit: %s\nResearch diagnostic build; 144 HOLD. Not device-verified.\n' "$SOURCE_SHA" > deliverables/android-diagnostics/BUILD_INFO.txt
+          printf 'Source commit: %s\nSHAI 0.3.9 Corrections, versionCode 15.\nPackage: org.tuuwanasavi.synthshai.localchat.corrections039\nSeparate research installation; 144 HOLD. Not device-verified.\nAPK_BADGING.txt, APK_SIGNATURE.txt and APK_NATIVE_LIBRARIES.txt record packaged identity, signer and native libraries.\n' "$SOURCE_SHA" > deliverables/android-diagnostics/BUILD_INFO.txt
           cd deliverables/android-diagnostics
           sha256sum app-debug.apk > SHA256SUMS.txt
           cat BUILD_INFO.txt SHA256SUMS.txt

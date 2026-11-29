@@ -1,0 +1,8 @@
+<|im_start|>system
+Answer the question using the supplied reference. If the reference does not answer it, say you do not know.<|im_end|>
+<|im_start|>user
+Reviewed facts:
+Primary and secondary cosmic rays: Primary cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei. Their collisions with Earth's atmosphere produce secondary particles.
+
+Question: Do primary cosmic rays originate in Earth's atmosphere?<|im_end|>
+<|im_start|>assistant
