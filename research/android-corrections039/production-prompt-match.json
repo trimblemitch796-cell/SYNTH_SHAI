@@ -1,0 +1,26 @@
+{
+  "S-atmosphere.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "8a17b0fefe7fc18fed37d381926159423c095b86058ecee44efa8f65407c34ad"
+  },
+  "S-correction.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "7bdd52d5a71b7ff5a8a358c15dee482f9cca4d62c4f57e4a1cc8c30263e8a286"
+  },
+  "S-fresh.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "c08fb2476e37edb89dcfbe27d0df0d848c4417856098e293eab4c9c76ca8ba50"
+  },
+  "S-negative.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "36491a5a12a8d87bb5afe88e4ef26b8317e1a198f1a6086c806473f3cfc4a5a5"
+  },
+  "S-primary.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "31abd2fc310201c33a4e4d149e5e0ab7fbc23b560d423a02af6b82fd58ad31f8"
+  },
+  "S-secondary.txt": {
+    "matches_tested_bytes": true,
+    "sha256": "0e385056280633ca523815147f4abf9dcb8502e32b42e6fea50adf0b33359dde"
+  }
+}

@@ -1,0 +1,28 @@
+[
+  {
+    "case": "sequence-primary",
+    "returncode": 0,
+    "prompt_sha256": "31abd2fc310201c33a4e4d149e5e0ab7fbc23b560d423a02af6b82fd58ad31f8",
+    "output": "space",
+    "metadata": [
+      [
+        "88",
+        "1",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "sequence-secondary",
+    "returncode": 0,
+    "prompt_sha256": "3a68c53f3d3a9413ab89edca2c7651d040d84423cea5e03272c45a7289d540f9",
+    "output": "secondary",
+    "metadata": [
+      [
+        "117",
+        "1",
+        "end"
+      ]
+    ]
+  }
+]

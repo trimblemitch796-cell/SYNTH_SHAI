@@ -1,0 +1,635 @@
+{
+  "results.json": [
+    {
+      "case": "baseline-correction",
+      "returncode": 0,
+      "prompt_sha256": "4466200b453d0bca55b8ce044c7024b056254cfd896d7c773f8b3f0c6aa0632b",
+      "output": "Primary cosmic rays are the most energetic particles, while secondary particles are produced in the atmosphere by interactions with atmospheric gases.",
+      "host_seconds": 2.329,
+      "metadata": [
+        [
+          "92",
+          "23",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "baseline-fresh",
+      "returncode": 0,
+      "prompt_sha256": "ea83a5728ab432b5e2a9761b13c687f95b52ccefa5f464e6a0f06cd1a1839a39",
+      "output": "Cosmic rays are high-energy particles originating from outer space, primarily from the Sun, but also from other sources like supernovae, gamma-ray bursts, and cosmic dust. They are the most energetic particles in the universe and are crucial for understanding the origins of the cosmic microwave background and the early universe.",
+      "host_seconds": 2.54,
+      "metadata": [
+        [
+          "33",
+          "61",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-atmosphere-question",
+      "returncode": 0,
+      "prompt_sha256": "5a2a6946c26345fc209ce40bb608f2b18c2063ab2790faa37aa105463d5d5f57",
+      "output": "Primary cosmic rays do originate in Earth's atmosphere.",
+      "host_seconds": 1.915,
+      "metadata": [
+        [
+          "103",
+          "10",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-code",
+      "returncode": 0,
+      "prompt_sha256": "4589cc2d8f26c1125a7b46012c87c3e9ee2d50e1cefb6ad870e6ede93b21c743",
+      "output": "LAKE42",
+      "host_seconds": 1.438,
+      "metadata": [
+        [
+          "91",
+          "4",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-correction",
+      "returncode": 0,
+      "prompt_sha256": "dd7d188da7ddbc2259292dd4ea9c8ffea9c71b6424bd6eaa1e0785c81bea101e",
+      "output": "Primary cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei, while secondary particles are produced in the atmosphere during collisions with Earth's atmosphere.",
+      "host_seconds": 2.936,
+      "metadata": [
+        [
+          "155",
+          "33",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-distinction",
+      "returncode": 0,
+      "prompt_sha256": "8f36a4c43c55536e65bc341ea3ae9a1515317b4876239d9fb1abd4bf63910c19",
+      "output": "Primary cosmic rays are high-energy particles arriving from space, primarily protons and atomic nuclei, while secondary cosmic rays are the products of collisions with Earth's atmosphere, consisting of secondary particles.",
+      "host_seconds": 2.937,
+      "metadata": [
+        [
+          "106",
+          "37",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-fresh",
+      "returncode": 0,
+      "prompt_sha256": "0cbf35e79b2269eb42f8f9262a575450118586aad7241edac1202e7551b75a33",
+      "output": "Cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei, which collide with Earth's atmosphere to produce secondary particles.",
+      "host_seconds": 2.299,
+      "metadata": [
+        [
+          "95",
+          "29",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "fixed-origin",
+      "returncode": 0,
+      "prompt_sha256": "1fe20d435eed24dad99e1d016b238aaf2e2ee74e0611818607eda4cb48dbb8ce",
+      "output": "Cosmic rays come from space, primarily from protons and atomic nuclei.",
+      "host_seconds": 2.071,
+      "metadata": [
+        [
+          "106",
+          "15",
+          "end"
+        ]
+      ]
+    }
+  ],
+  "variant-results.json": [
+    {
+      "case": "A-atmosphere-ascii",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are primarily protons and atomic nuclei, arriving from space and colliding with atmospheric atoms to produce secondary particles.",
+      "metadata": [
+        [
+          "109",
+          "34",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-atmosphere-curly",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are primarily protons and atomic nuclei, arriving from space and colliding with atmospheric atoms to produce secondary particles.",
+      "metadata": [
+        [
+          "109",
+          "34",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-correction",
+      "returncode": 0,
+      "output": "Primary cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, that interact with atmospheric atoms, producing secondary particles.",
+      "metadata": [
+        [
+          "161",
+          "28",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-emulator-primary",
+      "returncode": 0,
+      "output": "space",
+      "metadata": [
+        [
+          "113",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-emulator-secondary",
+      "returncode": 0,
+      "output": "Primary",
+      "metadata": [
+        [
+          "117",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-fresh",
+      "returncode": 0,
+      "output": "Cosmic rays are primary and secondary cosmic rays. They originate from space and are mainly protons and atomic nuclei. Their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "101",
+          "32",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "A-negative-wording",
+      "returncode": 0,
+      "output": "No, it is not false that primary cosmic rays originate in Earth's atmosphere. The facts provided state that primary cosmic rays arrive from space and do not originate in Earth's atmosphere. They are mainly protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "112",
+          "55",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-atmosphere-ascii",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are primarily protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "125",
+          "30",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-atmosphere-curly",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are primarily protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "125",
+          "30",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-correction",
+      "returncode": 0,
+      "output": "Primary cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, colliding with atmospheric atoms to produce secondary particles.",
+      "metadata": [
+        [
+          "177",
+          "28",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-emulator-primary",
+      "returncode": 0,
+      "output": "Primary cosmic rays arrive from the atmosphere.",
+      "metadata": [
+        [
+          "129",
+          "8",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-emulator-secondary",
+      "returncode": 0,
+      "output": "Primary",
+      "metadata": [
+        [
+          "133",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-fresh",
+      "returncode": 0,
+      "output": "Cosmic rays are primary and secondary cosmic rays.",
+      "metadata": [
+        [
+          "117",
+          "10",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "B-negative-wording",
+      "returncode": 0,
+      "output": "No, it is not false that primary cosmic rays originate in Earth's atmosphere. The facts provided clearly state that primary cosmic rays arrive from space and do not originate in Earth's atmosphere. They are mainly protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "128",
+          "56",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "Mira-first",
+      "returncode": 0,
+      "output": "peach",
+      "metadata": [
+        [
+          "53",
+          "2",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "Mira-second",
+      "returncode": 0,
+      "output": " Compass",
+      "metadata": [
+        [
+          "76",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "Mira-second-exact-actual-history",
+      "returncode": 0,
+      "output": "compass",
+      "metadata": [
+        [
+          "76",
+          "1",
+          "end"
+        ]
+      ]
+    }
+  ],
+  "definition-results.json": [
+    {
+      "case": "C-secondary",
+      "returncode": 0,
+      "output": "Primary",
+      "metadata": [
+        [
+          "125",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "C-atmosphere",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are high-energy particles arriving from space, mainly protons and atomic nuclei, and do not originate in Earth's atmosphere.",
+      "metadata": [
+        [
+          "117",
+          "36",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "C-correction",
+      "returncode": 0,
+      "output": "Primary cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, while secondary cosmic-ray particles are produced when primary cosmic rays collide with atmospheric atoms.",
+      "metadata": [
+        [
+          "169",
+          "34",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "C-primary",
+      "returncode": 0,
+      "output": "From the atmosphere",
+      "metadata": [
+        [
+          "121",
+          "3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "C-fresh",
+      "returncode": 0,
+      "output": "Cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, and do not originate in Earth's atmosphere.",
+      "metadata": [
+        [
+          "109",
+          "27",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "C-negative",
+      "returncode": 0,
+      "output": "No, it is not false that primary cosmic rays originate in Earth's atmosphere. The facts provided state that primary cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei, and do not originate in Earth's atmosphere.",
+      "metadata": [
+        [
+          "120",
+          "48",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-secondary",
+      "returncode": 0,
+      "output": "Secondary",
+      "metadata": [
+        [
+          "117",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-atmosphere",
+      "returncode": 0,
+      "output": "Primary cosmic rays do originate in Earth's atmosphere.",
+      "metadata": [
+        [
+          "109",
+          "10",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-correction",
+      "returncode": 0,
+      "output": "Primary cosmic rays are high-energy particles originating from space, mainly protons and atomic nuclei, while secondary cosmic-ray particles are produced when primary cosmic rays collide with atmospheric atoms.",
+      "metadata": [
+        [
+          "161",
+          "34",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-primary",
+      "returncode": 0,
+      "output": "Space",
+      "metadata": [
+        [
+          "113",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-fresh",
+      "returncode": 0,
+      "output": "Cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei.",
+      "metadata": [
+        [
+          "101",
+          "18",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "D-negative",
+      "returncode": 0,
+      "output": "No, it is not false that primary cosmic rays originate in Earth's atmosphere. Primary cosmic rays are indeed high-energy particles arriving from space, primarily protons and atomic nuclei, and they are produced when primary cosmic rays collide with atmospheric atoms.",
+      "metadata": [
+        [
+          "112",
+          "48",
+          "end"
+        ]
+      ]
+    }
+  ],
+  "final-variant-results.json": [
+    {
+      "case": "E-atmosphere",
+      "returncode": 0,
+      "output": "Primary cosmic rays do not originate in Earth's atmosphere. They are high-energy particles arriving from space, primarily protons and atomic nuclei, and not originating in Earth's atmosphere.",
+      "metadata": [
+        [
+          "116",
+          "35",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "E-primary",
+      "returncode": 0,
+      "output": "From the atmosphere",
+      "metadata": [
+        [
+          "120",
+          "3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "E-secondary",
+      "returncode": 0,
+      "output": "Primary",
+      "metadata": [
+        [
+          "124",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "E-correction",
+      "returncode": 0,
+      "output": "Primary cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, not originating in Earth's atmosphere.",
+      "metadata": [
+        [
+          "168",
+          "25",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "E-fresh",
+      "returncode": 0,
+      "output": "Cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, and not originating in Earth's atmosphere.",
+      "metadata": [
+        [
+          "108",
+          "26",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "E-negative",
+      "returncode": 0,
+      "output": "No, it is not false that primary cosmic rays originate in Earth's atmosphere. Primary cosmic rays are indeed high-energy particles arriving from space, primarily protons and atomic nuclei, and they are not derived from Earth's atmosphere.",
+      "metadata": [
+        [
+          "119",
+          "45",
+          "end"
+        ]
+      ]
+    }
+  ],
+  "combined-system-results.json": [
+    {
+      "case": "AS-atmosphere",
+      "returncode": 0,
+      "prompt_sha256": "8a726bdffa7b6efb1f8c06b526f74b9ac8eec4650cdd0fa23924f6654a73aa26",
+      "output": "Yes, primary cosmic rays do originate in Earth's atmosphere. They are mainly protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "90",
+          "31",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-atmosphere-curly",
+      "returncode": 0,
+      "prompt_sha256": "33d609f654903986f9be3b1cf64e723d037cec7397400588e22d9d73e7d4b8ce",
+      "output": "Yes, primary cosmic rays do originate in Earth's atmosphere. They are mainly protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "90",
+          "31",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-primary",
+      "returncode": 0,
+      "prompt_sha256": "59963d622f48eab761ac1ab89b0b14439bd103ca3367fb228aa488e3fbb91281",
+      "output": "space",
+      "metadata": [
+        [
+          "94",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-secondary",
+      "returncode": 0,
+      "prompt_sha256": "28fe91b41eb3afeaf3d94a5ff324d27492cffafd2af997bc14684041d535acd9",
+      "output": "secondary",
+      "metadata": [
+        [
+          "98",
+          "1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-correction",
+      "returncode": 0,
+      "prompt_sha256": "85c86c82b0a0234f5a1c9340daeea9a5efa8acdb262480ec02f7104151b778ef",
+      "output": "Primary cosmic rays are high-energy particles originating from space, primarily protons and atomic nuclei, that interact with atmospheric atoms to produce secondary particles.",
+      "metadata": [
+        [
+          "142",
+          "28",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-fresh",
+      "returncode": 0,
+      "prompt_sha256": "ebeed777e48cb8cdc61942f91df7c440281f7c6ebb307e33ec35bed0d7ed3c3c",
+      "output": "Cosmic rays are primary and secondary cosmic rays.",
+      "metadata": [
+        [
+          "82",
+          "10",
+          "end"
+        ]
+      ]
+    },
+    {
+      "case": "AS-negative",
+      "returncode": 0,
+      "prompt_sha256": "d664f8b04d79ed35e4b3f696859ff093a5d9620d6b1f8213c192173f78f6fd5e",
+      "output": "Yes, it is false that primary cosmic rays originate in Earth's atmosphere. The reference states that primary cosmic rays arrive from space and do not originate in Earth's atmosphere. They are mainly protons and atomic nuclei, and their collisions with atmospheric atoms produce secondary particles.",
+      "metadata": [
+        [
+          "93",
+          "53",
+          "end"
+        ]
+      ]
+    }
+  ]
+}

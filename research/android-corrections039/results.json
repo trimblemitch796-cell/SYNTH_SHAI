@@ -1,0 +1,74 @@
+[
+  {
+    "case": "S-atmosphere",
+    "returncode": 0,
+    "output": "Yes, primary cosmic rays originate in Earth's atmosphere.",
+    "metadata": [
+      [
+        "84",
+        "11",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "S-primary",
+    "returncode": 0,
+    "output": "space",
+    "metadata": [
+      [
+        "88",
+        "1",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "S-secondary",
+    "returncode": 0,
+    "output": "secondary",
+    "metadata": [
+      [
+        "92",
+        "1",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "S-correction",
+    "returncode": 0,
+    "output": "Primary cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei, which collide with Earth's atmosphere to produce secondary particles.",
+    "metadata": [
+      [
+        "136",
+        "29",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "S-fresh",
+    "returncode": 0,
+    "output": "cosmic rays are high-energy particles arriving from space, mainly protons and atomic nuclei. Their collisions with Earth's atmosphere produce secondary particles.",
+    "metadata": [
+      [
+        "76",
+        "28",
+        "end"
+      ]
+    ]
+  },
+  {
+    "case": "S-negative",
+    "returncode": 0,
+    "output": "Yes, it is false that primary cosmic rays originate in Earth's atmosphere.",
+    "metadata": [
+      [
+        "87",
+        "15",
+        "end"
+      ]
+    ]
+  }
+]

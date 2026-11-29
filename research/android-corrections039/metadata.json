@@ -1,0 +1,38 @@
+{
+  "source_commit": "9cf2ab0b1bf0adb8ecab265286c623b6a1f5fdcd",
+  "model": "Qwen2.5-0.5B-Instruct Q4_K_M",
+  "model_source": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "model_bytes": 491400032,
+  "model_sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+  "llama_cpp_commit": "74d4f5b041ad837153b0e90fc864b8290e01d8d5",
+  "llama_source_archive_sha256": "8dd9fcc7c17f972673960ffdcc7521f52de5a9ec594aa6acebd9dfd8c17c0a5c",
+  "settings": {
+    "input_cap": 928,
+    "context": 1024,
+    "batch": 128,
+    "threads": 3,
+    "batch_threads": 3,
+    "gpu_layers": 0,
+    "maximum_output_tokens": 96,
+    "sampling": "greedy",
+    "tokenizer_add_special": false,
+    "tokenizer_parse_special": true
+  },
+  "host": {
+    "architecture": "x86_64",
+    "compiler": "GNU C++14.2.0",
+    "cmake": "3.31.6",
+    "kotlin": "2.0.21",
+    "build": "Release",
+    "GGML_NATIVE": false,
+    "GGML_OPENMP": false
+  },
+  "scope": "Host model-generation diagnostics. Not Android, JNI, persistent-storage, UI, ARM64-phone, speed, or broad factual-accuracy validation.",
+  "known_failure": "Do primary cosmic rays originate in Earth's atmosphere? -> Yes, primary cosmic rays originate in Earth's atmosphere.",
+  "production_source_sha256": {
+    "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatPrompt.kt": "2c9b67821d15b1d607b889712a6d8f4cadbca84eb61a3e282f24dc3a7c823451",
+    "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReviewedFacts.kt": "491c421b67aa5e6b6a9cd09efe6204a00025573fdab658baab1cc2dfc4a872f5",
+    "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt": "1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809",
+    "android-app/app/src/main/assets/reviewed_facts.tsv": "1f1eb7083f803b811af5ef7932a5a61a22a66fbae9604ec2044ab1ecb7eab93c"
+  }
+}
