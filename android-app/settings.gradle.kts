@@ -13,5 +13,9 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "SYNTH_SHAI_Android_Offline"
-include(":app")
-include(":linux-cli")
+// The standalone lesson build does not configure the native Qwen application.
+if (providers.gradleProperty("shaiLessonsOnly").orNull != "true") {
+    include(":app")
+    include(":linux-cli")
+}
+include(":vietnamese-lessons")

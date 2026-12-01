@@ -1,0 +1,120 @@
+name: SHAI Vietnamese offline lesson APK (144 HOLD)
+
+on:
+  push:
+    branches:
+      - research/vietnamese-lessons-apk-20261201
+    paths:
+      - 'android-app/vietnamese-lessons/**'
+      - 'android-app/tools/verify_vietnamese_apk.py'
+      - 'android-app/tools/vietnamese_lesson_smoke.py'
+      - 'android-app/settings.gradle.kts'
+      - '.github/workflows/android-vietnamese-lessons.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vietnamese-lessons-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out review source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Java 17
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK 35
+        run: |
+          set -eu
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Gradle 8.9
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          gradle-version: '8.9'
+
+      - name: Compile standalone APK and run lesson contract tests
+        working-directory: android-app
+        run: gradle --no-daemon --stacktrace -PshaiLessonsOnly=true :vietnamese-lessons:testDebugUnitTest :vietnamese-lessons:assembleDebug
+
+      - name: Verify signed APK, bundled lessons and separate identity
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          apk=android-app/vietnamese-lessons/build/outputs/apk/debug/vietnamese-lessons-debug.apk
+          evidence=deliverables/vietnamese-lessons
+          mkdir -p "$evidence"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$evidence/APK_BADGING.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" > "$evidence/APK_SIGNATURE.txt"
+          python3 android-app/tools/verify_vietnamese_apk.py "$apk" "$evidence" android-app/vietnamese-lessons
+          cp "$apk" "$evidence/SHAI_Vietnamese_1.0.0.apk"
+          cp -r android-app/vietnamese-lessons/build/test-results/testDebugUnitTest "$evidence/unit-test-results"
+          printf 'Source commit: %s\nSHAI Vietnamese 1.0.0, versionCode 1.\nPackage: org.tuuwanasavi.synthshai.vietnamese\n100 phrases, 10 lessons, 50 fixed quizzes.\nStandalone text learning; no model or network required.\n144 HOLD. No external-action executor.\nAndroid emulator results are recorded separately; physical-phone testing is not claimed.\n' "$SOURCE_SHA" > "$evidence/BUILD_INFO.txt"
+          cd "$evidence"
+          sha256sum SHAI_Vietnamese_1.0.0.apk > SHA256SUMS.txt
+
+      - name: Upload verified APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SHAI_Vietnamese_APK_${{ github.sha }}
+          path: deliverables/vietnamese-lessons/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Boot Android 35 emulator
+        run: |
+          set -eu
+          adb start-server
+          test -e /dev/kvm
+          sudo setfacl -m u:"$USER":rw /dev/kvm
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'emulator' 'system-images;android-35;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/shai-vietnamese-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$avdmanager" create avd --force -n shai-vietnamese -k 'system-images;android-35;google_apis;x86_64' -p "$ANDROID_AVD_HOME/shai-vietnamese.avd" --device pixel_2
+          printf 'avd.ini.encoding=UTF-8\npath=%s/shai-vietnamese.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/shai-vietnamese.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd shai-vietnamese -memory 2048 -cores 2 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 </dev/null &
+          emulator_pid=$!
+          export emulator_pid
+          timeout 480 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$emulator_pid" || exit 1; sleep 3; done' || { tail -100 emulator.log; adb devices; exit 1; }
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+
+      - name: Run installed offline lesson smoke check
+        run: |
+          set -eu
+          adb install deliverables/vietnamese-lessons/SHAI_Vietnamese_1.0.0.apk
+          python3 android-app/tools/vietnamese_lesson_smoke.py deliverables/vietnamese-smoke
+
+      - name: Collect emulator result
+        if: always()
+        run: |
+          mkdir -p deliverables/vietnamese-smoke
+          test ! -f emulator.log || cp emulator.log deliverables/vietnamese-smoke/
+          adb logcat -d -t 400 > deliverables/vietnamese-smoke/logcat-tail.txt 2>/dev/null || true
+          adb exec-out screencap -p > deliverables/vietnamese-smoke/emulator-last.png 2>/dev/null || true
+
+      - name: Upload runtime evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SHAI_Vietnamese_Emulator_${{ github.sha }}
+          path: deliverables/vietnamese-smoke/
+          if-no-files-found: warn
+          retention-days: 30

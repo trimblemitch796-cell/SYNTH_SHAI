@@ -1,0 +1,51 @@
+quiz_id	lesson_id	type	prompt_en	answer_phrase_id	answer_text	accepted_answers	explanation_en
+Q001	L01	recall_vi	Write the practised sentence: My name is Mitchell.	P002	Tôi tên là Mitchell.	Tôi tên là Mitchell.	Tên means name. Keep là with the falling tone.
+Q002	L01	meaning_en	What does “Rất vui được gặp bạn” mean in English?	P004	Very nice to meet you.	Very nice to meet you. | Nice to meet you. | It is very nice to meet you.	This is a first-meeting phrase. Other natural English translations may also be valid.
+Q003	L01	correction_vi	Restore the missing tone mark: “Cam ơn bạn.”	P006	Cảm ơn bạn.	Cảm ơn bạn.	Use cảm with hỏi. Ơ is a vowel letter; the unmarked syllable ơn has ngang.
+Q004	L01	dialogue_vi	Someone says “Cảm ơn bạn.” Reply with the practised phrase for “You are welcome.”	P007	Không có gì.	Không có gì.	Không có gì is the model response to thanks.
+Q005	L01	tone_name	Name the written tone on the single syllable “lỗi”.	P008	ngã	ngã | nga	The tilde marks ngã. This checks tone identification from writing, not spoken production.
+Q006	L02	recall_vi	Write: Can you speak more slowly?	P015	Bạn có thể nói chậm hơn không?	Bạn có thể nói chậm hơn không?	Use chậm, not chăm or chấm. Hơn means more in this comparison.
+Q007	L02	meaning_en	What does “Tôi đang học tiếng Việt” mean in English?	P011	I am learning Vietnamese.	I am learning Vietnamese. | I'm learning Vietnamese.	Đang highlights an activity in progress. Other natural translations may also be valid.
+Q008	L02	correction_vi	Restore the tone mark: “Tôi không hiêu.”	P014	Tôi không hiểu.	Tôi không hiểu.	Hiểu has hỏi. The circumflex in ê is part of the vowel, not a tone mark.
+Q009	L02	dialogue_vi	You did not catch the words. Ask the speaker to repeat them using the lesson sentence.	P016	Bạn có thể nhắc lại không?	Bạn có thể nhắc lại không?	This asks for repetition, while the slower-speech phrase asks for a change of pace.
+Q010	L02	tone_name	Name the written tone on the single syllable “chậm”.	P015	nặng	nặng | nang	The dot below marks nặng; the circumflex belongs to â.
+Q011	L03	recall_vi	Write: I am from Australia.	P021	Tôi đến từ Úc.	Tôi đến từ Úc.	Đến từ expresses coming from a country. Úc is Australia.
+Q012	L03	meaning_en	What does “Bạn làm nghề gì?” mean in English?	P025	What do you do for work?	What do you do for work? | What is your job? | What is your occupation?	Nghề means occupation. Other natural translations may also be valid.
+Q013	L03	correction_vi	Restore the tone mark: “Tôi sông ở Úc.”	P022	Tôi sống ở Úc.	Tôi sống ở Úc.	Use sống for live. Sông with ngang means river.
+Q014	L03	dialogue_vi	A peer asks how you are. Give the practised full reply: I am well, thank you. And you?	P029	Mình khỏe, cảm ơn bạn. Còn bạn?	Mình khỏe, cảm ơn bạn. Còn bạn?	This reply includes a return question. Mình is a friendly I in this context.
+Q015	L03	tone_name	Name the written tone on the single syllable “khỏe”.	P028	hỏi	hỏi | hoi	The hook above marks hỏi. The question mark at the end of a sentence is a separate punctuation mark.
+Q016	L04	recall_vi	Write: I am working.	P032	Tôi đang làm việc.	Tôi đang làm việc.	Đang làm việc describes working now, not a job title.
+Q017	L04	meaning_en	What does “Hôm nay là thứ mấy?” ask?	P037	What day of the week is it today?	What day of the week is it today? | What day is it today?	This asks for a weekday, not the date. Other natural translations may also be valid.
+Q018	L04	correction_vi	Restore the tone mark: “Bạn có ranh không?”	P034	Bạn có rảnh không?	Bạn có rảnh không?	Rảnh has hỏi and means free or available.
+Q019	L04	dialogue_vi	Finish a conversation by saying the practised phrase “See you tomorrow.”	P038	Hẹn gặp bạn ngày mai.	Hẹn gặp bạn ngày mai.	Ngày mai means tomorrow.
+Q020	L04	tone_name	Name the written tone on the single syllable “sách”.	P033	sắc	sắc | sac	The acute mark identifies sắc; the final ch closes the syllable.
+Q021	L05	recall_vi	Write: I want to drink water.	P043	Tôi muốn uống nước.	Tôi muốn uống nước.	Uống is drink; nước is water.
+Q022	L05	meaning_en	What does “Tôi ăn chay” mean in English?	P046	I am vegetarian.	I am vegetarian. | I'm vegetarian. | I am a vegetarian.	Ăn chay refers to vegetarian eating. Other natural translations may also be valid.
+Q023	L05	correction_vi	Restore the missing tone mark: “Tôi khat nước.”	P042	Tôi khát nước.	Tôi khát nước.	Khát has sắc. Keep the tone and vowel marks in nước as well.
+Q024	L05	dialogue_vi	You have finished a restaurant meal. Ask for the bill using the lesson phrase.	P050	Cho tôi tính tiền.	Cho tôi tính tiền.	This is a request to restaurant staff; the lesson makes no transaction.
+Q025	L05	tone_name	Name the written tone on the single syllable “phở”.	P045	hỏi	hỏi | hoi	The hook is the hỏi mark; the horn on ơ is part of the vowel.
+Q026	L06	recall_vi	Write: How much does this cost?	P051	Cái này bao nhiêu tiền?	Cái này bao nhiêu tiền?	Bao nhiêu tiền asks the price.
+Q027	L06	meaning_en	What does “Tôi chỉ xem thôi” mean in English?	P057	I am just looking.	I am just looking. | I'm just looking.	This lets a shop assistant know you are browsing. Other natural translations may also be valid.
+Q028	L06	correction_vi	Replace the wrong tone mark: “Có cở lớn hơn không?”	P054	Có cỡ lớn hơn không?	Có cỡ lớn hơn không?	Cỡ means size and has ngã, not hỏi.
+Q029	L06	dialogue_vi	Ask a shop whether you can pay by card, using the lesson sentence.	P059	Tôi trả bằng thẻ được không?	Tôi trả bằng thẻ được không?	Thẻ means card here; this question does not initiate payment.
+Q030	L06	tone_name	Name the written tone on the single syllable “hai”.	P060	ngang	ngang	There is no tone mark on hai, so it has ngang.
+Q031	L07	recall_vi	Write: Where is the toilet?	P061	Nhà vệ sinh ở đâu?	Nhà vệ sinh ở đâu?	Ở đâu means where.
+Q032	L07	meaning_en	What does “Rẽ trái” mean in English?	P065	Turn left.	Turn left. | Go left.	Trái is left in this direction. Other natural translations may also be valid.
+Q033	L07	correction_vi	Restore the missing tone mark: “Rẽ phai.”	P066	Rẽ phải.	Rẽ phải.	Phải has hỏi; rẽ has ngã.
+Q034	L07	dialogue_vi	Ask a driver to let you get off here, using the lesson sentence.	P069	Cho tôi xuống ở đây.	Cho tôi xuống ở đây.	Xuống means get down or get off in this transport context.
+Q035	L07	tone_name	Name the written tone on the single syllable “lạc”.	P070	nặng	nặng | nang	The dot below marks nặng; the final c closes the syllable.
+Q036	L08	recall_vi	Write: I have booked a room.	P071	Tôi đã đặt phòng.	Tôi đã đặt phòng.	Đã indicates the booking has already been made.
+Q037	L08	meaning_en	What does “Không có nước nóng” mean in English?	P077	There is no hot water.	There is no hot water. | There's no hot water.	This reports a hot-water problem. Other natural translations may also be valid.
+Q038	L08	correction_vi	Restore the missing tone mark: “Tôi muốn tra phòng.”	P080	Tôi muốn trả phòng.	Tôi muốn trả phòng.	Trả phòng means check out; trả has hỏi.
+Q039	L08	dialogue_vi	Ask the host for the Wi-Fi password using the lesson sentence.	P076	Mật khẩu Wi-Fi là gì?	Mật khẩu Wi-Fi là gì?	This is a text-learning prompt. It does not access Wi-Fi settings or a network.
+Q040	L08	tone_name	Name the written tone on the single syllable “khăn”.	P079	ngang	ngang	The breve makes the vowel ă; it is not a tone mark. Khăn therefore has ngang.
+Q041	L09	recall_vi	Write: Can you help me?	P081	Bạn có thể giúp tôi không?	Bạn có thể giúp tôi không?	Có thể ... không? forms the request; giúp means help.
+Q042	L09	meaning_en	What does “Tôi không biết” mean in English?	P083	I do not know.	I do not know. | I don't know.	Biết means know. Other natural translations may also be valid.
+Q043	L09	correction_vi	Replace the wrong tone mark: “Tôi cần giúp đở.”	P082	Tôi cần giúp đỡ.	Tôi cần giúp đỡ.	Đỡ has ngã, not hỏi; preserve đ as well.
+Q044	L09	dialogue_vi	You need a short break. Say the practised sentence for “I need a short rest.”	P089	Tôi cần nghỉ một chút.	Tôi cần nghỉ một chút.	Nghỉ means rest; một chút means a little while in this context.
+Q045	L09	tone_name	Name the written tone on the single syllable “sĩ”.	P085	ngã	ngã | nga	The tilde marks ngã. This is part of bác sĩ, doctor.
+Q046	L10	recall_vi	Write: I will try again.	P096	Tôi sẽ thử lại.	Tôi sẽ thử lại.	Sẽ expresses a future intention; thử lại means try again.
+Q047	L10	meaning_en	What does “Chưa đúng” mean in English?	P093	Not correct yet.	Not correct yet. | Not right yet. | It is not correct yet.	Chưa means not yet. Other natural translations may also be valid.
+Q048	L10	correction_vi	Restore the missing tone mark: “Tôi quên rôi.”	P095	Tôi quên rồi.	Tôi quên rồi.	Rồi has huyền; quên stays ngang.
+Q049	L10	dialogue_vi	Ask how a word is pronounced, using the lesson sentence.	P097	Bạn phát âm từ này thế nào?	Bạn phát âm từ này thế nào?	Phát âm means pronounce. Use a person or verified recording for spoken feedback.
+Q050	L10	tone_name	Name the written tone on the single syllable “rồi”.	P095	huyền	huyền | huyen	The grave mark identifies huyền; the circumflex belongs to the vowel ô.
