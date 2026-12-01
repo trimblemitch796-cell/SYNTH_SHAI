@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: vietnamese-lessons-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-and-smoke:
@@ -107,8 +107,9 @@ jobs:
         run: |
           mkdir -p deliverables/vietnamese-smoke
           test ! -f emulator.log || cp emulator.log deliverables/vietnamese-smoke/
-          adb logcat -d -t 400 > deliverables/vietnamese-smoke/logcat-tail.txt 2>/dev/null || true
-          adb exec-out screencap -p > deliverables/vietnamese-smoke/emulator-last.png 2>/dev/null || true
+          timeout 10 adb logcat -d -t 400 > deliverables/vietnamese-smoke/logcat-tail.txt 2>/dev/null || true
+          timeout 10 adb exec-out screencap -p > deliverables/vietnamese-smoke/emulator-last.png 2>/dev/null || true
+          test ! -d deliverables/vietnamese-lessons || cp -r deliverables/vietnamese-lessons deliverables/vietnamese-smoke/build-evidence
 
       - name: Upload runtime evidence
         if: always()
