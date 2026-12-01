@@ -26,6 +26,18 @@ HEADERS = {
 }
 COUNTS = {"lessons.tsv": 10, "phrases.tsv": 100, "quizzes.tsv": 50}
 
+# Compose UI 1.7.5 uses androidx.graphics:graphics-path:1.0.1 for drawing.
+# These are the exact unmodified libraries in Google's published AAR:
+# https://dl.google.com/dl/android/maven2/androidx/graphics/graphics-path/1.0.1/graphics-path-1.0.1.aar
+# AAR SHA-256: 8ca4032b6d79b351f0b59ad4b580eddbb9423e1652f7c958830687f1eee2ec03
+# This narrow list permits graphics support, not an inference runtime.
+GRAPHICS_SHA256 = {
+    "lib/arm64-v8a/libandroidx.graphics.path.so": "41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6",
+    "lib/armeabi-v7a/libandroidx.graphics.path.so": "41399eba6fc2a60f6f14642375c1824f3cf25eb8fec7397d753730a3ceda3e2b",
+    "lib/x86/libandroidx.graphics.path.so": "eb0570b41fd3bff25d8204a967c03bd7550719e768b791f680cc40cbe35f29af",
+    "lib/x86_64/libandroidx.graphics.path.so": "4e56c996f13670e70082658de7880c4020eabf4f25e43387f88ed78a713fc9f0",
+}
+
 
 def require(condition, message):
     if not condition:
@@ -61,7 +73,13 @@ def main():
         names = archive.namelist()
         require(len(names) == len(set(names)), "Duplicate archive entries")
         require("classes.dex" in names, "Missing executable DEX")
-        require(not any(n.startswith("lib/") or n.endswith(".so") for n in names), "Unexpected native library")
+        native_names = sorted(n for n in names if n.startswith("lib/") or n.endswith(".so"))
+        require(set(native_names) == set(GRAPHICS_SHA256), f"Unexpected native library set: {native_names}")
+        native_graphics = []
+        for name in native_names:
+            actual = hashlib.sha256(archive.read(name)).hexdigest()
+            require(actual == GRAPHICS_SHA256[name], f"Graphics helper differs from the pinned AndroidX AAR: {name}")
+            native_graphics.append({"path": name, "sha256": actual, "source": "androidx.graphics:graphics-path:1.0.1"})
         require(not any(n.lower().endswith((".gguf", ".onnx", ".tflite", ".safetensors")) for n in names), "Unexpected model asset")
         for name, expected_count in COUNTS.items():
             apk_name = f"assets/{ASSET_DIR}/{name}"
@@ -95,7 +113,8 @@ def main():
         "apk_bytes": args.apk.stat().st_size, "package": EXPECTED_PACKAGE,
         "version_code": 1, "version_name": "1.0.0", "min_sdk": 26, "target_sdk": 35,
         "launcher_label": "SHAI Vietnamese", "signer_certificate_sha256": signer.group(1),
-        "platform_permissions": platform_permissions, "native_libraries": [], "model_files": [],
+        "platform_permissions": platform_permissions, "native_graphics_libraries": native_graphics,
+        "native_inference_libraries": [], "model_files": [],
         "assets": asset_evidence, "device_execution": "Not established by this packaging check.",
         "project_status": "144 HOLD",
     }
