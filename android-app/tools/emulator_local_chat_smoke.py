@@ -145,9 +145,12 @@ def tap_toolbar(text):
         if matches:
             target = matches[-1]
             left, top, right, bottom = bounds(target)
-            # Click the visible text itself, never the centre of a clipped button.
-            if (viewport[0] + 1 < left < right < viewport[2] - 1
-                    and viewport[1] <= top < bottom <= viewport[3]):
+            # Reveal edge-adjacent controls first. A fully revealed last merged
+            # Button may end exactly at the viewport edge after that swipe.
+            inside = (viewport[0] <= left < right <= viewport[2]
+                      and viewport[1] <= top < bottom <= viewport[3])
+            clear_edges = viewport[0] + 1 < left < right < viewport[2] - 1
+            if inside and (clear_edges or attempt > 0 or container is None):
                 assert control(root, text).get("enabled") == "true", f"Toolbar control disabled: {text!r}"
                 tap(target)
                 return
