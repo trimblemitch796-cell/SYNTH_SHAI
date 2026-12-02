@@ -63,7 +63,10 @@ def hierarchy():
     for _ in range(4):
         try:
             adb("shell", "uiautomator", "dump", "/sdcard/shai-local-window.xml")
-            return ET.fromstring(adb("exec-out", "cat", "/sdcard/shai-local-window.xml"))
+            root = ET.fromstring(adb("exec-out", "cat", "/sdcard/shai-local-window.xml"))
+            if any(n.get("package") == APP for n in root.iter("node")):
+                Path("emulator-last-app.xml").write_bytes(ET.tostring(root, encoding="utf-8"))
+            return root
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError) as exc:
             error = exc
             time.sleep(0.5)
@@ -121,14 +124,16 @@ def labelled_scroll_container(root, prefixes):
 
 def swipe_container(node, *, horizontal, forward=True):
     left, top, right, bottom = bounds(node)
-    # All gestures stay inside a container observed in the current hierarchy.
-    inset = min(32, ((right - left) if horizontal else (bottom - top)) // 4)
+    # Use the interior half of the observed container. A fixed 32px inset can
+    # enter Android's edge-Back gesture region on a dense emulator display.
+    inset = ((right - left) if horizontal else (bottom - top)) // 4
     if horizontal:
         start, end = (right - inset, (top + bottom) // 2), (left + inset, (top + bottom) // 2)
     else:
         start, end = ((left + right) // 2, bottom - inset), ((left + right) // 2, top + inset)
     if not forward:
         start, end = end, start
+    print(f"UI SWIPE: bounds={(left, top, right, bottom)}, start={start}, end={end}", flush=True)
     adb("shell", "input", "swipe", *map(str, (*start, *end)), "300")
     time.sleep(0.2)
 
