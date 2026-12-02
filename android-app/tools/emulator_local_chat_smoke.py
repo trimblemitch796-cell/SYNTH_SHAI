@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Real local-Qwen smoke test on a DISPOSABLE, already-booted Android emulator.
 
-Usage: python3 emulator_local_chat_smoke.py /path/to/verified/qwen.gguf
+Usage: python3 emulator_local_chat_smoke.py /path/to/verified/qwen.gguf \
+    --app-id <package-from-the-built-APK-manifest>
 Requires the installed debuggable x86_64 local-chat APK and adb on PATH.
-This clears only this test package, then seeds app-private GGUF and preferences
+The source-reader package remains the default for baseline compatibility.
+This clears only the selected validated test package, then seeds app-private GGUF and preferences
 with run-as. It tests actual inference/UI/persistence, NOT SAF selection, model
 import/copy, or phone/ARM compatibility. No behavior mocks or scripted replies.
 The fixture URI is deliberately unreadable: inference must use the verified
@@ -12,6 +14,7 @@ private model. No chats/replies are seeded. Airplane mode remains enabled.
 import argparse
 import base64
 import hashlib
+import json
 import re
 import struct
 import subprocess
@@ -19,8 +22,10 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-APP = "org.tuuwanasavi.synthshai.localchat.sourcereader"
+DEFAULT_APP = "org.tuuwanasavi.synthshai.localchat.sourcereader"
+APP = DEFAULT_APP
 ACTIVITY = APP + "/org.tuuwanasavi.synthshai.MainActivity"
+MONITOR_APP = "org.tuuwanasavi.synthshai.localchat.monitorlab"
 SIZE = 491400032
 SHA256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
 PRIVATE_MODEL = "no_backup/verified-model/qwen-verified.gguf"
@@ -28,6 +33,14 @@ PREFS = "shared_prefs/local_model.xml"
 FIRST = "Mira has a compass and a peach Which item can Mira eat Answer with one word"
 SECOND = "Which item could help her find north Answer with one word"
 DRAFT = "Unsent draft survives restart"
+
+
+def validated_app_id(value):
+    # APP also enters the remote run-as command string; forbid shell syntax and
+    # refuse packages outside this repository's disposable local-chat family.
+    if not re.fullmatch(r"org\.tuuwanasavi\.synthshai\.localchat\.[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", value):
+        raise argparse.ArgumentTypeError("app ID must be in org.tuuwanasavi.synthshai.localchat.*")
+    return value
 
 
 def adb(*args, timeout=35):
@@ -91,6 +104,60 @@ def tap(node):
     points = [int(x) for x in re.findall(r"-?\d+", node.get("bounds", ""))]
     assert len(points) == 4, "Control has no bounds"
     adb("shell", "input", "tap", str((points[0] + points[2]) // 2), str((points[1] + points[3]) // 2))
+
+
+def bounds(node):
+    values = [int(x) for x in re.findall(r"-?\d+", node.get("bounds", ""))]
+    assert len(values) == 4 and values[0] < values[2] and values[1] < values[3], "Invalid scroll/control bounds"
+    return values
+
+
+def labelled_scroll_container(root, prefixes):
+    candidates = [n for n in nodes(root) if n.get("scrollable") == "true"
+                  and any(label(child).startswith(prefixes) for child in n.iter("node"))]
+    assert candidates, "Expected labelled scroll container is unavailable"
+    return min(candidates, key=lambda n: (bounds(n)[2] - bounds(n)[0]) * (bounds(n)[3] - bounds(n)[1]))
+
+
+def swipe_container(node, *, horizontal, forward=True):
+    left, top, right, bottom = bounds(node)
+    # All gestures stay inside a container observed in the current hierarchy.
+    inset = min(32, ((right - left) if horizontal else (bottom - top)) // 4)
+    if horizontal:
+        start, end = (right - inset, (top + bottom) // 2), (left + inset, (top + bottom) // 2)
+    else:
+        start, end = ((left + right) // 2, bottom - inset), ((left + right) // 2, top + inset)
+    if not forward:
+        start, end = end, start
+    adb("shell", "input", "swipe", *map(str, (*start, *end)), "300")
+    time.sleep(0.2)
+
+
+def tap_toolbar(text):
+    prefixes = ("Select GGUF", "Clear chat", "Read my code:", "Choose section", "Stop reply", "Stop")
+    for attempt in range(5):
+        root = hierarchy()
+        matches = [n for n in nodes(root) if label(n) == text]
+        scrolls = [n for n in nodes(root) if n.get("scrollable") == "true"
+                   and any(label(child).startswith(prefixes) for child in n.iter("node"))]
+        container = labelled_scroll_container(root, prefixes) if scrolls else None
+        viewport = bounds(container) if container is not None else (0, 0, 1080, 1920)
+        if matches:
+            target = matches[-1]
+            left, top, right, bottom = bounds(target)
+            # Click the visible text itself, never the centre of a clipped button.
+            if (viewport[0] + 1 < left < right < viewport[2] - 1
+                    and viewport[1] <= top < bottom <= viewport[3]):
+                assert control(root, text).get("enabled") == "true", f"Toolbar control disabled: {text!r}"
+                tap(target)
+                return
+            forward = left >= viewport[0] + 1
+        else:
+            forward = attempt < 2
+        assert container is not None, f"Toolbar control missing or clipped: {text!r}"
+        if attempt < 4:
+            swipe_container(container, horizontal=True, forward=forward)
+    raise AssertionError(f"Toolbar control could not be fully revealed: {text!r}")
 
 
 def wait_ui(predicate, description, seconds=40):
@@ -249,7 +316,8 @@ def generate(message, expected_pairs, expected_answer, timeout):
     observed_busy = observed_awake = False
     while time.monotonic() < deadline:
         root = hierarchy()
-        if has_text(root, "Generating on this phone…") or has_text(root, "Stop"):
+        if (has_text(root, "Generating on this phone…") or has_text(root, "Stop")
+                or has_text(root, "Stop reply")):
             observed_busy = True
             observed_awake |= window_holds_screen()
         saved = history()
@@ -271,11 +339,108 @@ def generate(message, expected_pairs, expected_answer, timeout):
                          repr([label(n) for n in nodes(hierarchy()) if label(n)]))
 
 
+def monitor_report():
+    """Read actual app UI evidence; never seed or manufacture monitor results."""
+    tap(control(hierarchy(), "Log / help"))
+    root = wait_ui(lambda r: has_text(r, "Monitor rehearsal") and has_text(r, "Close"),
+                   "monitor event log opened")
+    reports = []
+    for attempt in range(6):
+        reports = [label(n) for n in nodes(root) if label(n).startswith("SYNTH SHAI Monitor Lab ")]
+        if reports:
+            break
+        if attempt < 5:
+            container = labelled_scroll_container(root, (
+                "Load your GGUF", "All readings and approvals", "Stop reply cancels", "SYNTH SHAI Monitor Lab "
+            ))
+            swipe_container(container, horizontal=False)
+            root = hierarchy()
+    assert reports, "Actual monitor report absent from UI"
+    report = reports[-1]
+
+    def number(pattern, description):
+        matched = re.search(pattern, report)
+        assert matched, f"Monitor report has no {description}: {report!r}"
+        return int(matched.group(1))
+
+    elapsed = re.search(r"Elapsed: (\d{2}):(\d{2}) / 10:00 \| ([^\n]+)", report)
+    assert elapsed, "Monitor elapsed time/outcome missing"
+    result = {
+        "elapsed_seconds": int(elapsed.group(1)) * 60 + int(elapsed.group(2)),
+        "outcome": elapsed.group(3),
+        "monitor_samples": number(r"Monitor samples: (\d+)", "monitor sample count"),
+        "native_inference_overlap_samples": number(
+            r"Samples during native inference \(prompt/token processing\): (\d+)",
+            "native inference overlap count"),
+        "mock_counter": number(r"Mock counter: (\d+)", "mock counter"),
+        "events": [line for line in report.splitlines() if re.match(r"^\+\d+s ", line)],
+    }
+    assert result["events"], "Monitor event evidence is empty"
+    tap(control(root, "Close"))
+    wait_ui(lambda r: has_text(r, "Log / help"), "monitor log closed")
+    return result
+
+
+def start_monitor_smoke():
+    root = hierarchy()
+    assert has_text(root, "SIMULATED INPUTS | Real actions: 144 HOLD"), "Monitor Lab boundary label absent"
+    tap(control(root, "Start 10 min"))
+    wait_ui(lambda r: has_text(r, "Stop simulation"), "monitor rehearsal started")
+    initial = monitor_report()
+    assert initial["mock_counter"] == 0, "Unexpected mock effect at start"
+    return initial
+
+
+def finish_monitor_smoke(initial):
+    """Bounded emulator overlap/Stop check, not a complete 600-second rehearsal."""
+    evidence = {
+        "scope": "Short x86_64 emulator native-inference overlap and manual Stop check; not a full ten-minute rehearsal or phone validation",
+        "app_id": APP,
+        "initial": initial,
+        "status": "incomplete",
+    }
+    output = Path("monitor-emulator-smoke.json")
+    try:
+        before = monitor_report()
+        evidence["before_stop"] = before
+        assert before["native_inference_overlap_samples"] > 0, "No monitor sample overlapped actual native inference"
+        assert before["monitor_samples"] > initial["monitor_samples"], "Monitor did not advance during chat exercise"
+        tap(control(hierarchy(), "Stop simulation"))
+        wait_ui(lambda r: has_text(r, "Start 10 min") and not has_text(r, "Stop simulation"),
+                "Stop simulation acknowledged")
+        stopped = monitor_report()
+        evidence["stop_acknowledged"] = stopped
+        assert "manually stopped" in stopped["outcome"].lower(), "Manual Stop outcome absent"
+        assert any("STOP: Stopped by user;" in event for event in stopped["events"]), "Stop audit entry absent"
+        time.sleep(3)
+        after = monitor_report()
+        evidence["after_stop"] = after
+        evidence["minimum_post_stop_observation_seconds"] = 3
+        # Begin the stability boundary after Stop was acknowledged: a scheduled
+        # fixture may legitimately have completed while the tap was in transit.
+        assert after["mock_counter"] == stopped["mock_counter"], "Mock action occurred after Stop"
+        assert after["monitor_samples"] == stopped["monitor_samples"], "Monitor continued after Stop"
+        assert after["native_inference_overlap_samples"] == stopped["native_inference_overlap_samples"], "Overlap count changed after Stop"
+        assert after["events"] == stopped["events"], "New monitor event appeared after Stop"
+        assert after["elapsed_seconds"] == stopped["elapsed_seconds"], "Rehearsal clock advanced after Stop"
+        evidence["status"] = "passed"
+        print("MONITOR SMOKE PASS: measured native-inference overlap, advancing monitor, and stable manual Stop; "
+              "short emulator check only, not the full ten-minute rehearsal", flush=True)
+    finally:
+        output.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+
+
 def main():
+    global APP, ACTIVITY
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
+    parser.add_argument("--app-id", type=validated_app_id, default=DEFAULT_APP,
+                        help="installed APK package ID; workflow should derive this from the built manifest")
     parser.add_argument("--generation-timeout", type=int, default=300)
     args = parser.parse_args()
+    APP = args.app_id
+    ACTIVITY = APP + "/org.tuuwanasavi.synthshai.MainActivity"
+    print(f"TEST TARGET: {APP}", flush=True)
     assert adb("shell", "getprop", "ro.kernel.qemu") == "1", "Refusing to clear data on a non-emulator device"
     assert args.model.stat().st_size == SIZE, "Wrong model fixture size"
     digest = hashlib.sha256()
@@ -293,13 +458,13 @@ def main():
     assert field(root).get("enabled") == "false", "Input enabled without a model"
     assert control(root, "Select GGUF").get("enabled") == "true", "Model picker unavailable"
     print("UI PASS: real no-model screen and disabled Send/input", flush=True)
-    tap(control(root, "Read my code: OFF"))
+    tap_toolbar("Read my code: OFF")
     root = wait_ui(lambda r: has_text(r, "Read my code: ON"), "source mode enabled")
-    tap(control(root, "Choose section"))
+    tap_toolbar("Choose section")
     root = wait_ui(lambda r: has_text(r, "Use section"), "bundled source preview opened")
     assert any("package org.tuuwanasavi.synthshai" in label(n) for n in nodes(root)), "Actual source absent"
     tap(control(root, "Use section"))
-    tap(control(hierarchy(), "Read my code: ON"))
+    tap_toolbar("Read my code: ON")
     wait_ui(lambda r: has_text(r, "Read my code: OFF"), "source mode disabled before ordinary chat")
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
@@ -313,8 +478,11 @@ def main():
     adb("shell", "svc", "data", "disable")
     assert adb("shell", "settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode not enabled"
     launch()
+    monitor_initial = start_monitor_smoke() if APP == MONITOR_APP else None
     generate(FIRST, 1, "peach", args.generation_timeout)
     completed = generate(SECOND, 2, "compass", args.generation_timeout)
+    if monitor_initial is not None:
+        finish_monitor_smoke(monitor_initial)
     type_draft(DRAFT)
     deadline = time.monotonic() + 10
     while read_prefs().get("chat_draft") != DRAFT and time.monotonic() < deadline:
@@ -327,7 +495,7 @@ def main():
     assert history() == completed, "Saved conversation changed during relaunch"
     # LazyColumn may not compose the first turn until scrolled. Saved roles/content
     # and visible final answer jointly establish restoration without a substring match.
-    tap(control(root, "Clear chat"))
+    tap_toolbar("Clear chat")
     root = wait_ui(lambda r: has_text(r, "Chat cleared"), "Clear chat acknowledged")
     assert not field(root).get("text", ""), "Clear chat left a draft"
     assert not history() and not read_prefs().get("chat_draft"), "Clear chat did not clear persistence"

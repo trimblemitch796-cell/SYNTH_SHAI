@@ -85,8 +85,11 @@ jobs:
         run: |
           set -eu
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb install android-app/app/build/outputs/apk/debug/app-debug.apk
-          python3 android-app/tools/emulator_local_chat_smoke.py "$RUNNER_TEMP/qwen.gguf"
+          apk=android-app/app/build/outputs/apk/debug/app-debug.apk
+          app_id=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          test -n "$app_id"
+          adb install "$apk"
+          python3 android-app/tools/emulator_local_chat_smoke.py "$RUNNER_TEMP/qwen.gguf" --app-id "$app_id"
 
       - name: Retain emulator evidence on success or failure
         if: always()
@@ -105,5 +108,6 @@ jobs:
             emulator-last.png
             emulator-last.xml
             emulator.log
+            monitor-emulator-smoke.json
           if-no-files-found: warn
           retention-days: 7
