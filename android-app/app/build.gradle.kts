@@ -18,9 +18,10 @@ android {
         applicationId = "org.tuuwanasavi.synthshai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.3.5-source-reader"
-        applicationIdSuffix = ".localchat.sourcereader"
+        // Isolated research identity: installing this APK does not replace local chat.
+        versionCode = 1
+        versionName = "0.1.0-monitor-rehearsal"
+        applicationIdSuffix = ".localchat.monitorlab"
         ndk { abiFilters += shaiAbi }
         externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }

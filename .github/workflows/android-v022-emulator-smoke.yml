@@ -85,8 +85,11 @@ jobs:
         run: |
           set -eu
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb install android-app/app/build/outputs/apk/debug/app-debug.apk
-          python3 android-app/tools/emulator_local_chat_smoke.py "$RUNNER_TEMP/qwen.gguf"
+          apk=android-app/app/build/outputs/apk/debug/app-debug.apk
+          app_id=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          test -n "$app_id"
+          adb install "$apk"
+          python3 android-app/tools/emulator_local_chat_smoke.py "$RUNNER_TEMP/qwen.gguf" --app-id "$app_id"
 
       - name: Retain emulator evidence on success or failure
         if: always()
@@ -94,6 +97,7 @@ jobs:
           adb exec-out screencap -p > emulator-last.png 2>/dev/null || true
           adb shell uiautomator dump /sdcard/shai-last.xml >/dev/null 2>&1 || true
           adb exec-out cat /sdcard/shai-last.xml > emulator-last.xml 2>/dev/null || true
+          adb logcat -d -t 1200 > emulator-logcat.txt 2>/dev/null || true
           sha256sum android-app/app/build/outputs/apk/debug/app-debug.apk 2>/dev/null || true
 
       - name: Upload bounded emulator evidence
@@ -104,6 +108,9 @@ jobs:
           path: |
             emulator-last.png
             emulator-last.xml
+            emulator-last-app.xml
+            emulator-logcat.txt
             emulator.log
+            monitor-emulator-smoke.json
           if-no-files-found: warn
           retention-days: 7

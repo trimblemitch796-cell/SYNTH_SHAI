@@ -1,6 +1,7 @@
 package org.tuuwanasavi.synthshai
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,8 +17,10 @@ import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 
 private val background = Color(0xFF0D1526)
 private val readableText = Color(0xFFF3F7FF)
@@ -74,14 +78,14 @@ class MainActivity : ComponentActivity() {
                     onSurfaceVariant = secondaryText
                 )
             ) {
-                ShaiOfflineScreen()
+                ShaiOfflineScreen(this@MainActivity.lifecycle)
             }
         }
     }
 }
 
 @Composable
-private fun ShaiOfflineScreen() {
+private fun ShaiOfflineScreen(lifecycle: Lifecycle) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
     val restored = remember { ChatHistoryCodec.decode(prefs.getString("chat_history", null)) }
@@ -103,6 +107,11 @@ private fun ShaiOfflineScreen() {
     val ready = model != null
     var status by remember { mutableStateOf(previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file") }
     var busy by remember { mutableStateOf(false) }
+    // Current request JNI window. Monitor sampling combines this with the native
+    // inference flag, so neither GGUF import nor native model loading counts.
+    val chatGenerating = remember { AtomicBoolean(false) }
+    var lastWholeReplyMs by remember { mutableStateOf<Long?>(null) }
+    var monitorRunning by remember { mutableStateOf(false) }
     val stop = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
@@ -110,8 +119,8 @@ private fun ShaiOfflineScreen() {
     val view = LocalView.current
     // Android honors this only while this view is visible. No wake-lock permission,
     // background execution or prevention of an explicit power-button lock.
-    DisposableEffect(view, busy) {
-        view.keepScreenOn = busy
+    DisposableEffect(view, busy, monitorRunning) {
+        view.keepScreenOn = busy || monitorRunning
         onDispose { view.keepScreenOn = false }
     }
     val listState = rememberLazyListState()
@@ -153,6 +162,7 @@ private fun ShaiOfflineScreen() {
     }
 
     fun sendMessage() {
+        val sendStartedMs = SystemClock.elapsedRealtime()
         val typed = draft.trim()
         if (typed.isEmpty() || busy || !ready) return
         if (typed.length > 16384) { status = "Message is too long. Shorten it before generating."; return }
@@ -183,13 +193,21 @@ private fun ShaiOfflineScreen() {
             try {
             val response = withContext(Dispatchers.Default) {
                 withVerifiedModel(context, selected, stop) { modelPath ->
-                    LocalEngine.generate(modelPath, prompt.encodeToByteArray(), stop).decodeToString().trim()
+                    chatGenerating.set(true)
+                    try {
+                        LocalEngine.generate(modelPath, prompt.encodeToByteArray(), stop).decodeToString().trim()
+                    } finally {
+                        chatGenerating.set(false)
+                    }
                 }
             }
             if (!stop.get()) {
                 check(response.isNotEmpty()) { "The model returned no text." }
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true))
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) response else "[Generated explanation of $sourceLabel; check against source]\n$response", false))
+                // Full reply ready in UI state; separate from native/chunk timing
+                // and from the subsequent local-history storage operation.
+                lastWholeReplyMs = (SystemClock.elapsedRealtime() - sendStartedMs).coerceAtLeast(0L)
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 val saved = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
@@ -208,14 +226,17 @@ private fun ShaiOfflineScreen() {
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = background, contentColor = readableText) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+        // Keep both Stop controls and the chat input reachable with the keyboard
+        // open, or on a small/landscape screen. Detailed monitor logs use a dialog.
+        val compact = maxHeight < 520.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(if (compact) 8.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
         ) {
+            if (!compact) {
             Text(
                 "SYNTH_SHAI",
                 style = MaterialTheme.typography.headlineMedium,
@@ -226,17 +247,20 @@ private fun ShaiOfflineScreen() {
                 style = MaterialTheme.typography.labelMedium,
                 color = Color(0xFFB8D6FF)
             )
+            }
             Text(
                 status,
                 style = MaterialTheme.typography.bodySmall,
+                maxLines = if (compact) 1 else 2,
                 color = secondaryText
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
-                if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (busy) Button(onClick = { stop.set(true) }) { Text("Stop reply") }
+                if (!busy && messages.isNotEmpty()) TextButton(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
                 TextButton(enabled = !busy, onClick = { sourceMode = !sourceMode }) {
                     Text(if (sourceMode) "Read my code: ON" else "Read my code: OFF")
                 }
@@ -247,7 +271,8 @@ private fun ShaiOfflineScreen() {
             }
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",
-                style = MaterialTheme.typography.labelSmall
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = if (compact) 1 else 2
             )
             if (sourcePreview) {
                 val source = runCatching { readSource() }.getOrDefault("")
@@ -266,6 +291,13 @@ private fun ShaiOfflineScreen() {
                     confirmButton = { TextButton(onClick = { sourcePreview = false }) { Text("Use section") } }
                 )
             }
+            MonitorRehearsalPanel(
+                lifecycle = lifecycle,
+                chatGenerating = chatGenerating,
+                lastWholeReplyMs = lastWholeReplyMs,
+                onRunningChanged = { monitorRunning = it },
+                compact = compact
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -321,6 +353,7 @@ private fun ShaiOfflineScreen() {
                     onClick = { sendMessage() }
                 ) { Text("Send") }
             }
+        }
         }
     }
 }
