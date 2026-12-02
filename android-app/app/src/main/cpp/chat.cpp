@@ -3,6 +3,7 @@
 #include "LoadDiagnostics.h"
 #include "ModelFilePreflight.h"
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,7 +14,21 @@
 // Serialize native calls so one request cannot receive another request's errors.
 static shai::LoadDiagnostics load_diagnostics;
 static std::mutex generation_mutex;
+// Observation only: true while prompt/token inference runs, never during GGUF
+// import, native model loading, context creation, or waiting for the native lock.
+static std::atomic<bool> inference_active{false};
+struct InferenceActivityScope {
+    InferenceActivityScope() noexcept { inference_active.store(true, std::memory_order_release); }
+    ~InferenceActivityScope() { inference_active.store(false, std::memory_order_release); }
+    InferenceActivityScope(const InferenceActivityScope &) = delete;
+    InferenceActivityScope &operator=(const InferenceActivityScope &) = delete;
+};
 static std::string logging_model_path; // Stable while the serialized native call is active.
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_tuuwanasavi_synthshai_LocalEngine_isInferenceActive(JNIEnv *, jobject) {
+    return inference_active.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
 
 static void engine_log(ggml_log_level level, const char *text, void *) noexcept {
     if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) {
@@ -108,6 +123,10 @@ Java_org_tuuwanasavi_synthshai_LocalEngine_generate(
         }
     }
     // Capture is disabled before processing any conversation text.
+    const bool cancelled_before_inference = stopped();
+    if (env->ExceptionCheck()) return nullptr;
+    if (cancelled_before_inference) return env->NewByteArray(0);
+    InferenceActivityScope inference_activity;
     for (int offset = 0; offset < count && !stopped(); offset += 128) {
         if (llama_decode(ctx.get(), llama_batch_get_one(tokens.data()+offset, std::min(128, count-offset)))) {
             fail(env, "Prompt processing failed."); return nullptr;

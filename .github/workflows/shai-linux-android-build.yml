@@ -102,6 +102,14 @@ jobs:
       - name: Build and run Android Kotlin JVM tests
         working-directory: android-app
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Upload Android unit test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SYNTH_SHAI_Android_Unit_Test_Results
+          path: android-app/app/build/test-results/testDebugUnitTest/
+          retention-days: 30
+          if-no-files-found: warn
       - name: Verify resulting APK manifest permissions
         run: |
           set -eu

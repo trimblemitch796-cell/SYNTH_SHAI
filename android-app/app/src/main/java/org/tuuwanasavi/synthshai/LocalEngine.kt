@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object LocalEngine {
     init { System.loadLibrary("shai_local") }
     external fun generate(modelPath: String, input: ByteArray, stop: AtomicBoolean): ByteArray
+    // Prompt and token processing only; native model loading is excluded.
+    external fun isInferenceActive(): Boolean
 }
 
 private val modelStorageLock = Any()
