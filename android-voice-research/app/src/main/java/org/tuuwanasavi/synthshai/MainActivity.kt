@@ -29,6 +29,7 @@ class MainActivity : Activity(), VoicePorts {
  private val micTick=object:Runnable {override fun run(){microphoneProbe?.tick();if(microphoneProbe!=null)handler.postDelayed(this,40)}}
  private var visible=false
  private var recognizer: SpeechRecognizer?=null
+ private var wakeListener: ForegroundWakeListener?=null
  private var tts: TextToSpeech?=null
  private var model: Uri?=null
  private var language="en-AU"
@@ -49,8 +50,17 @@ class MainActivity : Activity(), VoicePorts {
   super.onCreate(savedInstanceState)
   val c=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,24,24,24)}
   c.addView(TextView(this).apply{text="SYNTH SHAI";textSize=26f})
-  c.addView(TextView(this).apply{text="Voice research 0.9 • human-reviewed Qwen\nConfirm your transcript to generate locally. Read the reply, then approve it for speech. Human review is not an automated safety check. Each turn starts with a tap; no chat history is retained. Speech services still need airplane-mode testing."})
+  c.addView(TextView(this).apply{text="SHAI Voice 0.10 • foreground wake phrase\nSelect your Qwen model for answers. Tap Enable wake phrase, then say “Wake up, SHAI” when ready. Wait for the second Speak now cue before asking your question. Confirm the question and approve the reply to hear it once."})
   status=TextView(this).apply{textSize=20f};c.addView(status)
+  val wakeButton = Button(this).apply {
+   text = "Enable wake phrase (up to 60 seconds)"
+   setOnClickListener { startVoice(forWake = true) }
+  }
+  c.addView(wakeButton)
+  c.addView(Button(this).apply {
+   text = "Stop"
+   setOnClickListener { loop.stop("Stopped by human"); draw() }
+  })
   c.addView(TextView(this).apply{text="Recognized input";textSize=18f})
   recognized=TextView(this).apply{setTextIsSelectable(true);isSaveEnabled=false};c.addView(recognized)
   transcriptEdit=EditText(this).apply{hint="Review or correct your transcript";isSaveEnabled=false;filters=arrayOf(android.text.InputFilter.LengthFilter(1000));inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS};c.addView(transcriptEdit)
@@ -65,7 +75,6 @@ class MainActivity : Activity(), VoicePorts {
   button("Finish phrase — request transcript"){finishPhrase()}
   confirmButton=Button(this).apply{text="Confirm transcript — generate Qwen reply";isEnabled=false;setOnClickListener{confirmTranscript()}};c.addView(confirmButton)
   speakButton=Button(this).apply{text="Approve displayed reply — speak once";isEnabled=false;setOnClickListener{approveReply()}};c.addView(speakButton)
-  button("Stop"){loop.stop("Stopped by human");draw()}
   button("Test fixed speech output (microphone off)"){fixedSpeech()}
   button("Select Qwen GGUF model"){
    if(!working){loop.stop();startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},12)}
@@ -81,7 +90,7 @@ class MainActivity : Activity(), VoicePorts {
  override fun onActivityResult(request:Int,result:Int,data:Intent?){super.onActivityResult(request,result,data);if(request==12&&result==RESULT_OK){model=data?.data;details="Model selected; private copy verified before generation. Start recognition, then confirm the transcript.";draw()}}
  private fun draw(){
   if(!::status.isInitialized)return
-  status.text="Human-reviewed research • ${review.phase}\nStage: $stage\nAutomated USHAI content safety is unverified"
+  status.text="144 HOLD • ${review.phase}\nStage: $stage\nAutomated USHAI content safety is unverified"
   confirmButton.isEnabled=visible&&!working&&review.canConfirm(loop.token)
   speakButton.isEnabled=visible&&!working&&review.canSpeak(loop.token)
   transcriptEdit.isEnabled=visible&&!working&&review.canConfirm(loop.token)
@@ -94,6 +103,8 @@ class MainActivity : Activity(), VoicePorts {
  private fun event(name:String){callbacks=(callbacks+"\n${SystemClock.elapsedRealtime()-startAt}ms: $name").takeLast(1800);draw()}
  private fun active(t:Long)=visible&&t==loop.token
  override fun stopAll(){
+  wakeListener?.stop()
+  wakeListener = null
   review.clear()
   val oldProbe=microphoneProbe;microphoneProbe=null;handler.removeCallbacks(micTick);oldProbe?.stop();if(oldProbe!=null)details="Microphone check cancelled; capture stopped. No transcript produced."
   timing.cancel()
@@ -115,13 +126,14 @@ class MainActivity : Activity(), VoicePorts {
   microphoneProbe?.start()
   if(microphoneProbe!=null)handler.post(micTick)
  }
- private fun startVoice(){
+ private fun startVoice(forWake: Boolean = false){
+  if(!visible)return
   if(working){details="Wait for cancelled local-model work to release resources";draw();return}
   loop.stop();panel.clear();transcriptEdit.text.clear();callbacks="";rmsCount=0;readyAt=0;startAt=SystemClock.elapsedRealtime()
-  if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),3);details="Grant permission, then tap Start again";draw();return}
+  if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),3);details=if(forWake) "Grant microphone permission, then tap Enable wake phrase again." else "Grant microphone permission, then tap Start again.";draw();return}
   if(Build.VERSION.SDK_INT<33||!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){details="On-device support query unavailable; no network fallback";draw();return}
   val t=loop.begin(visible,true);panel.waitingForInput();language=Locale.getDefault().toLanguageTag().takeIf{it.startsWith("en",true)}?:"en-AU"
-  try{recognizer=SpeechRecognizer.createOnDeviceSpeechRecognizer(this);attachListener(t);query(t,false)}catch(e:Exception){loop.error(t,"Local speech setup: ${e.javaClass.simpleName}");draw()}
+  try{recognizer=SpeechRecognizer.createOnDeviceSpeechRecognizer(this);query(t,false,forWake)}catch(e:Exception){loop.error(t,"Local speech setup: ${e.javaClass.simpleName}");draw()}
  }
  private fun intent()=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
   putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -130,7 +142,7 @@ class MainActivity : Activity(), VoicePorts {
  }
  private fun english(tags:List<String>)=tags.mapNotNull{runCatching{Locale.Builder().setLanguageTag(it.replace('_','-')).build()}.getOrNull()}.filter{it.language=="en"}.map{it.toLanguageTag()}.distinct().sorted()
  @android.annotation.TargetApi(33)
- private fun query(t:Long,confirm:Boolean){
+ private fun query(t:Long,confirm:Boolean,forWake:Boolean){
   if(!active(t))return
   mark("Checking installed recognition languages")
   recognizer!!.checkRecognitionSupport(intent(),mainExecutor,object:RecognitionSupportCallback{
@@ -139,10 +151,42 @@ class MainActivity : Activity(), VoicePorts {
     if(!active(t))return
     details="Reported installed: ${s.installedOnDeviceLanguages.joinToString().take(700)}\nPending: ${s.pendingOnDeviceLanguages.joinToString().take(300)}"
     val choices=english(s.installedOnDeviceLanguages)
-    if(confirm){if(language !in choices){loop.error(t,"Selected locale not confirmed installed");draw();return};loop.checked(t,true)}
-    else{val selected=language.takeIf{it in choices}?:choices.firstOrNull();if(selected==null){loop.error(t,"No installed English locale reported");draw();return};language=selected;query(t,true)}
+    if(confirm){
+     if(language !in choices){loop.error(t,"Selected locale not confirmed installed");draw();return}
+     if(forWake) armWakePhrase(t) else loop.checked(t,true)
+    }
+    else{val selected=language.takeIf{it in choices}?:choices.firstOrNull();if(selected==null){loop.error(t,"No installed English locale reported");draw();return};language=selected;query(t,true,forWake)}
    }
   })
+ }
+ @android.annotation.TargetApi(33)
+ private fun armWakePhrase(token: Long) {
+  if (!active(token)) return
+  handler.removeCallbacks(deadline)
+  runCatching { recognizer?.destroy() }
+  recognizer = null
+  val listener = ForegroundWakeListener(
+   this,
+   onStatus = { message ->
+    if (active(token)) { stage = message; draw() }
+   },
+   onMatch = {
+    if (active(token)) {
+     // A fresh turn owns the question microphone and the two human reviews.
+     // The installed locale was confirmed for this foreground session.
+     val questionToken = loop.begin(visible, true)
+     panel.waitingForInput()
+     details = "Wake phrase heard. Wait for Speak now, then ask your question."
+     loop.checked(questionToken, true)
+    }
+   },
+   onEnd = { message ->
+    if (active(token)) { loop.stop(message); draw() }
+   }
+  )
+  wakeListener = listener
+  details = "Listening locally for one wake phrase. Stop or leave this app to turn the microphone off."
+  listener.start(language)
  }
  override fun listen(token:Long){
   if(!active(token))return
@@ -163,7 +207,7 @@ class MainActivity : Activity(), VoicePorts {
  }
  private fun attachListener(token:Long){
    recognizer!!.setRecognitionListener(object:RecognitionListener{
-    override fun onReadyForSpeech(b:Bundle?){if(active(token)){readyAt=SystemClock.elapsedRealtime();timing.ready(readyAt);loop.ready(token);val haptic=status.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);event("READY — Speak now; haptic accepted=$haptic");mark("SPEAK NOW: ask a short question, then tap Finish phrase")}}
+    override fun onReadyForSpeech(b:Bundle?){if(active(token)){readyAt=SystemClock.elapsedRealtime();timing.ready(readyAt);loop.ready(token);val haptic=status.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);event("READY — Speak now; haptic accepted=$haptic");mark("SPEAK NOW: ask your question and pause, or tap Finish phrase")}}
     override fun onBeginningOfSpeech(){if(active(token)){timing.beginning(SystemClock.elapsedRealtime());event("Beginning of speech reported")}}
     override fun onRmsChanged(v:Float){if(active(token)){rmsCount++;if(rmsCount%10==1)draw()}}
     override fun onBufferReceived(b:ByteArray?){} // Discard, never persist.
@@ -222,7 +266,7 @@ class MainActivity : Activity(), VoicePorts {
   panel.reviewed(text)
   details="Human approved the displayed reply for one playback. Automated content safety remains unverified."
   prepareTts(t,text){
-   if(review.completed(t)){loop.stop("Reply completed");stage="Reply completed — tap Start for the next turn";draw()}
+   if(review.completed(t)){loop.stop("Reply completed");stage="Reply completed — enable the wake phrase or tap Start for another turn";draw()}
   }
  }
  private fun fixedSpeech(){if(working)return;loop.stop();startAt=SystemClock.elapsedRealtime();callbacks="";details="Independent fixed text output test. Microphone off.";val t=loop.token;prepareTts(t,"SYNTH SHAI speech output test. The garden is green."){loop.stop("Fixed output completed");draw()}}
