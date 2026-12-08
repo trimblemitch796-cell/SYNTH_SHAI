@@ -209,7 +209,7 @@ private fun ShaiOfflineScreen() {
     }
 
     if (learningMode) {
-        LearningLab(onBack = { learningMode = false }, onAskShai = { prompt ->
+        LearningLab(canPrepareQuestion = draft.isBlank(), onBack = { learningMode = false }, onAskShai = { prompt ->
             sourceMode = false
             draft = prompt.take(1000)
             prefs.edit().putString("chat_draft", draft).apply()
