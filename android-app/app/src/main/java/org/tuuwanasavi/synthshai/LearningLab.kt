@@ -1,6 +1,7 @@
 package org.tuuwanasavi.synthshai
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -16,7 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun LearningLab(onBack: () -> Unit, onAskShai: (String) -> Unit) {
+internal fun LearningLab(canPrepareQuestion: Boolean, onBack: () -> Unit, onAskShai: (String) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("learning_lab_v1", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -36,6 +37,14 @@ internal fun LearningLab(onBack: () -> Unit, onAskShai: (String) -> Unit) {
         message = if (ok) "Saved on this device" else "Save failed — 144 HOLD"
         return ok
     }
+    fun moveTo(next: Int) {
+        if (save()) {
+            if (prefs.edit().putInt("index", next).commit()) {
+                index = next
+            } else message = "Navigation save failed — 144 HOLD"
+        }
+    }
+    BackHandler { if (!exporting && save()) onBack() }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) {
             exporting = true
@@ -79,10 +88,11 @@ internal fun LearningLab(onBack: () -> Unit, onAskShai: (String) -> Unit) {
             Text(lesson.code, style = MaterialTheme.typography.bodyLarge)
             OutlinedTextField(human, { human = it.take(200); checked = false }, label = { Text("Your exact output") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(note, { note = it.take(1000) }, label = { Text("Explain or teach SHAI in your words") }, modifier = Modifier.fillMaxWidth())
-            Button(enabled = !exporting && human.isNotBlank() && note.isNotBlank(), onClick = {
+            Button(enabled = !exporting && canPrepareQuestion && human.isNotBlank() && note.isNotBlank(), onClick = {
                 if (save()) onAskShai(lesson.prompt(note))
             }) { Text("Prepare SHAI question in chat") }
-            Text("Send it yourself in chat, then return and record SHAI's exact predicted output, not her explanation.")
+            if (!canPrepareQuestion) Text("Return to chat and finish or clear your existing draft first.")
+            Text("Send it yourself in chat, then return and record SHAI's exact predicted output, not her explanation. Your teaching note may give SHAI hints.")
             OutlinedTextField(shai, { shai = it.take(200); checked = false }, label = { Text("SHAI output (manual record)") }, modifier = Modifier.fillMaxWidth())
             Button(enabled = !exporting && human.isNotBlank() && shai.isNotBlank(), onClick = {
                 if (save()) checked = true
@@ -91,17 +101,17 @@ internal fun LearningLab(onBack: () -> Unit, onAskShai: (String) -> Unit) {
                 Text("Human: " + LearningLoop.verdict(human, lesson))
                 Text("SHAI: " + LearningLoop.verdict(shai, lesson))
                 Text("Expected output: " + lesson.expected)
-                Text("A match is not proof of understanding. Repeat without hints.")
+                Text("A match is not proof of understanding. Try an unfamiliar exercise without hints.")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !exporting && index > 0, onClick = { if (save()) index-- }) { Text("Previous") }
-                TextButton(enabled = !exporting && index < LearningLoop.lessons.lastIndex, onClick = { if (save()) index++ }) { Text("Next") }
+                TextButton(enabled = !exporting && index > 0, onClick = { moveTo(index - 1) }) { Text("Previous") }
+                TextButton(enabled = !exporting && index < LearningLoop.lessons.lastIndex, onClick = { moveTo(index + 1) }) { Text("Next") }
             }
             Button(enabled = !exporting, onClick = { if (save()) export.launch("SHAI-learning-log.txt") }) { Text("Export study log") }
             Text("Choose a private local destination for offline use. No automatic upload.")
             TextButton(enabled = !exporting, onClick = { if (save()) onBack() }) { Text("Save and return to chat") }
             Text(message)
-            Text("No code execution, model retraining, or new authority. Logs are local, self-reported research evidence.")
+            Text("Latest saved answers only. No code execution, model retraining, or new authority. Logs are local, self-reported research evidence.")
         }
     }
 }
