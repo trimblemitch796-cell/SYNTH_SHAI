@@ -91,6 +91,7 @@ private fun ShaiOfflineScreen() {
     } }
     var model by remember { mutableStateOf(prefs.getString("uri", null)?.let(Uri::parse)) }
     var sourceMode by remember { mutableStateOf(false) }
+    var learningMode by remember { mutableStateOf(false) }
     var sourceIndex by remember { mutableStateOf(0) }
     var sourcePage by remember { mutableStateOf(0) }
     var sourcePreview by remember { mutableStateOf(false) }
@@ -207,6 +208,16 @@ private fun ShaiOfflineScreen() {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
+    if (learningMode) {
+        LearningLab(onBack = { learningMode = false }, onAskShai = { prompt ->
+            sourceMode = false
+            draft = prompt.take(1000)
+            prefs.edit().putString("chat_draft", draft).apply()
+            learningMode = false
+        })
+        return
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = background, contentColor = readableText) {
         Column(
             modifier = Modifier
@@ -233,6 +244,7 @@ private fun ShaiOfflineScreen() {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
+                if (!busy) TextButton(onClick = { learningMode = true }) { Text("Learning Lab") }
                 if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
                 if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
             }
