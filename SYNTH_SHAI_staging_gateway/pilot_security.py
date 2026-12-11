@@ -7,6 +7,7 @@ keys nor OpenAI keys belong in a client or this repository.
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
@@ -120,7 +121,7 @@ def _trusted_path(path):
 def initialize_store(path):
     """Operator-only provisioning. Never call on incoming requests."""
     path = _trusted_path(path)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS revoked (jti_hash TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE IF NOT EXISTS accepted (id INTEGER PRIMARY KEY, subject_hash TEXT NOT NULL, at REAL NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS accepted_subject ON accepted(subject_hash, at)")
@@ -131,7 +132,7 @@ def revoke_session(path, jti):
     if type(jti) is not str or not IDENTITY_RE.fullmatch(jti):
         raise ValueError("invalid token identifier")
     path = _trusted_path(path)
-    with sqlite3.connect("file:" + quote(path) + "?mode=rw", uri=True) as db:
+    with closing(sqlite3.connect("file:" + quote(path) + "?mode=rw", uri=True)) as db, db:
         db.execute("INSERT OR IGNORE INTO revoked(jti_hash) VALUES (?)",
                    (hashlib.sha256(jti.encode()).hexdigest(),))
 
@@ -147,8 +148,8 @@ def reserve_request(identity: Session, *, now=None):
     user_hash = hashlib.sha256(identity.subject.encode()).hexdigest()
     jti_hash = hashlib.sha256(identity.jti.encode()).hexdigest()
     try:
-        with sqlite3.connect("file:" + quote(path) + "?mode=rw",
-                             timeout=2, isolation_level=None, uri=True) as db:
+        with closing(sqlite3.connect("file:" + quote(path) + "?mode=rw",
+                                     timeout=2, isolation_level=None, uri=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 if db.execute("SELECT 1 FROM revoked WHERE jti_hash=?", (jti_hash,)).fetchone():
