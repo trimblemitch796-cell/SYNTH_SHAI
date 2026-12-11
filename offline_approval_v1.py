@@ -97,7 +97,13 @@ def validate_once(request, approval, *, trusted_operator_keys, trusted_database_
             return HOLD
         signature = bytes.fromhex(approval["signature"])
         payload = {field: approval[field] for field in SIGNED_FIELDS}
-        Ed25519PublicKey.from_public_bytes(pub).verify(signature, canonical(payload))
+        message = canonical(payload)
+        try:
+            Ed25519PublicKey.from_public_bytes(pub).verify(signature, message)
+        except Exception:
+            # Fail closed at the cryptographic boundary before consuming approval.
+            # Do not intercept process-control exceptions (BaseException).
+            return HOLD
         with closing(_database(trusted_database_path)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:

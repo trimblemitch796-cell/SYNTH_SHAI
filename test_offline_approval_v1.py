@@ -2,8 +2,10 @@
 import hashlib
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -98,6 +100,32 @@ class OfflineApprovalTests(unittest.TestCase):
         bad = {**self.approval, "signature": "00" * 64}
         self.assertEqual(self.check(approval=bad), HOLD)
         self.assertEqual(self.check(), VALIDATED)
+
+
+    def test_backend_errors_hold_without_consuming_approval(self):
+        for error in (UnsupportedAlgorithm("backend unavailable"), RuntimeError("backend failure")):
+            for stage in ("key_load", "verify"):
+                with self.subTest(error=type(error).__name__, stage=stage):
+                    with patch("offline_approval_v1.Ed25519PublicKey") as backend, \
+                            patch("offline_approval_v1._database") as database:
+                        if stage == "key_load":
+                            backend.from_public_bytes.side_effect = error
+                        else:
+                            backend.from_public_bytes.return_value.verify.side_effect = error
+                        self.assertEqual(self.check(), HOLD)
+                        database.assert_not_called()
+        self.assertEqual(self.check(), VALIDATED)
+        self.assertEqual(self.check(), HOLD)
+
+    def test_process_control_exception_not_swallowed(self):
+        with patch("offline_approval_v1.Ed25519PublicKey") as backend, \
+                patch("offline_approval_v1._database") as database:
+            backend.from_public_bytes.side_effect = KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                self.check()
+            database.assert_not_called()
+        self.assertEqual(self.check(), VALIDATED)
+        self.assertEqual(self.check(), HOLD)
 
 
 if __name__ == "__main__":
