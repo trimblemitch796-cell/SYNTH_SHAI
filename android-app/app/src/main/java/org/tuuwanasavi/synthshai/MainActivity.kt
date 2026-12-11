@@ -187,9 +187,11 @@ private fun ShaiOfflineScreen() {
                 }
             }
             if (!stop.get()) {
-                check(response.isNotEmpty()) { "The model returned no text." }
+                // Every generated reply passes the fail-closed output guard before display or storage.
+                // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
+                val shown = OutputGuard.displayText(response, sourceLabel)
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true))
-                messages.add(ChatLine(nextId++, if (sourceLabel == null) response else "[Generated explanation of $sourceLabel; check against source]\n$response", false))
+                messages.add(ChatLine(nextId++, shown, false))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 val saved = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })

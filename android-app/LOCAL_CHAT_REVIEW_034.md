@@ -17,7 +17,7 @@ At inspection, main `f3f219769634efc485b87ac1fbd027ef326201f9` used scripted `Of
 
 ## Blocking review decisions
 
-- No generated-output safeguard is wired into the Qwen path. Old scripted safety tests do not cover it. Define the desired safeguards and test both input and generated output before claiming safety.
+- (Update: a first deterministic generated-output guard is added on branch `feature/qwen-output-guard-20261212`; see `OUTPUT_GUARD_036.md`. It is not a full safeguard and input is still unchecked.) No generated-output safeguard was wired into the Qwen path in the reviewed 0.3.4 diff. Old scripted safety tests do not cover it. Define the desired safeguards and test both input and generated output before claiming safety.
 - Updated emulator CI exercises the current local-model UI, real offline first/followup inference and chat/draft restoration. Its seeded private-model fixture does not test the Android file-picker import path, ARM64 hardware behavior, or all low-memory/screen-off cases. User phone reports remain distinct from independently recorded checks.
 - Local debug signing is not reproducible on a fresh GitHub runner. Choose an approved signing/update process; do not upload keys into the repository.
 - The Android workflow triggers on PRs affecting Android paths, and pushes only to its two existing research branches. It does not trigger on main pushes or arbitrary review-branch pushes. Opening a PR can run checks; a source push alone must not be reported as validated. No workflow publication behavior is changed by this consolidation.
