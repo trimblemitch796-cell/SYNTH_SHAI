@@ -28,6 +28,7 @@ PREFS = "shared_prefs/local_model.xml"
 FIRST = "Mira has a compass and a peach Which item can Mira eat Answer with one word"
 SECOND = "Which item could help her find north Answer with one word"
 DRAFT = "Unsent draft survives restart"
+NO_MODEL_HINT = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
 
 def adb(*args, timeout=35):
@@ -186,22 +187,114 @@ def type_draft(message):
                          f"Expected={message!r}, saved={last_actual!r}")
 
 
-def read_prefs():
-    # SharedPreferences may be atomically replacing its XML while we inspect it.
+STATUS = "__SHAI_PREFS_STATUS__:"
+
+
+class PrefsError(AssertionError):
+    """A visible failure reading the app's saved preferences. kind: missing-after-save, malformed or inaccessible."""
+
+    def __init__(self, kind, detail):
+        super().__init__(f"Saved app preferences {kind}: {detail}")
+        self.kind = kind
+
+
+def prefs_script(path=PREFS):
+    """Device-side script (round 4). The FIRST output line is always a status line written by this script, and file
+    content only ever comes after "content", followed by a final status line with cat's exit code. So text inside a
+    valid preferences file ("Permission denied", "not debuggable") can never be mistaken for a command failure, and an
+    unreadable shared_prefs folder is reported as inaccessible, not as a missing file."""
+    parent = path.rsplit("/", 1)[0]
+    return (f'if [ -e {parent} ] && {{ [ ! -x {parent} ] || [ ! -r {parent} ]; }}; then echo {STATUS}inaccessible-dir; '
+            f'elif [ ! -e {path} ]; then echo {STATUS}missing; '
+            f'elif [ ! -r {path} ]; then echo {STATUS}inaccessible-file; '
+            f'else echo {STATUS}content; cat {path}; rc=$?; echo; echo {STATUS}cat-exit=$rc; fi')
+
+
+def parse_prefs(output, *, fresh_start, exit_code=0):
+    """Classify one read of the preferences file (rounds 3-4, SHAI's and Gemini's reviews). No blanket {}.
+
+    (a) absent at an explicit fresh-start check (fresh_start=True) -> {} (empty state is correct there);
+    (b) corrupt XML -> PrefsError("malformed"); run-as failure, non-zero command exit, unreadable folder or file, or a
+        failed cat -> PrefsError("inaccessible");
+    (c) absent when a save should already have happened (fresh_start=False) -> PrefsError("missing-after-save").
+    The command's status lines and exit code are checked separately from the file content.
+    """
+    text = (output or "").replace("\r\n", "\n")
+    lines = text.split("\n")
+    first = lines[0].strip() if lines else ""
+    if exit_code != 0 or not first.startswith(STATUS):
+        raise PrefsError("inaccessible", f"device command failed (exit {exit_code}): {first[:200] or 'no output'}")
+    status = first[len(STATUS):]
+    if status == "missing":
+        if fresh_start:
+            return {}
+        raise PrefsError("missing-after-save", "the app should have saved preferences by now, but the file does not exist")
+    if status in ("inaccessible-dir", "inaccessible-file"):
+        raise PrefsError("inaccessible", status)
+    if status != "content":
+        raise PrefsError("inaccessible", f"unknown status {status[:60]!r}")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    last = lines[-1].strip() if len(lines) > 1 else ""
+    if not last.startswith(STATUS + "cat-exit="):
+        raise PrefsError("malformed", "output ended early (no final status line)")
+    if last != STATUS + "cat-exit=0":
+        raise PrefsError("inaccessible", last[len(STATUS):])
+    body = "\n".join(lines[1:-1]).strip()
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as exc:
+        raise PrefsError("malformed", f"{exc}; first bytes {body[:40]!r}") from None
+    if root.tag != "map":
+        raise PrefsError("malformed", f"unexpected root element <{root.tag}>")
+    return {n.get("name"): (n.text if n.tag == "string" else n.get("value")) for n in root}
+
+
+def read_prefs_once():
+    # The whole sh -c script is ONE remote argument (the round-2 check was split by the remote shell).
+    # stdout and the exit code are kept apart; stderr is not mixed into the content.
+    result = subprocess.run(["adb", "exec-out", f"run-as {APP} sh -c '{prefs_script()}'"],
+                            capture_output=True, text=True, timeout=35)
+    return result.stdout, result.returncode
+
+
+# Round 6 follow-up: True once the preferences FILE has been read with content. Until then the app has not written
+# it yet (fresh install), so an absent file means "nothing saved" = empty. After that, an absent file is a failure.
+_prefs_file_seen = False
+
+
+def reset_prefs_state():
+    """For tests only: forget whether the preferences file was seen."""
+    global _prefs_file_seen
+    _prefs_file_seen = False
+
+
+def read_prefs(*, fresh_start=False):
+    # SharedPreferences may be atomically replacing its XML while we inspect it: retry malformed/missing a few times,
+    # then fail visibly. An access failure is reported at once.
+    global _prefs_file_seen
     error = None
     for _ in range(4):
         try:
-            raw = adb("exec-out", "run-as", APP, "cat", PREFS)
-            root = ET.fromstring(raw)
-            return {n.get("name"): (n.text if n.tag == "string" else n.get("value")) for n in root}
-        except (subprocess.CalledProcessError, ET.ParseError) as exc:
+            output, code = read_prefs_once()
+            result = parse_prefs(output, fresh_start=fresh_start, exit_code=code)
+            if (output or "").replace("\r\n", "\n").split("\n", 1)[0].strip() == STATUS + "content":
+                _prefs_file_seen = True
+            return result
+        except PrefsError as exc:
+            if exc.kind == "inaccessible":
+                raise
             error = exc
             time.sleep(0.2)
-    raise AssertionError(f"Saved app preferences unavailable: {error}")
+    if error.kind == "missing-after-save" and not fresh_start and not _prefs_file_seen:
+        # Same rule as the one fresh-start check: before the app ever wrote the file, absent = empty.
+        # Corrupt or unreadable files are never treated this way.
+        return {}
+    raise error
 
 
-def history():
-    encoded = read_prefs().get("chat_history")
+def history(*, fresh_start=False):
+    encoded = read_prefs(fresh_start=fresh_start).get("chat_history")
     if not encoded:
         return []
     raw = base64.b64decode(encoded, validate=True)
@@ -271,6 +364,461 @@ def generate(message, expected_pairs, expected_answer, timeout):
                          repr([label(n) for n in nodes(hierarchy()) if label(n)]))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# EMU-06: Lesson 001 screen (no model). Written by Pluto (Grok Bot) for Mitch; lesson designed by SHAI and Mitch.
+# Texts below must equal Lesson001.kt exactly (checked by Lesson001TestHooksTest and test_emulator_lesson001.py).
+LESSON_BUTTON = "Lesson 001"
+LESSON_TITLE = "Lesson 001 · Can AI Be Wrong?"
+LESSON_QUESTION = "What should you do?"
+LESSON_OPTION_0 = "Trust it because AI sounds confident"
+LESSON_OPTION_1 = "Check reliable evidence; the claim may be wrong"
+LESSON_OPTION_2 = "Assume every AI answer is false"
+LESSON_OPTIONS = (LESSON_OPTION_0, LESSON_OPTION_1, LESSON_OPTION_2)
+LESSON_WRONG_FEEDBACK = "Not quite. Sounding confident is not evidence. Try again."
+LESSON_RIGHT_FEEDBACK = "Correct. An AI can be wrong even when it says it checked. Spider eye counts vary: the Australian Museum says spiders usually have eight eyes, and some have fewer. Check a reliable source."
+LESSON_SAVING = "Saving…"
+LESSON_QUIZ_DONE = "Quiz completed"
+LESSON_EXPLANATION_SAVED = "Explanation saved — not reviewed"
+LESSON_EXPLAIN_PROMPT = "In your own words: why should you check?"
+LESSON_EXPLAIN_LABEL = "Automatic feedback — checks for words and may miss your meaning."
+LESSON_SAVE_BUTTON = "Save and check my words"
+LESSON_CLOSE = "Close"
+LESSON_EXPLANATION = "I would check evidence first"
+# Debug-build-only save barrier (Lesson001TestHooks.kt): started with LESSON_BARRIER_EXTRA, the app holds each lesson save
+# BEFORE its unchanged commit() until this script creates LESSON_RELEASE_FILE in app-private storage with run-as; the app
+# releases a save only after its own delete of that file succeeds (one file releases at most one save). The hold
+# auto-releases after LESSON_BARRIER_MAX_MS (app cap 60000, monotonic clock). That watchdog can still end a hold first if
+# this script is slower than the cap; release_lesson_save() then fails visibly because the token is left untaken.
+# Each held save also bumps LESSON_STARTS_FILE (reset to 0 on each barrier launch): the count of saves the app started.
+# Release builds have no barrier, and normal launches without the extra never wait.
+LESSON_BARRIER_EXTRA = "shai_test_lesson_save_barrier_ms"
+LESSON_BARRIER_MAX_MS = 60000
+LESSON_RELEASE_FILE = "files/shai_test_lesson_save_release"
+LESSON_STARTS_FILE = "files/shai_test_lesson_save_starts"
+# Written by the app when it could not publish the count (the count file is then removed): the count is not trusted.
+LESSON_STARTS_ERROR_FILE = "files/shai_test_lesson_save_starts.error"
+# How long the script waits after a negative tap before it re-reads the start count (the app records a start as soon as
+# its click handler launches the save, well within this window). A later, slower start would not be seen.
+LESSON_NEGATIVE_TAP_WAIT_S = 1.0
+
+
+def lesson_progress(value):
+    """Decode the saved "lesson001" preference like Lesson001.decode: (attempts, passed, last_choice), or None when absent.
+    Anything else is a visible failure (Kotlin would silently reset it to a fresh state)."""
+    if value is None:
+        return None
+    parts = value.split(",")
+    if len(parts) != 3 or not all(re.fullmatch(r"-?\d+", p) for p in parts):
+        raise AssertionError(f"Saved lesson progress is malformed: {value!r}")
+    attempts, passed, choice = (int(p) for p in parts)
+    if not (0 <= attempts <= 1000 and passed in (0, 1) and -1 <= choice < len(LESSON_OPTIONS)):
+        raise AssertionError(f"Saved lesson progress is out of range: {value!r}")
+    return attempts, passed == 1, choice
+
+
+def dialog_root(root):
+    """The window root that holds the Lesson 001 title, or None when the lesson is not open. All lesson checks look only
+    inside it, so the chat screen's message field is never mistaken for the lesson's explanation box."""
+    parents = {child: parent for parent in root.iter() for child in parent}
+    titles = [n for n in nodes(root) if label(n) == LESSON_TITLE]
+    if not titles:
+        return None
+    node = titles[-1]
+    while parents.get(node) is not None and parents[node].tag == "node":
+        node = parents[node]
+    return node
+
+
+def lesson_view(root):
+    """What the Lesson 001 dialog shows right now. options: one entry per answer button, True/False for enabled, None when
+    the button is not on screen. field: the explanation box text, or None when no box is on screen."""
+    dialog = dialog_root(root)
+    if dialog is None:
+        return {"open": False}
+    inside = [n for n in dialog.iter("node") if n.get("package") == APP]
+    texts = {label(n) for n in inside}
+
+    def button_state(text):
+        if text not in texts:
+            return None
+        return control(dialog, text).get("enabled") == "true"
+
+    fields = [n for n in inside if n.get("class") == "android.widget.EditText"]
+    if len(fields) > 1:
+        raise AssertionError(f"Expected at most one explanation box in Lesson 001, found {len(fields)}")
+    return {
+        "open": True,
+        "question": LESSON_QUESTION in texts,
+        "options": [button_state(o) for o in LESSON_OPTIONS],
+        "saving": LESSON_SAVING in texts,
+        "wrong": LESSON_WRONG_FEEDBACK in texts,
+        "right": LESSON_RIGHT_FEEDBACK in texts,
+        "quiz_done": LESSON_QUIZ_DONE in texts,
+        "explanation_saved": LESSON_EXPLANATION_SAVED in texts,
+        "explain_label": LESSON_EXPLAIN_LABEL in texts,
+        "save_button": button_state(LESSON_SAVE_BUTTON),
+        "field": fields[0].get("text", "") if fields else None,
+        "field_node": fields[0] if fields else None,
+        "scroll": next((n for n in inside if n.get("scrollable") == "true"), None),
+    }
+
+
+def answers_locked(view):
+    """True only when all three answer buttons are on screen and disabled, and Saving… is shown."""
+    return view.get("open", False) and view["saving"] and len(view["options"]) == 3 and all(s is False for s in view["options"])
+
+
+def answers_open(view):
+    return view.get("open", False) and not view["saving"] and all(s is True for s in view["options"])
+
+
+def launch_lesson_app(hold_saves=False):
+    adb("shell", "am", "force-stop", APP)
+    if hold_saves:
+        result = adb("shell", "am", "start", "-W", "-n", ACTIVITY, "--el", LESSON_BARRIER_EXTRA, str(LESSON_BARRIER_MAX_MS))
+        assert "Error" not in result, result
+        return wait_ui(lambda r: has_text(r, "SYNTH_SHAI"), "activity opened with the debug-only lesson save barrier")
+    return launch()
+
+
+def lesson_release_pending():
+    """True while the release token exists in app-private storage (run-as; debug builds only)."""
+    out = adb("shell", f"run-as {APP} sh -c 'if [ -e {LESSON_RELEASE_FILE} ]; then echo present; else echo absent; fi'")
+    if out not in ("present", "absent"):
+        raise AssertionError(f"Could not read the lesson release token with run-as: {out!r}")
+    return out == "present"
+
+
+def lesson_save_starts():
+    """How many lesson saves the app started since this barrier launch (LESSON_STARTS_FILE; run-as, debug builds only)."""
+    out = adb("shell", f"run-as {APP} sh -c 'if [ -e {LESSON_STARTS_ERROR_FILE} ]; then echo error-marker; "
+                       f"elif [ -f {LESSON_STARTS_FILE} ]; then cat {LESSON_STARTS_FILE}; else echo absent; fi'")
+    if out == "error-marker":
+        raise AssertionError("The app could not publish its lesson save start count (error marker present): the count cannot be "
+                             "trusted, so the start checks FAIL instead of assuming no new starts")
+    if not re.fullmatch(r"\d+", out or ""):
+        raise AssertionError(f"The lesson save start count is missing or invalid ({out!r}): FAIL, not 'zero new starts'")
+    return int(out)
+
+
+def expect_save_starts(expected, description):
+    got = lesson_save_starts()
+    if got != expected:
+        raise AssertionError(f"{description}: the app started {got} lesson save(s) since the barrier launch, expected {expected}")
+
+
+def release_lesson_save(description, seconds=15):
+    """Release the ONE held lesson save, then prove the app took the token. The app deletes the token only while it is
+    still holding a save, so a token left behind means the save had already ended (auto-release cap) or never held."""
+    adb("shell", f"run-as {APP} sh -c 'mkdir -p files && : > {LESSON_RELEASE_FILE}'")
+    deadline = time.monotonic() + seconds
+    while lesson_release_pending():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"The app did not take the release token for the {description} within {seconds} s: the held save "
+                                 "had already ended (auto-release cap hit?) or the debug save barrier is not running")
+        time.sleep(0.2)
+    print(f"UI PASS: {description} released by the test (the app took the release token)", flush=True)
+
+
+def end_lesson_save_hold():
+    """Cleanup on every exit of the lesson steps (pass or fail): release any save still held, then remove the token so it
+    cannot release a later save. Best effort: never hides the original failure."""
+    try:
+        adb("shell", f"run-as {APP} sh -c 'mkdir -p files && : > {LESSON_RELEASE_FILE}'")
+        time.sleep(0.5)
+        adb("shell", f"run-as {APP} sh -c 'rm -f {LESSON_RELEASE_FILE}'")
+    except Exception as exc:  # noqa: BLE001 - cleanup only
+        print(f"NOTE: lesson save barrier cleanup skipped: {exc}", flush=True)
+
+
+def open_lesson(description):
+    tap(control(hierarchy(), LESSON_BUTTON))
+    root = wait_ui(lambda r: lesson_view(r).get("open") and lesson_view(r)["question"], description)
+    return lesson_view(root)
+
+
+def scroll_lesson(towards_end, view=None):
+    view = view or lesson_view(hierarchy())
+    area = view.get("scroll")
+    if area is None:
+        return False  # everything already fits on screen
+    x1, y1, x2, y2 = [int(v) for v in re.findall(r"-?\d+", area.get("bounds", ""))]
+    x, top, bottom = (x1 + x2) // 2, y1 + (y2 - y1) // 5, y2 - (y2 - y1) // 5
+    start, end = (bottom, top) if towards_end else (top, bottom)
+    adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "300")
+    time.sleep(0.4)
+    return True
+
+
+def find_in_lesson(predicate, description, towards_end=True, swipes=6):
+    """Scroll the lesson (bounded) until predicate(view) holds. Stops with a clear message when it never does."""
+    for _ in range(swipes + 1):
+        view = lesson_view(hierarchy())
+        if not view.get("open"):
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        if predicate(view):
+            print("UI PASS:", description, flush=True)
+            return view
+        if not scroll_lesson(towards_end, view):
+            break
+    shown = {k: v for k, v in view.items() if k not in ("field_node", "scroll")}
+    raise AssertionError(f"Not found in Lesson 001: {description}; last view={shown!r}")
+
+
+# Fix 4: the real CI layout (run 49103475159) reported Save at [183,1480][670,1606] inside a scroll viewport ending at y=1605:
+# a 1 px rounding overhang, with the label and the tap point well inside. Allow at most this many pixels per edge for the
+# CONTROL's bounds (its own text included); the tap point and every text in or on the control must still be fully
+# inside every viewport (no tolerance). Fix 5 (SHAI): the checked node's own text is included too, and text and
+# content-desc are checked separately, so a standalone "Saving…" TextView gets no tolerance either.
+LESSON_VISIBLE_TOLERANCE_PX = 2
+
+
+def lesson_control_fully_visible(dialog, node):
+    """True when the control can really be tapped: its bounds lie inside the dialog and every scroll viewport above it, give or
+    take LESSON_VISIBLE_TOLERANCE_PX per edge (layout rounding is a hypothesis for the observed 1 px case); its tap point (the
+    centre, as tap() computes it) lies inside each of those areas (left <= x < right and top <= y < bottom); and every text in
+    or on it (the node itself and its descendants; text or content-desc, each checked separately after stripping) lies fully
+    inside them. A clickable parent's bounds can extend far
+    outside its viewport even when its label is visible (the old 8 px-outside miss): such a control is still rejected."""
+    def bounds(item):
+        values = [int(v) for v in re.findall(r"-?\d+", item.get("bounds", ""))]
+        return values if len(values) == 4 and values[0] < values[2] and values[1] < values[3] else None
+
+    target = bounds(node)
+    if target is None:
+        return False
+    tol = LESSON_VISIBLE_TOLERANCE_PX
+    centre = ((target[0] + target[2]) // 2, (target[1] + target[3]) // 2)
+    texts = []
+    for inner in node.iter("node"):
+        if inner.get("text", "").strip() or inner.get("content-desc", "").strip():
+            box = bounds(inner)
+            if box is None:
+                return False
+            texts.append(box)
+    parents = {child: parent for parent in dialog.iter() for child in parent}
+    ancestor = parents.get(node)
+    while ancestor is not None:
+        if ancestor is dialog or ancestor.get("scrollable") == "true":
+            area = bounds(ancestor)
+            if area is None:
+                return False
+            if not (area[0] - tol <= target[0] and area[1] - tol <= target[1]
+                    and target[2] <= area[2] + tol and target[3] <= area[3] + tol):
+                return False
+            if not (area[0] <= centre[0] < area[2] and area[1] <= centre[1] < area[3]):
+                return False
+            for box in texts:
+                if not (area[0] <= box[0] and area[1] <= box[1] and box[2] <= area[2] and box[3] <= area[3]):
+                    return False
+        ancestor = parents.get(ancestor)
+    return True
+
+
+def tap_lesson_control(text, description, towards_end=True, swipes=6):
+    """Scroll a lesson control fully into view, then tap the same checked snapshot. Never tap a clipped target."""
+    for attempt in range(swipes + 1):
+        root = hierarchy()
+        dialog = dialog_root(root)
+        if dialog is None:
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        node = control(dialog, text) if has_text(dialog, text) else None
+        if (node is not None and node.get("enabled") == "true" and node.get("clickable") == "true"
+                and lesson_control_fully_visible(dialog, node)):
+            tap(node)
+            print("UI PASS:", description, flush=True)
+            return
+        if attempt == swipes or not scroll_lesson(towards_end, lesson_view(root)):
+            break
+    raise AssertionError(f"Lesson 001 could not reach enabled, fully visible control {text!r} after at most {swipes} swipes")
+
+
+def tap_disabled_lesson_control(text, description, root=None, towards_end=True, swipes=6):
+    """NEGATIVE tap, a separate opt-in from tap_lesson_control (which still only taps enabled, clickable, fully visible
+    controls). The target must be DISABLED and fully visible inside the dialog and every scroll viewport in ONE snapshot,
+    and the tap goes to that same snapshot's coordinates. clickable=true is not required: a disabled control may report
+    clickable=false. An enabled, absent or unreachable target fails without a tap. Returns the snapshot that was used."""
+    for attempt in range(swipes + 1):
+        root = hierarchy() if root is None else root
+        dialog = dialog_root(root)
+        if dialog is None:
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        node = control(dialog, text) if has_text(dialog, text) else None
+        if node is not None and node.get("enabled") == "true":
+            raise AssertionError(f"Lesson 001 control {text!r} is enabled; this negative tap needs it disabled")
+        if node is not None and node.get("enabled") == "false" and lesson_control_fully_visible(dialog, node):
+            tap(node)
+            print("UI PASS:", description, flush=True)
+            return root
+        if attempt == swipes or not scroll_lesson(towards_end, lesson_view(root)):
+            break
+        root = None
+    raise AssertionError(f"Lesson 001 could not reach disabled, fully visible control {text!r} for a negative tap "
+                         f"after at most {swipes} swipes")
+
+
+def pending_answers_on_screen(root):
+    """One snapshot: the answers are locked with Saving… (answers_locked) AND 'Saving…' and all three answer controls
+    have positive bounds fully inside the dialog and every scroll viewport (on screen together, not just in the tree). A
+    standalone text such as "Saving…" gets no overhang tolerance (fix 5)."""
+    dialog = dialog_root(root)
+    if dialog is None or not answers_locked(lesson_view(root)):
+        return False
+    saving = [n for n in dialog.iter("node") if n.get("package") == APP and label(n) == LESSON_SAVING]
+    if not any(lesson_control_fully_visible(dialog, n) for n in saving):
+        return False
+    return all(lesson_control_fully_visible(dialog, control(dialog, o)) for o in LESSON_OPTIONS)
+
+
+def tap_answer_and_check_lock(choice, probe_choice, expected_saved, starts_before):
+    """Tap one answer, then check the save is pending: Saving… and all three disabled answers on screen together, the app
+    started exactly one save, nothing written yet; a tap delivered to another (disabled, visible) answer during the
+    pending save starts no save and changes nothing. Then release the save and check what was stored."""
+    tap_lesson_control(LESSON_OPTIONS[choice], f"answer {choice} enabled, fully visible and tapped", towards_end=False)
+    first_root = hierarchy()
+    first = lesson_view(first_root)
+    if not pending_answers_on_screen(first_root):
+        raise AssertionError("Answer buttons were not seen locked with 'Saving…' on screen right after the tap "
+                             f"(debug save barrier held): options={first.get('options')}, saving={first.get('saving')}")
+    expect_save_starts(starts_before + 1, f"answer {choice} tap")
+    print(f"UI PASS: answer {choice} tapped; 'Saving…' and all three disabled answer buttons on screen together; "
+          "the app started exactly one save", flush=True)
+    # Same snapshot as the check above, so the tap lands as early in the pending save as possible.
+    tap_disabled_lesson_control(LESSON_OPTIONS[probe_choice],
+                                f"tap delivered to the disabled, fully visible answer {probe_choice} (same snapshot as the check)",
+                                root=first_root, swipes=0)
+    time.sleep(LESSON_NEGATIVE_TAP_WAIT_S)
+    still = read_prefs().get("lesson001")
+    after_root = hierarchy()
+    if not pending_answers_on_screen(after_root):
+        raise AssertionError("The save finished before the tap on a locked answer could be checked, although the test had not "
+                             "released it: the debug save barrier did not hold (or hit its cap)")
+    assert lesson_progress(still) == lesson_progress(expected_saved[1]), \
+        f"Progress was written while 'Saving…' was still shown: {still!r}"
+    expect_save_starts(starts_before + 1, "tap on a locked answer during the pending save")
+    print("UI PASS: the locked-answer tap started no second save (start count unchanged after "
+          f"{LESSON_NEGATIVE_TAP_WAIT_S:g} s); nothing new was written while 'Saving…' was shown", flush=True)
+    release_lesson_save(f"answer {choice} save")
+    root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again")
+    expect_save_starts(starts_before + 1, f"after the answer {choice} save finished")
+    saved = read_prefs().get("lesson001")
+    assert lesson_progress(saved) == lesson_progress(expected_saved[0]), \
+        f"Stored progress {saved!r} differs from the answer on screen (expected {expected_saved[0]!r}); the locked tap leaked through"
+    print(f"UI PASS: stored progress is exactly {expected_saved[0]} after the save", flush=True)
+    return lesson_view(root)
+
+
+def type_lesson_explanation(text):
+    assert re.fullmatch(r"[A-Za-z0-9 ]+", text), "Fixture must be ASCII words/digits"
+    view = find_in_lesson(lambda v: v["field"] is not None, "explanation box shown after the correct answer")
+    assert view["field"] == "", f"Expected an empty explanation box, found {view['field']!r}"
+    tap(view["field_node"])
+    for offset in range(0, len(text), 8):
+        adb("shell", "input", "text", text[offset:offset + 8].replace(" ", "%s"))
+        time.sleep(0.2)
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")  # hides the keyboard only; checked below that the lesson stayed open
+        time.sleep(0.5)
+    view = find_in_lesson(lambda v: v["field"] is not None, "lesson still open after typing")
+    if view["field"] != text:
+        raise AssertionError(f"Explanation box shows {view['field']!r}, expected {text!r} (emulator input lost characters)")
+    print("UI PASS: explanation typed through the UI and shown exactly", flush=True)
+
+
+def lesson001_steps(saved_lookup):
+    """EMU-06. Runs with NO model, after the lookup restore checks and BEFORE the model fixture overwrites the preferences.
+    Each step prints "UI PASS" or stops the whole smoke with an AssertionError (non-zero exit)."""
+    assert "lesson001" not in read_prefs() and "lesson001_explanation" not in read_prefs(), "Lesson progress existed before the lesson ran"
+    # 1. Open with no model; each save is held open by the debug-only barrier until this script releases it.
+    launch_lesson_app(hold_saves=True)
+    expect_save_starts(0, "fresh barrier launch")
+    view = open_lesson("Lesson 001 opened with no model")
+    assert answers_open(view) and not view["wrong"] and not view["right"], f"Lesson did not start fresh: {view['options']}"
+    print("UI PASS: Lesson 001 starts fresh: three answer buttons enabled, no feedback", flush=True)
+    # 2. Wrong answer: buttons lock during the save, a tap on the correct answer meanwhile is ignored, then Try again.
+    view = tap_answer_and_check_lock(0, 1, ("1,0,0", None), 0)
+    assert view["wrong"] and not view["right"], "Wrong answer did not show the 'Try again' feedback"
+    print("UI PASS: wrong answer shows 'Not quite ... Try again.'", flush=True)
+    view = scroll_lesson_to(towards_end=True)
+    assert view["field"] is None and not view["quiz_done"], "Explanation box or 'Quiz completed' shown after a wrong answer"
+    print("UI PASS: explanation box stays hidden after a wrong answer (scrolled to the end)", flush=True)
+    view = scroll_lesson_to(towards_end=False)
+    assert all(s is True for s in view["options"]), f"Answer buttons not back on screen: {view['options']}"
+    # 3. Correct answer: lock again, then Correct. feedback, Quiz completed, explanation box unlocked.
+    view = tap_answer_and_check_lock(1, 2, ("2,1,1", "1,0,0"), 1)
+    assert view["right"], "Correct answer did not show the 'Correct.' feedback"
+    find_in_lesson(lambda v: v["quiz_done"] and v["field"] is not None, "correct answer: 'Quiz completed' and the explanation box unlocked")
+    # 4. Restart (normal launch, no barrier): progress is restored from storage.
+    launch_lesson_app(0)
+    view = open_lesson("Lesson 001 reopened after an app restart")
+    assert answers_open(view), f"Answer buttons not enabled after restart: {view['options']}"
+    assert view["right"] and not view["wrong"], "Restored lesson does not show the saved correct answer"
+    assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Saved progress changed during restart"
+    find_in_lesson(lambda v: v["quiz_done"] and v["field"] == "", "progress restored after restart: 'Quiz completed', empty explanation box")
+    # 5. Explanation: Save is disabled while pending, then 'saved — not reviewed'; restored after another restart.
+    launch_lesson_app(hold_saves=True)
+    expect_save_starts(0, "fresh barrier launch for the explanation step")
+    open_lesson("Lesson 001 reopened for the explanation step")
+    type_lesson_explanation(LESSON_EXPLANATION)
+    tap_lesson_control(LESSON_SAVE_BUTTON, "'Save and check my words' enabled, fully visible and tapped")
+    view = lesson_view(hierarchy())
+    if not (view["saving"] and view["save_button"] is False):
+        raise AssertionError(f"Explanation save not seen pending: saving={view['saving']}, save button={view['save_button']}")
+    assert "lesson001_explanation" not in read_prefs(), "Explanation written while 'Saving…' was still shown"
+    expect_save_starts(1, "explanation Save tap")
+    print("UI PASS: explanation save pending: 'Saving…' shown, Save disabled, the app started exactly one save, "
+          "nothing written yet", flush=True)
+    # While the barrier holds the save, a second Save tap delivered to the disabled, fully visible Save must start no
+    # second save (start count unchanged), write nothing and leave the save pending.
+    tap_disabled_lesson_control(LESSON_SAVE_BUTTON,
+                                "second Save tap delivered to the disabled, fully visible Save (same snapshot as the check)")
+    time.sleep(LESSON_NEGATIVE_TAP_WAIT_S)
+    again = lesson_view(hierarchy())
+    starts = lesson_save_starts()
+    if (not (again.get("open") and again["saving"] and again["save_button"] is False)
+            or "lesson001_explanation" in read_prefs() or starts != 1):
+        raise AssertionError("A second Save tap during the held explanation save was not rejected: "
+                             f"saving={again.get('saving')}, save button={again.get('save_button')}, save starts={starts}")
+    print("UI PASS: the second Save tap started no second save (start count still 1 after "
+          f"{LESSON_NEGATIVE_TAP_WAIT_S:g} s); still 'Saving…', nothing written", flush=True)
+    release_lesson_save("explanation save")
+    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"])(lesson_view(r)),
+            "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
+    assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Stored explanation differs from the typed text"
+    expect_save_starts(1, "after the explanation save finished")
+    launch_lesson_app(0)
+    open_lesson("Lesson 001 reopened after a second restart")
+    find_in_lesson(lambda v: v["field"] == LESSON_EXPLANATION and v["explanation_saved"],
+                   "explanation and its saved state restored after restart")
+    assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Quiz progress changed during the explanation step"
+    # 6. Close: the lesson never enters the chat.
+    tap(control(dialog_root(hierarchy()), LESSON_CLOSE))
+    wait_ui(lambda r: not lesson_view(r).get("open") and has_text(r, "SYNTH_SHAI"), "Lesson 001 closed")
+    assert history() == saved_lookup, "Lesson 001 changed the saved chat"
+    print("UI PASS: Lesson 001 never entered the chat (saved chat unchanged)", flush=True)
+
+
+def lesson_signature(root):
+    dialog = dialog_root(root)
+    return None if dialog is None else tuple((label(n), n.get("bounds", "")) for n in dialog.iter("node"))
+
+
+def scroll_lesson_to(towards_end, swipes=8):
+    """Scroll the lesson to its start or end (bounded): stops when a swipe no longer changes what is on screen."""
+    root = hierarchy()
+    for _ in range(swipes):
+        view = lesson_view(root)
+        if not view.get("open"):
+            raise AssertionError("Lesson 001 closed unexpectedly while scrolling")
+        before = lesson_signature(root)
+        if not scroll_lesson(towards_end, view):
+            return view
+        root = hierarchy()
+        if lesson_signature(root) == before:
+            break
+    return lesson_view(root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
@@ -290,17 +838,52 @@ def main():
     root = launch()
     assert has_text(root, "Select the Qwen2.5-0.5B-Instruct Q4_K_M file"), "No-model state absent"
     assert control(root, "Send").get("enabled") == "false", "Send enabled without a model"
-    assert field(root).get("enabled") == "false", "Input enabled without a model"
+    # SYNTH code lookups (/codes, 333 ...) are local and work before a model is ready, so the input stays enabled;
+    # Send stays disabled until there is a model or a recognized code (checked above with an empty draft).
+    assert field(root).get("enabled") == "true", "Input should stay enabled without a model for local code lookups"
     assert control(root, "Select GGUF").get("enabled") == "true", "Model picker unavailable"
-    print("UI PASS: real no-model screen and disabled Send/input", flush=True)
+    assert has_text(root, NO_MODEL_HINT), "No-model code hint absent"
+    print("UI PASS: real no-model screen, disabled Send, input open for local code lookups, hint shown", flush=True)
     tap(control(root, "Read my code: OFF"))
     root = wait_ui(lambda r: has_text(r, "Read my code: ON"), "source mode enabled")
+    assert not has_text(root, NO_MODEL_HINT), "No-model hint shown in source mode"
     tap(control(root, "Choose section"))
     root = wait_ui(lambda r: has_text(r, "Use section"), "bundled source preview opened")
     assert any("package org.tuuwanasavi.synthshai" in label(n) for n in nodes(root)), "Actual source absent"
     tap(control(root, "Use section"))
     tap(control(hierarchy(), "Read my code: ON"))
     wait_ui(lambda r: has_text(r, "Read my code: OFF"), "source mode disabled before ordinary chat")
+    # Offline Trust Test Pack (designed by SHAI and Mitch; written by Lil Sibling (Grok Bot) for Mitch):
+    # without a model, a SYNTH code lookup is answered locally and saved, and ordinary text cannot be sent.
+    # First CI run (2ad08e1) failed here: a fresh install has no preferences file yet. This is the one explicit
+    # fresh-start check, so "absent" means empty; corrupt or unreadable preferences still fail visibly.
+    assert not history(fresh_start=True), "Expected empty history before the no-model lookup"
+    type_draft("333")
+    assert control(hierarchy(), "Send").get("enabled") == "true", "Send disabled for a code without a model"
+    tap(control(hierarchy(), "Send"))
+    wait_ui(lambda r: any("DEFINE" in label(n) and "144 HOLD" in label(n) for n in nodes(r)), "no-model code lookup answered locally")
+    saved_lookup = history()
+    assert len(saved_lookup) == 2 and saved_lookup[0] == (True, "333"), "Lookup question not saved"
+    assert saved_lookup[1][0] is False and "DEFINE" in saved_lookup[1][1], "Lookup reply not saved"
+    assert not (read_prefs().get("chat_draft") or ""), "Draft not cleared after the lookup"
+    type_draft("hello there")
+    assert control(hierarchy(), "Send").get("enabled") == "false", "Send enabled for ordinary text without a model"
+    print("UI PASS: no-model code lookup answered and saved; ordinary text keeps Send disabled", flush=True)
+    # Round 5 (SHAI): restart and check RESTORATION here, BEFORE the model-fixture step below overwrites the preferences.
+    adb("shell", "am", "force-stop", APP)
+    launch()
+    restored = wait_ui(lambda r: any("DEFINE" in label(n) and "144 HOLD" in label(n) for n in nodes(r)),
+                       "no-model code lookup restored after restart")
+    assert history() == saved_lookup, "Saved lookup changed during relaunch"
+    assert read_prefs().get("chat_origins") == "v2|U;R", "Saved origins are not exactly v2|U;R after relaunch"
+    assert any(label(n).startswith("SYSTEM NOTICE") for n in nodes(restored)), "Restored lookup is not shown with the SYSTEM NOTICE header"
+    assert not any(label(n).startswith("SHAI · AI-generated") for n in nodes(restored)), "Restored lookup shown as AI text"
+    print("UI PASS: code lookup restored after restart as a SYSTEM NOTICE (events v2|U;R)", flush=True)
+    # EMU-06 (Pluto): Lesson 001 with no model, BEFORE the model fixture below overwrites the preferences.
+    try:
+        lesson001_steps(saved_lookup)
+    finally:
+        end_lesson_save_hold()  # never leave a held save (or a stray release token) behind, pass or fail
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]

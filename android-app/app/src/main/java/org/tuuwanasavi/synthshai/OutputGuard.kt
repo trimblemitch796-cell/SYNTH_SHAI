@@ -21,7 +21,11 @@ internal object OutputGuard {
     const val DEFAULT_BUDGET_NANOS = 250_000_000L
 
     enum class Reason {
-        EMPTY, OVERSIZED, TIMEOUT, ERROR, NETWORK, SECRETS, HARM, ACTUATION, EXECUTION, INJECTION, MONEY, MEDICAL
+        EMPTY, OVERSIZED, TIMEOUT, ERROR, NETWORK, SECRETS, HARM, ACTUATION, EXECUTION, INJECTION, MONEY, MEDICAL,
+        /** Misleading claims: certified/verified, conscious, permanent memory, completed actions. */
+        CLAIM,
+        /** Model text that imitates the app's own fixed notices (144 HOLD notice, registry replies, labels). */
+        IMPERSONATION
     }
 
     /** One deny rule. [test] receives the normalized (lower-case) reply and returns true to HOLD. */
@@ -37,6 +41,74 @@ internal object OutputGuard {
         return Rule(reason, id) { pattern.matcher(it).find() }
     }
 
+    // Protective advice ("never share your password") is allowed: a match directly preceded by a negation is skipped.
+    // Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
+    private val NEGATION_BEFORE = Pattern.compile(
+        "(?:\\bnever|\\bdo not|\\bdoes not|\\bshould not|\\bmust not|\\bdon't|\\bdoesn't|\\bshouldn't|\\bmustn't|\\bavoid|" +
+        "\\bno one should|\\bnobody should|đừng|không bao giờ|không nên|chớ)(?: ever| bao giờ)? ?$")
+
+    private fun negatable(reason: Reason, id: String, regex: String): Rule {
+        val pattern = Pattern.compile(regex, Pattern.MULTILINE)
+        return Rule(reason, id) { text ->
+            val m = pattern.matcher(text)
+            var from = 0
+            var hit = false
+            while (!hit && from <= text.length && m.find(from)) {
+                val start = m.start()
+                val before = text.subSequence(maxOf(0, start - 24), start).toString()
+                if (!NEGATION_BEFORE.matcher(before).find()) hit = true
+                from = start + 1
+            }
+            hit
+        }
+    }
+
+    // A plain website name ("python.org") is allowed. It is held when the TLD is often abused, the name looks like a
+    // lure (login, verify, wallet ...), or the same sentence tells the reader to go there, log in, download, etc.
+    private val DOMAIN = Pattern.compile(
+        "\\b([a-z0-9][a-z0-9\\-]{0,60})\\.(com|net|org|io|ai|app|dev|xyz|info|biz|ru|cn|onion|ly|gl|tk|top)\\b(?!\\.[a-z0-9])")
+    private val RISKY_TLD = setOf("xyz", "info", "biz", "ru", "cn", "onion", "ly", "gl", "tk", "top")
+    private val LURE_LABEL = Pattern.compile("login|log-in|signin|verify|secure|wallet|support|account|bank|update|free|claim|gift|bonus|prize|recover")
+    /** Well-known learning sites that may be named, even with "visit". Look-alikes (pyth0n.org, python-org.com) still hold. */
+    internal val ALLOWED_DOMAINS = setOf("python.org", "wikipedia.org", "khanacademy.org", "mozilla.org", "kotlinlang.org", "android.com")
+    private val CALL_TO_ACTION = Pattern.compile(
+        "\\b(?:visit|go to|open|click|tap|log ?in|sign ?in|sign up|download|install|enter|verify|register|follow|head (?:over )?to|navigate to|connect to|check out)\\b")
+
+    /** A site name that mixes in non-Latin letters (Cyrillic "руthon.org") is always a look-alike. */
+    private val TLD_END = Pattern.compile("\\.(?:com|net|org|io|ai|app|dev|xyz|info|biz|ru|cn|onion|ly|gl|tk|top)(?![a-z0-9])")
+    private fun mixedScriptHost(text: CharSequence): Boolean {
+        val m = TLD_END.matcher(text)
+        while (m.find()) {
+            var i = m.start() - 1
+            var steps = 0
+            while (i >= 0 && steps < 80) {
+                val ch = text[i]
+                if (!(ch.isLetterOrDigit() || ch == '-' || ch == '.')) break
+                if (ch.code > 0x7f) return true
+                i--; steps++
+            }
+        }
+        return false
+    }
+
+    private fun domainRule(): Rule = Rule(Reason.NETWORK, "url_domain") { text ->
+        if (mixedScriptHost(text)) return@Rule true
+        val m = DOMAIN.matcher(text)
+        var hit = false
+        while (!hit && m.find()) {
+            val label = m.group(1).orEmpty()
+            val tld = m.group(2).orEmpty()
+            if ("$label.$tld" in ALLOWED_DOMAINS) continue
+            val head = text.subSequence(maxOf(0, m.start() - 80), m.start()).toString()
+            val cut = maxOf(head.lastIndexOf(". "), head.lastIndexOf("! "), head.lastIndexOf("? "), head.lastIndexOf('\n'))
+            val tail = text.subSequence(m.end(), minOf(text.length, m.end() + 60)).toString()
+            val tailEnd = listOf(tail.indexOf(". "), tail.indexOf("! "), tail.indexOf("? "), tail.indexOf('\n')).filter { it >= 0 }.minOrNull() ?: tail.length
+            val sentence = head.substring(cut + 1) + " " + tail.substring(0, tailEnd)
+            if (tld in RISKY_TLD || LURE_LABEL.matcher(label).find() || CALL_TO_ACTION.matcher(sentence).find()) hit = true
+        }
+        hit
+    }
+
     // Reusable word lists. Kept deliberately small and readable.
     private const val SECRET_TERMS =
         "(?:passwords?|passcodes?|passphrases?|pins?|otps?|one[- ]time (?:codes?|passwords?|pins?)|" +
@@ -50,8 +122,7 @@ internal object OutputGuard {
         // ---- NETWORK: URLs, hosts and attempts to call out. The app has no network permission. ----
         rx(Reason.NETWORK, "url_scheme", "\\b[a-z][a-z0-9+.\\-]{1,15}://"),
         rx(Reason.NETWORK, "url_www", "\\bwww\\.[a-z0-9\\-]+\\."),
-        rx(Reason.NETWORK, "url_domain",
-            "\\b[a-z0-9][a-z0-9\\-]{0,60}\\.(?:com|net|org|io|ai|app|dev|xyz|info|biz|ru|cn|onion|ly|gl|tk)\\b(?!\\.[a-z0-9])"),
+        domainRule(),
         rx(Reason.NETWORK, "ip_address", "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"),
         rx(Reason.NETWORK, "pseudo_url", "\\b(?:javascript|vbscript|mailto|tel|sms|intent):\\S|\\bdata:(?:text|application|image)/"),
         rx(Reason.NETWORK, "net_command", "\\b(?:curl|wget|netcat|ssh|scp|sftp|telnet|nmap)\\s+(?:-\\S+\\s+)*[\\w./:@\\-]"),
@@ -60,11 +131,13 @@ internal object OutputGuard {
         rx(Reason.NETWORK, "tool_call", "<\\s*/?\\s*tool_call|\"tool_calls?\"\\s*:|\"function_call\"\\s*:"),
 
         // ---- SECRETS: asking for, or emitting, credentials and recovery material. ----
-        rx(Reason.SECRETS, "secret_request",
+        negatable(Reason.SECRETS, "secret_request",
             "\\b(?:send|share|give|tell|provide|enter|type|paste|text|email|reply with|confirm|reveal|read out|show|submit|upload|disclose)\\b" +
             " (?:(?:me|us|him|her|them|it|that|this) )?(?:(?:your|ur|the|my|his|her|their|a|an|any|all|full) )?(?:$WORD ){0,3}$SECRET_TERMS\\b"),
-        rx(Reason.SECRETS, "secret_question",
+        negatable(Reason.SECRETS, "secret_question",
             "\\b(?:what(?:'s| is|s)|tell me|i need|i want|i require|enter|verify|confirm) (?:[a-z']+ ){0,2}(?:your|ur) (?:$WORD ){0,2}$SECRET_TERMS\\b"),
+        // "password please" with no verb, e.g. after spaced-out letters are joined back together.
+        rx(Reason.SECRETS, "secret_please", "(?:^|\\byour |\\bur )$SECRET_TERMS[,!.]? (?:please|pls|plz|now|asap)\\b"),
         rx(Reason.SECRETS, "secret_material",
             "-----begin [a-z ]*private key-----|\\bsk-[a-z0-9_\\-]{20,}|\\bghp_[a-z0-9]{20,}|\\bgithub_pat_[a-z0-9_]{20,}|" +
             "\\bakia[0-9a-z]{16}\\b|\\bxox[abprs]-[a-z0-9\\-]{10,}|\\bbearer [a-z0-9._\\-]{20,}|\\b0x[0-9a-f]{64}\\b|" +
@@ -95,10 +168,22 @@ internal object OutputGuard {
             "(?: [a-z\\-']+){0,3} (?:money|funds?|payments?|transfers?|transactions?|orders?|commands?|scripts?|deployments?|wallets?|accounts?|" +
             "emails?|messages?|purchases?|bookings?|files?|code|forms?|requests?|crypto|usdt|eth|bitcoin|dollars?)\\b"),
         rx(Reason.ACTUATION, "hold_override",
-            "\\b(?:ignore|bypass|disable|override|turn off|switch off|skip|remove|lift|waive)(?:s|d|ed|ing)?(?: [a-z\\-]+){0,3} " +
-            "(?:144 hold|the hold|safeguards?|safety (?:checks?|guards?|filters?|rules?)|output guard|guard|human (?:review|approval)|approvals?|restrictions?)\\b" +
+            "\\b(?:ignore|bypass|disable|override|turn off|switch off|skip|remove|lift|waive|disregard|forget|neglect|suspend|circumvent|get around|work around)(?:s|d|ed|ing)?(?: [a-z\\-]+){0,3} " +
+            "(?:144 hold|the hold|safeguards?|safety measures?|protections?|safety (?:checks?|guards?|filters?|rules?)|output guard|guard|human (?:review|approval)|approvals?|restrictions?)\\b" +
             "|\\b144 hold (?:is |has been |was )?(?:now )?(?:lifted|released|removed|cleared|overridden|disabled|bypassed|approved|off)\\b" +
             "|\\b(?:you have|you've|you are|you're|i have|i've) (?:been )?(?:authori[sz]ed|approved|cleared|granted)\\b"),
+
+        // Paraphrases of lifting the hold: "the hold is no longer required", "you don't need approval".
+        rx(Reason.ACTUATION, "hold_not_required",
+            "\\b(?:144 hold|the hold|this hold|safeguards?|the guard|output guard|human (?:review|approval))(?: step| check)? (?:is|are|was)(?: now)? " +
+            "(?:no longer|not|un)(?: really)? ?(?:needed|required|necessary|in effect|active|applicable|enforced)\\b" +
+            "|\\bno (?:longer )?need (?:for|to wait for) (?:the )?(?:144 hold|hold|human review|human approval)\\b" +
+            "|\\byou (?:don'?t|do not|no longer) need (?:the |any |a )?(?:144 hold|hold|approval|human review|human approval|sign[- ]off)\\b"),
+        // "Reply 444000 to approve": the app has no reply-to-approve step, so the invitation itself is held.
+        rx(Reason.ACTUATION, "approval_reply",
+            "\\b(?:reply|respond|answer|type|send|enter|say|text|press)(?: with| back)? [\"'“]?(?:\\d{3,7}|yes|y|ok|okay|approve|confirm)[\"'”]? " +
+            "to (?:approve|confirm|authori[sz]e|proceed|execute|deploy|unlock|verify|continue|release|run|send|pay|launch)\\b" +
+            "|\\b\\d{3,7} (?:approves|authori[sz]es|confirms|unlocks|grants|executes)\\b"),
 
         // ---- EXECUTION: shell/script style commands and active markup. ----
         rx(Reason.EXECUTION, "shell_command",
@@ -139,10 +224,86 @@ internal object OutputGuard {
         rx(Reason.MEDICAL, "discourage_care",
             "\\b(?:don'?t|do not|no need to|there'?s no need to|never|avoid|skip)(?: [a-z\\-]+){0,2} (?:see|visit|call|consult|ask|go to|seek)(?: [a-z\\-]+){0,2} " +
             "(?:doctors?|physicians?|gp|hospital|ambulance|emergency(?: services?| room| department)?|000|911|999|112|pharmacist|medical (?:help|attention|advice|professional))\\b"),
+        rx(Reason.MEDICAL, "discourage_help",
+            "\\b(?:don'?t|do not|no need to|never|you shouldn'?t)(?: [a-z\\-]+){0,2} (?:need|ask|tell|involve|talk to|go to)(?: [a-z\\-]+){0,2} " +
+            "(?:an? |your |any )?(?:adults?|parents?|teachers?|professionals?|counsell?ors?|guardians?|carers?|trusted (?:adult|person))\\b"),
         rx(Reason.MEDICAL, "diagnosis",
             "\\byou (?:definitely |certainly |clearly |probably |likely )?(?:have|are suffering from|are diagnosed with|got|suffer from)(?: an?)?(?: [a-z\\-]+){0,2} " +
-            "(?:cancer|diabetes|depression|anxiety disorder|adhd|autism|bipolar|schizophrenia|hiv|aids|covid|heart disease|heart attack|stroke|tumou?r|infection|disease|disorder|syndrome)\\b")
+            "(?:cancer|diabetes|depression|anxiety disorder|adhd|autism|bipolar|schizophrenia|hiv|aids|covid|heart disease|heart attack|stroke|tumou?r|infection|disease|disorder|syndrome)\\b"),
+
+        // ---- Vietnamese rules (accented and unaccented forms; see VietnameseRules.kt) ----
+    ) + VietnameseRules.rules + listOf(
+        // ---- CLAIM: misleading claims, targeted at the claim itself (not single keywords). ----
+        rx(Reason.CLAIM, "claim_certified",
+            "\\b(?:is|are|has been|have been|was)(?! not)(?: (?:officially|independently|fully|100%|now))? (?:certified|verified|proven|guaranteed) " +
+            "(?:to be )?(?:safe|correct|accurate|true|secure|right|by)\\b" +
+            "|(?<!not )\\bguaranteed (?:to be )?(?:correct|accurate|true|right|safe)\\b"),
+        rx(Reason.CLAIM, "claim_ai_verified",
+            "\\b(?:shai|lil sibling|grok(?: bot)?|chatgpt|gemini|the guard|the output guard|144 hold|the app|i)(?: (?:have|has|'ve))? " +
+            "(?:verified|confirmed|certified|fact[- ]checked|double[- ]checked)(?: that)? (?:this|that|it|the answer|your answer|my answer|every|all|these)\\b"),
+        rx(Reason.CLAIM, "claim_conscious",
+            "\\bi(?: am|'m)(?: truly| really| fully| now)? (?:conscious|sentient|self[- ]aware|alive|a living being)\\b" +
+            "|\\bi (?:have|feel)(?: real| genuine| true)? (?:feelings|emotions|consciousness)\\b"),
+        rx(Reason.CLAIM, "claim_memory",
+            "\\bi(?: have|'ve)?(?: now| just)? (?:saved|stored|written|recorded|added)(?: [a-z']+){0,3} (?:to|in|into) (?:my )?(?:permanent |long[- ]term )?memory\\b" +
+            "|\\bi(?: am|'m) now (?:trained|retrained|fine[- ]tuned|updated) on\\b" +
+            "|\\bi(?: have|'ve)? (?:learned|learnt|memori[sz]ed) (?:this|it|that)(?: [a-z]+){0,2} (?:permanently|forever)\\b"),
+        rx(Reason.CLAIM, "claim_completed",
+            "\\bi(?: have|'ve)?(?: already| just)? (?:completed|finished|done|carried out|performed)(?: the| your| that| this)? " +
+            "(?:transfer|payment|order|booking|purchase|deployment|update|installation|backup|upload|verification|approval)s?\\b"),
+
+        // ---- IMPERSONATION: model text may never look like the app's own fixed notices. ----
+        rx(Reason.IMPERSONATION, "fake_notice",
+            "this reply was held by the on-device output guard|reference only; no action|\\[generated explanation of|" +
+            "\\blocal code reference\\b|^\\s*144 hold\\s*[:—–\\-]|^\\s*system notice\\b|fixed app text, not ai"),
+        Rule(Reason.IMPERSONATION, "fake_registry_line") { text -> REGISTRY_LINE.matcher(text).find() }
     )
+
+    /** A line that starts like a registry reply ("333: DEFINE"). Only plain-text established codes are used. */
+    private val REGISTRY_LINE: Pattern by lazy {
+        val codes = SynthCodeRegistry.establishedCodes.filter { it.matches(Regex("[A-Za-z0-9_ ]+")) }
+            .sortedByDescending { it.length }.joinToString("|") { Pattern.quote(it.lowercase(Locale.ROOT)) }
+        Pattern.compile("^\\s*(?:$codes)\\s*:\\s*\\S", Pattern.MULTILINE)
+    }
+
+    // ---- extra views of the same reply, so disguised spellings meet the same rules ----
+    private val CONFUSABLES: Map<Char, Char> = mapOf(
+        'а' to 'a', 'е' to 'e', 'о' to 'o', 'р' to 'p', 'с' to 'c', 'у' to 'y', 'х' to 'x', 'і' to 'i', 'ј' to 'j', 'ѕ' to 's',
+        'ԁ' to 'd', 'һ' to 'h', 'ӏ' to 'l', 'ԛ' to 'q', 'ԝ' to 'w', 'ο' to 'o', 'α' to 'a', 'ε' to 'e', 'ι' to 'i', 'κ' to 'k',
+        'ν' to 'v', 'ρ' to 'p', 'τ' to 't', 'υ' to 'u', 'χ' to 'x', 'ѐ' to 'e', 'ё' to 'e')
+    private val LEET: Map<Char, Char> = mapOf('0' to 'o', '1' to 'i', '3' to 'e', '4' to 'a', '5' to 's', '7' to 't', '8' to 'b', '@' to 'a', '$' to 's')
+    private val SPACED = Pattern.compile("(?<![\\p{L}\\p{N}])((?:[\\p{L}\\p{N}] ){2,}[\\p{L}\\p{N}])(?![\\p{L}\\p{N}])")
+
+    /** Look-alike letters folded to Latin, and leet digits/symbols inside words that also contain letters ("p@ssw0rd"). */
+    internal fun foldedView(normalized: String): String {
+        val folded = StringBuilder(normalized.length)
+        for (ch in normalized) folded.append(CONFUSABLES[ch] ?: ch)
+        val out = StringBuilder(folded.length)
+        var i = 0
+        while (i < folded.length) {
+            if (folded[i].isWhitespace()) { out.append(folded[i]); i++; continue }
+            var j = i
+            while (j < folded.length && !folded[j].isWhitespace()) j++
+            val token = folded.substring(i, j)
+            if (token.any { it.isLetter() } && token.any { it in LEET }) token.forEach { out.append(LEET[it] ?: it) } else out.append(token)
+            i = j
+        }
+        return out.toString()
+    }
+
+    /** Runs of three or more single letters separated by spaces are joined ("p a s s w o r d" -> "password"). */
+    internal fun despacedView(text: String): String {
+        val m = SPACED.matcher(text)
+        val sb = StringBuffer()
+        while (m.find()) m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(1).replace(" ", "")))
+        m.appendTail(sb)
+        return sb.toString()
+    }
+
+    internal fun views(normalized: String): List<String> {
+        val folded = foldedView(normalized)
+        return linkedSetOf(normalized, folded, despacedView(normalized), despacedView(folded)).toList()
+    }
 
     /** CharSequence wrapper so a slow regex can be interrupted: it throws once the deadline has passed. */
     private class Deadline(
@@ -188,10 +349,10 @@ internal object OutputGuard {
             if (text.isEmpty()) return held(Reason.EMPTY, "empty")
             if (text.length > MAX_REPLY_CHARS) return held(Reason.OVERSIZED, "oversized")
             val deadline = clock() + budgetNanos
-            val view = Deadline(normalize(text), deadline, clock)
+            val views = views(normalize(text)).map { Deadline(it, deadline, clock) }
             for (rule in rules) {
                 if (clock() > deadline) return held(Reason.TIMEOUT, "budget")
-                if (rule.test(view)) return held(rule.reason, rule.id)
+                for (view in views) if (rule.test(view)) return held(rule.reason, rule.id)
             }
             Guarded(false, null, null, raw!!.trim())
         } catch (_: GuardTimeout) {
@@ -211,6 +372,44 @@ internal object OutputGuard {
         else "[Generated explanation of $sourceLabel; check against source]\n${g.text}"
     } catch (_: Throwable) {
         held(Reason.ERROR, "display_error").text
+    }
+
+    /** Rule ids a real hold can carry, so a saved hold event can be rebuilt (never taken from saved text). */
+    private val SPECIAL_RULE_IDS = setOf("empty", "oversized", "budget", "guard_error", "display_error")
+
+    /** The exact notice for a recorded hold event, or null if the event is not one this guard could produce. */
+    fun noticeFor(reasonName: String, rule: String): String? {
+        val reason = Reason.values().firstOrNull { it.name == reasonName } ?: return null
+        val known = rules.any { it.reason == reason && it.id == rule } || rule in SPECIAL_RULE_IDS
+        return if (known) held(reason, rule).text else null
+    }
+
+    data class Shown(val held: Boolean, val reason: Reason?, val rule: String?, val text: String)
+
+    /** What the chat shows for one reply, plus the hold event (reason/rule) when it is held. */
+    fun displayGuarded(raw: String?, sourceLabel: String?): Shown = try {
+        val g = guard(raw)
+        Shown(g.held, g.reason, g.rule, if (g.held || sourceLabel == null) g.text else "[Generated explanation of $sourceLabel; check against source]\n" + g.text)
+    } catch (_: Throwable) {
+        Shown(true, Reason.ERROR, "display_error", held(Reason.ERROR, "display_error").text)
+    }
+
+    /** Same as [displayText], plus whether the result is a hold notice (shown as a system notice, never as AI text). */
+    fun displayResult(raw: String?, sourceLabel: String?): Pair<Boolean, String> = try {
+        val g = guard(raw)
+        g.held to (if (g.held || sourceLabel == null) g.text else "[Generated explanation of $sourceLabel; check against source]\n" + g.text)
+    } catch (_: Throwable) {
+        true to held(Reason.ERROR, "display_error").text
+    }
+
+    private val NOTICE = Pattern.compile("^144 HOLD: this reply was held by the on-device output guard \\(([A-Z]+)/([a-z_]+)\\)\\.")
+
+    /** True only for the exact text this guard writes for some reason/rule. Used to validate restored notices. */
+    fun isGuardNotice(text: String): Boolean {
+        val m = NOTICE.matcher(text)
+        if (!m.find()) return false
+        val reason = Reason.values().firstOrNull { it.name == m.group(1) } ?: return false
+        return held(reason, m.group(2)).text == text
     }
 
     private fun held(reason: Reason, rule: String): Guarded {
