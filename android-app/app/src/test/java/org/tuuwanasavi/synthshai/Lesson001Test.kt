@@ -67,29 +67,70 @@ class Lesson001Test {
         }
         for (s in Lesson001.feedback + Lesson001.SOURCE_NOTE) assertFalse(s, s.contains("http"))
         assertTrue(Lesson001.SOURCE_NOTE.contains("\"Spiders\"") && Lesson001.SOURCE_NOTE.contains("australian.museum/learn/animals/spiders/") && Lesson001.SOURCE_NOTE.contains("13 Dec 2026"))
-        // L001-08 (round 4, SHAI): saves use commit(); "saved" only when commit() returned true.
+        // L001-08 (rounds 4-5, SHAI): saves use commit() off the screen thread; "saved" only when commit() returned true
+        // and the text is unchanged since; failure and pending have their own states (injected writer, no phone storage).
         val mainSrc = File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
-        val saves = Regex("putString\\(\"lesson001[a-z_]*\"[^\\n]*").findAll(mainSrc).map { it.value }.toList()
-        val failedShown = Lesson001.statuses(retry, false, null, saveFailed = true)
-        val applies = saves.count { it.contains(".apply()") }
-        val nSaves = saves.size
-        val lastShown = failedShown.last()
-        record("L001-08", "Lesson progress and explanation are saved with commit(); a failed save is never shown as saved", "commit() only; failure shows a retry message",
-            "$nSaves saves, apply()=$applies; failed save shows '$lastShown'",
-            nSaves >= 2 && saves.all { it.contains(".commit()") } && lastShown == Lesson001.STATUS_SAVE_FAILED && Lesson001.STATUS_SAVED !in failedShown,
-            "Round 4. A real failed write on a phone was not tested (needs broken storage).")
+        val calls = Regex("writeLesson\\(\"").findAll(mainSrc).count()
+        val onIo = Regex("withContext\\(Dispatchers\\.IO\\) \\{ writeLesson\\(\"").findAll(mainSrc).count()
+        val applies = Regex("putString\\(\"lesson001[^\\n]*\\.apply\\(\\)").findAll(mainSrc).count()
+        val commitInHelper = mainSrc.substringAfter("fun writeLesson(").substringBefore("\n").contains(".commit()")
+        val failedTry = ExplanationSave.fromSaved(null).edited("check a book").saveWith { false }
+        val okTry = failedTry.edited("check a book").saveWith { true }
+        val editedAfter = okTry.edited("check a book, or ask an expert")
+        val shown = Lesson001.statuses(retry, okTry.status == SaveStatus.SAVED, null, saveFailed = failedTry.status == SaveStatus.FAILED)
+        val staleShown = Lesson001.statuses(retry, editedAfter.status == SaveStatus.SAVED, null)
+        record("L001-08", "Lesson saves: commit() on a background thread; failed write shows a retry message; editing after a save clears 'saved'",
+            "calls on IO thread only; fail=FAILED; ok=SAVED; edit=NONE",
+            "calls=$calls, on IO=$onIo, apply()=$applies; fail=${failedTry.status}; ok=${okTry.status}; edited=${editedAfter.status}",
+            commitInHelper && calls >= 2 && calls == onIo && applies == 0 &&
+                failedTry.status == SaveStatus.FAILED && okTry.status == SaveStatus.SAVED && editedAfter.status == SaveStatus.NONE &&
+                Lesson001.STATUS_SAVED in shown && Lesson001.STATUS_SAVED !in staleShown,
+            "Rounds 4-5. A real failed write on a phone was not tested (injected writer only).")
         val dir = File("build/trust-pack"); dir.mkdirs()
         File(dir, "lesson_results.csv").writeText(rows.toString())
     }
 
-    // Round 4 (SHAI): the lesson used apply() but showed "saved". Now commit() decides what is shown.
-    @Test fun lessonSavesWithCommitAndOnlyClaimsASaveThatSucceeded() {
+    // Rounds 4-5 (SHAI): commit() decides what is shown, the write is off the screen thread, edits clear "saved".
+    @Test fun lessonSavesWithCommitOffTheUiThreadAndOnlyClaimsASaveThatSucceeded() {
         val main = java.io.File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
-        val lessonSaves = Regex("putString\\(\"lesson001[a-z_]*\"[^\\n]*").findAll(main).map { it.value }.toList()
-        assertTrue(lessonSaves.size >= 2)
-        for (s in lessonSaves) { assertFalse(s, s.contains(".apply()")); assertTrue(s, s.contains(".commit()")) }
+        assertFalse("no apply() for lesson keys", Regex("putString\\(\"lesson001[^\\n]*\\.apply\\(\\)").containsMatchIn(main))
+        assertTrue(main.substringAfter("fun writeLesson(").substringBefore("\n").contains(".commit()"))
+        val calls = Regex("writeLesson\\(\"").findAll(main).count()
+        assertTrue(calls >= 2)
+        assertEquals("every writeLesson call runs inside withContext(Dispatchers.IO)", calls, Regex("withContext\\(Dispatchers\\.IO\\) \\{ writeLesson\\(\"").findAll(main).count())
         val done = Lesson001.answer(Lesson001.State(), Lesson001.CORRECT)
         assertEquals(listOf("Quiz completed", Lesson001.STATUS_SAVE_FAILED), Lesson001.statuses(done, false, null, saveFailed = true))
-        assertFalse(Lesson001.statuses(done, false, null, saveFailed = true).contains(Lesson001.STATUS_SAVED))
+        assertEquals(listOf("Quiz completed", Lesson001.STATUS_SAVING), Lesson001.statuses(done, false, null, saving = true))
+    }
+
+    @Test fun explanationSaveStatusFollowsTheRealWriteAndTheTextOnScreen() {
+        var writes = 0
+        var s = ExplanationSave.fromSaved(null)
+        assertEquals(SaveStatus.NONE, s.status)
+        assertEquals("blank text is never written", SaveStatus.NONE, s.edited("   ").saveWith { writes++; true }.status)
+        assertEquals(0, writes)
+        // Injected write failure: never shown as saved.
+        s = s.edited("I would check a book").saveWith { writes++; false }
+        assertEquals(SaveStatus.FAILED, s.status)
+        assertFalse(Lesson001.statuses(Lesson001.State(1, true, 1), s.status == SaveStatus.SAVED, null, saveFailed = s.status == SaveStatus.FAILED).contains(Lesson001.STATUS_SAVED))
+        // Editing clears the failure; a later success shows saved.
+        s = s.edited("I would check a book and ask an expert")
+        assertEquals(SaveStatus.NONE, s.status)
+        s = s.saveWith { writes++; true }
+        assertEquals(SaveStatus.SAVED, s.status)
+        // Editing AFTER a successful save clears "saved"; typing the saved text back restores it.
+        val edited = s.edited(s.current + "!")
+        assertEquals(SaveStatus.NONE, edited.status)
+        assertEquals(SaveStatus.SAVED, edited.edited(s.current).status)
+        // Pending: shown while the write runs; an edit during the write is not credited as saved.
+        val (pendingState, text) = edited.begin()
+        assertEquals(SaveStatus.PENDING, pendingState.status)
+        assertNull("a second save while one is running does nothing", pendingState.begin().second)
+        assertEquals(SaveStatus.NONE, pendingState.edited("changed while saving").finished(text!!, true).status)
+        assertEquals(SaveStatus.SAVED, pendingState.finished(text, true).status)
+        assertEquals("a failed write of OLD text does not flag the new text", SaveStatus.NONE, pendingState.edited("newer").finished(text, false).status)
+        // Starting from disk: previously saved text counts as saved until it is edited.
+        assertEquals(SaveStatus.SAVED, ExplanationSave.fromSaved("earlier text").status)
+        assertEquals(SaveStatus.NONE, ExplanationSave.fromSaved("earlier text").edited("earlier text2").status)
     }
 }

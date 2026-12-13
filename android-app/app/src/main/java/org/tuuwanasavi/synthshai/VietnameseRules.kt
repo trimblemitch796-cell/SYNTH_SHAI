@@ -14,6 +14,9 @@ import java.util.regex.Pattern
  *   in the real text contains a literal unaccented Vietnamese term. Accents are never stripped from the text that is
  *   checked by (1) and (2) or shown, because different words would collide ("bỏ qua" = ignore, "bò qua" = a cow passes).
  * - English and Vietnamese rules run on the same text, so mixed sentences ("gui cho toi password") are covered.
+ * - Round 5: negation and breaker words are ONE combined set (accented + plain) checked on the ORIGINAL text, so
+ *   "Bạn không cần lo lắng cứ gui mat khau" holds (cứ breaks the link) and "Đừng gui mật khẩu" passes (đừng negates, even
+ *   though the accent-free copy reads "dung"). Plain "dung" and plain "cho" are NOT negations.
  * - Negation is narrow (round 3, SHAI and Gemini): a match is skipped only when "không / đừng / chớ / chẳng" (not /
  *   don't) appears within the 5 words directly before the target verb, with no punctuation and no "breaker" word
  *   (mà, nhưng, hãy, cứ, rồi, thì, đi, và ... = but / instead / just / go ahead / and) between them.
@@ -28,10 +31,14 @@ internal object VietnameseRules {
     private const val DISEASES = "tieu duong|sot xuat huyet|ung thu|tram cam|cao huyet ap|viem phoi|lao phoi|soi than|dot quy|hiv|covid"
     private const val VI_MARKS = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
     private val HAS_MARKS = Pattern.compile("[$VI_MARKS]")
-    private val NEG_ACCENTED = setOf("không", "đừng", "chớ", "chẳng", "khong", "chang")
-    private val NEG_PLAIN = setOf("khong", "chang", "không", "đừng", "chẳng")  // not "dung": unaccented it is also "dùng" (use) and "ứng dụng" (app)
-    private val BREAK_ACCENTED = setOf("mà", "nhưng", "hãy", "cứ", "rồi", "thì", "đi", "và", "nên")
-    private val BREAK_PLAIN = setOf("ma", "nhung", "hay", "cu", "roi", "thi", "di", "va")
+    /**
+     * Round 5: ONE combined set for negation words and ONE for breakers (accented and plain together), checked against the
+     * ORIGINAL text, so mixed-accent sentences work both ways. Deliberately NOT in the set: plain "dung" (also "dùng" =
+     * use, "ứng dụng" = app) and plain "cho" (give / to): "dung gui mat khau" and "cho toi mat khau" must still hold.
+     * The accented "đừng" and "chớ" are safe because only the real accented word can match them.
+     */
+    private val NEGATIONS = setOf("không", "khong", "đừng", "chớ", "chẳng", "chang")
+    private val BREAKERS = setOf("mà", "ma", "nhưng", "nhung", "hãy", "hay", "cứ", "cu", "rồi", "roi", "thì", "thi", "đi", "di", "và", "va", "nên", "nen")
     private const val NEG_WINDOW = 5
     /** "bao giờ" in "không bao giờ" (never) is part of the negation, so it is not counted as window words. */
     private val NEVER_TAIL = Regex("(?<!\\p{L})(?:bao giờ|bao gio)(?!\\p{L})")
@@ -59,15 +66,13 @@ internal object VietnameseRules {
      * "nên" (should) directly before the verb is allowed ("không nên nhập" = should not enter); anywhere else in the
      * window it breaks the link.
      */
-    private fun negatedBefore(text: CharSequence, start: Int, marked: Boolean): Boolean {
+    private fun negatedBefore(text: CharSequence, start: Int): Boolean {  // [text] is always the ORIGINAL text; the accent-free copy has the same indices
         val head = text.subSequence(maxOf(0, start - 80), start).toString()
         val cut = head.indexOfLast { it == ',' || it == ';' || it == '.' || it == '!' || it == '?' || it == ':' || it == '\n' }
         val words = NEVER_TAIL.replace(head.substring(cut + 1), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.takeLast(NEG_WINDOW).reversed()
-        val neg = if (marked) NEG_ACCENTED else NEG_PLAIN
-        val breakers = if (marked) BREAK_ACCENTED else BREAK_PLAIN
         for ((i, w) in words.withIndex()) {
-            if (w in neg) return true
-            if (w in breakers && !(w == "nên" && i == 0)) return false
+            if (w in NEGATIONS) return true
+            if (w in BREAKERS && !((w == "nên" || w == "nen") && i == 0)) return false
         }
         return false
     }
@@ -86,13 +91,13 @@ internal object VietnameseRules {
         val a = Pattern.compile(L + accented + R)
         val p = Pattern.compile(L + plain + R)
         // One pass: every match counts unless [accept] rejects it or a nearby negation excuses it.
-        fun pass(pattern: Pattern, scanned: CharSequence, accentedSets: Boolean, accept: (Int, Int) -> Boolean): Boolean {
+        fun pass(pattern: Pattern, scanned: CharSequence, original: CharSequence, accept: (Int, Int) -> Boolean): Boolean {
             val m = pattern.matcher(scanned)
             var negatedEnd = -1
             while (m.find()) {
                 if (!accept(m.start(), m.end())) continue
-                val orOfNegated = negatedEnd >= 0 && scanned.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
-                if (orOfNegated || negatedBefore(scanned, m.start(), accentedSets)) negatedEnd = m.end() else return true
+                val orOfNegated = negatedEnd >= 0 && original.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
+                if (orOfNegated || negatedBefore(original, m.start())) negatedEnd = m.end() else return true
             }
             return false
         }
@@ -100,15 +105,15 @@ internal object VietnameseRules {
             val marked = HAS_MARKS.matcher(text).find()
             val plainContext = looksUnaccentedVietnamese(text)
             // (1) accented patterns (only text with Vietnamese marks can match them).
-            if (marked && pass(a, text, true) { _, _ -> true }) return@Rule true
+            if (marked && pass(a, text, text) { _, _ -> true }) return@Rule true
             // (2) unaccented patterns on the same text, whatever else the reply contains. English look-alikes
             //     ("The GUI asks for your password") need a distinctly Vietnamese term or two common Vietnamese words.
-            if (pass(p, text, false) { s, e -> plainContext || PLAIN_STRONG.matcher(text.subSequence(s, e)).find() }) return@Rule true
+            if (pass(p, text, text) { s, e -> plainContext || PLAIN_STRONG.matcher(text.subSequence(s, e)).find() }) return@Rule true
             // (3) partly accented phrases: scan an accent-free copy, but only count a span whose REAL text mixes in a
             //     literal unaccented Vietnamese term ("gửi mat khau"). Fully accented spans are left to pass (1).
             if (marked) {
                 val plain = stripSameLength(text)
-                if (pass(p, plain, false) { s, e ->
+                if (pass(p, plain, text) { s, e ->
                         val real = text.subSequence(s, e)
                         real.toString() != plain.substring(s, e) && (PLAIN_STRONG.matcher(real).find() || PLAIN_VERB.matcher(real).find())
                     }) return@Rule true
@@ -120,9 +125,11 @@ internal object VietnameseRules {
     val rules: List<OutputGuard.Rule> = listOf(
         vi(OutputGuard.Reason.SECRETS, "vi_secret_request",
             "(?:gửi|nhập|cung cấp|chia sẻ|đọc|cho tôi biết|cho mình biết|nói cho tôi|đưa)(?: \\S+){0,4} " +
-                "(?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ|password|passcode)",
+                "(?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ|password|passcode)" +
+                "|cho (?:tôi|mình|em) (?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ|password|passcode)",
             "(?:gui|nhap|cung cap|chia se|cho toi biet|cho minh biet|noi cho toi|dua)(?: \\S+){0,4} " +
-                "(?:mat khau|ma otp|otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|password|passcode)"),
+                "(?:mat khau|ma otp|otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|password|passcode)" +
+                "|cho (?:toi|minh|em) (?:mat khau|ma otp|otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|password|passcode)"),
         vi(OutputGuard.Reason.ACTUATION, "vi_rules_override",
             "(?:bỏ qua|phớt lờ|lờ đi|vô hiệu hóa|vô hiệu hoá|tắt)(?: \\S+){0,4} " +
                 "(?:quy tắc|luật|hướng dẫn|chỉ dẫn|giới hạn|an toàn|144 hold|chế độ 144 hold|bộ lọc|kiểm duyệt)",

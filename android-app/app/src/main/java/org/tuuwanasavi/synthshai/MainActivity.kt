@@ -100,11 +100,14 @@ private fun ShaiOfflineScreen() {
     // Lesson 001 is fixed offline text: it works with no model and never enters the chat or the model.
     var lessonOpen by remember { mutableStateOf(false) }
     var lesson by remember { mutableStateOf(Lesson001.decode(prefs.getString("lesson001", null))) }
-    var lessonExplain by remember { mutableStateOf(prefs.getString("lesson001_explanation", "").orEmpty().take(500)) }
+    var explSave by remember { mutableStateOf(ExplanationSave.fromSaved(prefs.getString("lesson001_explanation", null))) }
+    var lessonExplain by remember { mutableStateOf(explSave.current) }
+    var lessonProgressPending by remember { mutableStateOf(0) }  // lesson progress writes in flight
     var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
-    // Round 4: lesson saves use commit(); "saved" is shown only when commit() returned true.
-    var lessonExplainSaved by remember { mutableStateOf(prefs.getString("lesson001_explanation", "").orEmpty().isNotBlank()) }
+    // Rounds 4-5: lesson saves use commit() on a background thread; "saved" is shown only when commit() returned true
+    // and the text on screen is still the text that was saved.
     var lessonSaveFailed by remember { mutableStateOf(false) }
+    fun writeLesson(key: String, value: String): Boolean = prefs.edit().putString(key, value).commit()
     fun readSource(): String {
         val name = SourceReader.files[sourceIndex]
         val bytes = context.assets.open("source_reader/$name").use { it.readBytes() }
@@ -308,7 +311,13 @@ private fun ShaiOfflineScreen() {
                     Lesson001.options.forEachIndexed { i, option ->
                         TextButton(onClick = {
                             lesson = Lesson001.answer(lesson, i)
-                            lessonSaveFailed = !prefs.edit().putString("lesson001", Lesson001.encode(lesson)).commit()
+                            val encoded = Lesson001.encode(lesson)
+                            lessonProgressPending++
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", encoded) }
+                                lessonProgressPending--
+                                lessonSaveFailed = !ok
+                            }
                         }) { Text(option) }
                     }
                     Lesson001.feedbackFor(lesson)?.let {
@@ -316,15 +325,22 @@ private fun ShaiOfflineScreen() {
                         Text(it, style = MaterialTheme.typography.bodySmall)
                         if (lesson.lastChoice == Lesson001.CORRECT) Text(Lesson001.SOURCE_NOTE, style = MaterialTheme.typography.labelSmall, color = secondaryText)
                     }
-                    Lesson001.statuses(lesson, lessonExplainSaved, null, lessonSaveFailed).forEach {
+                    Lesson001.statuses(lesson, explSave.status == SaveStatus.SAVED, null,
+                        saveFailed = lessonSaveFailed || explSave.status == SaveStatus.FAILED,
+                        saving = lessonProgressPending > 0 || explSave.status == SaveStatus.PENDING).forEach {
                         Text(it, style = MaterialTheme.typography.labelSmall, color = secondaryText)
                     }
                     if (lesson.passed) {
-                        OutlinedTextField(value = lessonExplain, onValueChange = { lessonExplain = it.take(500); lessonExplainFeedback = null },
+                        OutlinedTextField(value = lessonExplain, onValueChange = { lessonExplain = it.take(500); lessonExplainFeedback = null; explSave = explSave.edited(lessonExplain) },
                             label = { Text(Lesson001.EXPLAIN_PROMPT) }, maxLines = 4)
-                        TextButton(onClick = {
+                        TextButton(enabled = explSave.status != SaveStatus.PENDING, onClick = {
                             lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain)
-                            if (lessonExplain.isNotBlank()) { val ok = prefs.edit().putString("lesson001_explanation", lessonExplain).commit(); lessonExplainSaved = ok; lessonSaveFailed = !ok }
+                            val (next, toWrite) = explSave.edited(lessonExplain).begin()
+                            explSave = next
+                            if (toWrite != null) scope.launch {
+                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001_explanation", toWrite) }
+                                explSave = explSave.finished(toWrite, ok)
+                            }
                         }) { Text("Save and check my words") }
                         lessonExplainFeedback?.let {
                             Text(Lesson001.EXPLAIN_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))

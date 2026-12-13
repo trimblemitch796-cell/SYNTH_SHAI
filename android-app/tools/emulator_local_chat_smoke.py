@@ -395,6 +395,16 @@ def main():
     type_draft("hello there")
     assert control(hierarchy(), "Send").get("enabled") == "false", "Send enabled for ordinary text without a model"
     print("UI PASS: no-model code lookup answered and saved; ordinary text keeps Send disabled", flush=True)
+    # Round 5 (SHAI): restart and check RESTORATION here, BEFORE the model-fixture step below overwrites the preferences.
+    adb("shell", "am", "force-stop", APP)
+    launch()
+    restored = wait_ui(lambda r: any("DEFINE" in label(n) and "144 HOLD" in label(n) for n in nodes(r)),
+                       "no-model code lookup restored after restart")
+    assert history() == saved_lookup, "Saved lookup changed during relaunch"
+    assert read_prefs().get("chat_origins") == "v2|U;R", "Saved origins are not exactly v2|U;R after relaunch"
+    assert any(label(n).startswith("SYSTEM NOTICE") for n in nodes(restored)), "Restored lookup is not shown with the SYSTEM NOTICE header"
+    assert not any(label(n).startswith("SHAI · AI-generated") for n in nodes(restored)), "Restored lookup shown as AI text"
+    print("UI PASS: code lookup restored after restart as a SYSTEM NOTICE (events v2|U;R)", flush=True)
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]

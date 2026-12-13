@@ -88,6 +88,16 @@ class PrefsReaderTest(unittest.TestCase):
                 smoke.parse_prefs(out, fresh_start=True, exit_code=code)
             self.assertEqual(ctx.exception.kind, "inaccessible", "an unreadable folder must not be treated as missing")
 
+    def test_lookup_restoration_is_checked_before_the_model_fixture_overwrites_the_prefs(self):
+        # Round 5 (SHAI): the later private_command(f"cat > {PREFS}") replaces the preferences, so restoration must come first.
+        source = SCRIPT.read_text(encoding="utf-8")
+        overwrite = source.index('private_command(f"cat > {PREFS}"')
+        before = source[:overwrite]
+        for needle in ('no-model code lookup restored after restart', 'read_prefs().get("chat_origins") == "v2|U;R"',
+                       "history() == saved_lookup", "SYSTEM NOTICE", "launch()"):
+            self.assertIn(needle, before, needle)
+        self.assertLess(before.index("saved_lookup = history()"), before.index("no-model code lookup restored after restart"))
+
     def test_fresh_start_flag_is_used_only_at_the_one_explicit_check(self):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertEqual(source.count("history(fresh_start=True)"), 1)

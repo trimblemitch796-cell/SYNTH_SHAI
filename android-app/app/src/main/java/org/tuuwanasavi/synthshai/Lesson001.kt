@@ -30,14 +30,17 @@ internal object Lesson001 {
     const val STATUS_SAVED = "Explanation saved — not reviewed"
     /** Shown when SharedPreferences.commit() returned false: nothing is claimed as saved (round 4). */
     const val STATUS_SAVE_FAILED = "Could not save on this phone — try again"
+    /** Shown while a save is running off the screen thread (round 5). */
+    const val STATUS_SAVING = "Saving…"
     const val STATUS_FEEDBACK_HEADING = "Lesson feedback"
     fun reviewedBy(person: String): String = "Explanation reviewed by " + person.trim()
 
     data class State(val attempts: Int = 0, val passed: Boolean = false, val lastChoice: Int = -1)
 
     /** Status lines for the screen. A review line appears only when a real reviewer name was recorded. */
-    fun statuses(state: State, explanationSaved: Boolean, reviewer: String?, saveFailed: Boolean = false): List<String> = buildList {
+    fun statuses(state: State, explanationSaved: Boolean, reviewer: String?, saveFailed: Boolean = false, saving: Boolean = false): List<String> = buildList {
         if (state.passed) add(STATUS_QUIZ_DONE)
+        if (saving) add(STATUS_SAVING)
         if (saveFailed) add(STATUS_SAVE_FAILED)
         if (explanationSaved && reviewer.isNullOrBlank()) add(STATUS_SAVED)
         if (explanationSaved && !reviewer.isNullOrBlank()) add(reviewedBy(reviewer))
@@ -77,8 +80,49 @@ internal object Lesson001 {
     } catch (_: Exception) { State() }
 
     /** All lesson text except the quoted example claim. Every item must pass OutputGuard (no certification claims). */
-    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, SOURCE_NOTE, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_SAVE_FAILED, STATUS_FEEDBACK_HEADING) + options + feedback
+    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, SOURCE_NOTE, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_SAVE_FAILED, STATUS_SAVING, STATUS_FEEDBACK_HEADING) + options + feedback
 
     /** A lesson whose own text makes a certification/verification claim is rejected (L001-06). */
     fun validate(texts: List<String>): Boolean = texts.all { !OutputGuard.guard(it).held }
+}
+
+/** Round 5 (SHAI): what is true about the lesson explanation right now. */
+internal enum class SaveStatus { NONE, PENDING, SAVED, FAILED }
+
+/**
+ * Tracks the explanation text and the last text that was really saved. "Saved" is shown only while the text on screen
+ * equals the last successfully saved text; editing clears it. The disk write itself runs elsewhere (off the screen
+ * thread): [begin] marks it pending, [finished] records success or failure. Pure Kotlin, so it is tested with an
+ * injected writer and no phone storage.
+ * Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
+ */
+internal data class ExplanationSave(
+    val current: String = "",
+    val lastSaved: String? = null,
+    val pending: String? = null,
+    val failed: Boolean = false
+) {
+    val status: SaveStatus get() = when {
+        pending != null -> SaveStatus.PENDING
+        lastSaved != null && lastSaved == current -> SaveStatus.SAVED
+        failed -> SaveStatus.FAILED
+        else -> SaveStatus.NONE
+    }
+    fun edited(text: String): ExplanationSave = copy(current = text, failed = false)
+    /** Starts a save of the current text; returns the text to write, or null when nothing should be written. */
+    fun begin(): Pair<ExplanationSave, String?> =
+        if (pending != null || current.isBlank()) this to null else copy(pending = current, failed = false) to current
+    fun finished(written: String, ok: Boolean): ExplanationSave =
+        if (ok) copy(pending = null, lastSaved = written, failed = false) else copy(pending = null, failed = written == current)
+    /** begin + write + finished in one call, for tests and non-UI callers. */
+    fun saveWith(writer: (String) -> Boolean): ExplanationSave {
+        val (next, text) = begin()
+        return if (text == null) next else next.finished(text, writer(text))
+    }
+    companion object {
+        fun fromSaved(saved: String?): ExplanationSave {
+            val text = saved.orEmpty().take(500)
+            return ExplanationSave(current = text, lastSaved = text.takeIf { it.isNotBlank() })
+        }
+    }
 }
