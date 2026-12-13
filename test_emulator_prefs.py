@@ -104,6 +104,71 @@ class PrefsReaderTest(unittest.TestCase):
         self.assertEqual(source.count("read_prefs(fresh_start=True)"), 0)
         self.assertNotIn('"sh", "-c"', source, "an unquoted sh -c is split by the remote shell")
 
+MISSING = f"{S}missing\n"
+
+
+class _NoSleep:
+    @staticmethod
+    def sleep(_seconds):
+        pass
+
+
+class DevicePrefsTest(unittest.TestCase):
+    """Round 6 follow-up: the emulator-quiz CI run on 247373b (run 49078146385, job 150966820433) crashed in type_draft
+    before any scenario ran, because the app had not written its preferences file yet. read_prefs_once is replaced by a
+    scripted device, so no emulator is needed."""
+
+    def setUp(self):
+        self.saved = (smoke.read_prefs_once, smoke.time)
+        smoke.time = _NoSleep
+        getattr(smoke, "reset_prefs_state", lambda: None)()
+        self.device = []
+
+    def tearDown(self):
+        smoke.read_prefs_once, smoke.time = self.saved
+        getattr(smoke, "reset_prefs_state", lambda: None)()
+
+    def script(self, *reads):
+        self.device = list(reads)
+        smoke.read_prefs_once = lambda: self.device.pop(0) if len(self.device) > 1 else self.device[0]
+
+    def test_ci_crash_empty_saved_draft_check_on_fresh_install(self):
+        # Exact CI case: line 158, assert not (read_prefs().get("chat_draft") or ""), file does not exist yet.
+        self.script((MISSING, 0))
+        self.assertFalse(smoke.read_prefs().get("chat_draft") or "", "an absent file before any save means an empty draft")
+
+    def test_missing_file_while_typing_before_the_first_save_is_empty(self):
+        # wait_saved compares the saved draft; before the app has written anything, "missing" must read as empty, not crash.
+        self.script((MISSING, 0))
+        self.assertEqual(smoke.read_prefs().get("chat_draft") or "", "")
+
+    def test_missing_file_after_a_save_was_seen_fails_visibly(self):
+        self.script((content(GOOD_XML), 0), (MISSING, 0))
+        smoke.read_prefs()
+        with self.assertRaises(smoke.PrefsError) as ctx:
+            smoke.read_prefs()
+        self.assertEqual(ctx.exception.kind, "missing-after-save")
+
+    def test_fresh_start_read_does_not_count_as_a_save(self):
+        # history(fresh_start=True) runs just before type_draft; it must not make the next absent read fail.
+        self.script((MISSING, 0))
+        self.assertEqual(smoke.history(fresh_start=True), [])
+        self.assertEqual(smoke.read_prefs(), {})
+
+    def test_corrupt_or_unreadable_file_before_any_save_still_fails(self):
+        for out, code, kind in ((content("not xml"), 0, "malformed"), (f"{S}inaccessible-dir\n", 0, "inaccessible"), ("", 1, "inaccessible")):
+            getattr(smoke, "reset_prefs_state", lambda: None)()
+            self.script((out, code))
+            with self.assertRaises(smoke.PrefsError) as ctx:
+                smoke.read_prefs()
+            self.assertEqual(ctx.exception.kind, kind)
+
+    def test_every_prefs_read_in_type_draft_goes_through_read_prefs(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        body = source[source.index("def type_draft("):source.index("class PrefsError")]
+        self.assertEqual(body.count("read_prefs("), 5)
+        self.assertNotIn("fresh_start=True", body, "type_draft must not blindly treat a missing file as empty")
+
 
 if __name__ == "__main__":
     unittest.main()

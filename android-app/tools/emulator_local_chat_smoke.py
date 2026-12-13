@@ -258,19 +258,38 @@ def read_prefs_once():
     return result.stdout, result.returncode
 
 
+# Round 6 follow-up: True once the preferences FILE has been read with content. Until then the app has not written
+# it yet (fresh install), so an absent file means "nothing saved" = empty. After that, an absent file is a failure.
+_prefs_file_seen = False
+
+
+def reset_prefs_state():
+    """For tests only: forget whether the preferences file was seen."""
+    global _prefs_file_seen
+    _prefs_file_seen = False
+
+
 def read_prefs(*, fresh_start=False):
     # SharedPreferences may be atomically replacing its XML while we inspect it: retry malformed/missing a few times,
     # then fail visibly. An access failure is reported at once.
+    global _prefs_file_seen
     error = None
     for _ in range(4):
         try:
             output, code = read_prefs_once()
-            return parse_prefs(output, fresh_start=fresh_start, exit_code=code)
+            result = parse_prefs(output, fresh_start=fresh_start, exit_code=code)
+            if (output or "").replace("\r\n", "\n").split("\n", 1)[0].strip() == STATUS + "content":
+                _prefs_file_seen = True
+            return result
         except PrefsError as exc:
             if exc.kind == "inaccessible":
                 raise
             error = exc
             time.sleep(0.2)
+    if error.kind == "missing-after-save" and not fresh_start and not _prefs_file_seen:
+        # Same rule as the one fresh-start check: before the app ever wrote the file, absent = empty.
+        # Corrupt or unreadable files are never treated this way.
+        return {}
     raise error
 
 
