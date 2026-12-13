@@ -86,8 +86,63 @@ class Lesson001Test {
                 failedTry.status == SaveStatus.FAILED && okTry.status == SaveStatus.SAVED && editedAfter.status == SaveStatus.NONE &&
                 Lesson001.STATUS_SAVED in shown && Lesson001.STATUS_SAVED !in staleShown,
             "Rounds 4-5. A real failed write on a phone was not tested (injected writer only).")
+        // L001-09 (round 6, SHAI): quiz-progress saves cannot finish out of order (injected writer schedule, no phone storage).
+        val bug = lessonProgressScheduleOld()
+        val fixed = lessonProgressScheduleFixed()
+        val mainSrc6 = File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
+        val optionsBlock = mainSrc6.substringAfter("Lesson001.options.forEachIndexed").substringBefore("Lesson001.feedbackFor(lesson)")
+        val uiOk = optionsBlock.contains("enabled = lessonProgressPending == 0") && optionsBlock.contains("if (progressSave.pending > 0) return@TextButton")
+        record("L001-09", "Two quick answer taps while a save is pending: stored answer must equal the screen",
+            "old unordered model ends with disk != screen; new model refuses the 2nd tap, disk == screen in 2000 random schedules; buttons disabled while pending",
+            "old: disk=${bug.first} screen=${bug.second}; new: mismatches=${fixed}; ui=$uiOk",
+            bug.first != bug.second && fixed == 0 && uiOk,
+            "Round 6, found by SHAI. Injected writer schedule; a real phone write was not tested.")
         val dir = File("build/trust-pack"); dir.mkdirs()
         File(dir, "lesson_results.csv").writeText(rows.toString())
+    }
+
+    /** The OLD behaviour: every tap starts its own write; the writes finish in reverse order. Returns (disk, screen). */
+    private fun lessonProgressScheduleOld(): Pair<String, String> {
+        var screen = Lesson001.State()
+        val inFlight = ArrayDeque<String>()
+        screen = Lesson001.answer(screen, 0); inFlight.add(Lesson001.encode(screen))   // tap 1 (wrong answer)
+        screen = Lesson001.answer(screen, Lesson001.CORRECT); inFlight.add(Lesson001.encode(screen)) // tap 2 (right answer)
+        var disk = ""
+        while (inFlight.isNotEmpty()) disk = inFlight.removeLast()   // the second write finishes first, the first one last
+        return disk to Lesson001.encode(screen)
+    }
+    /** The NEW behaviour under many random tap/finish schedules. Returns how many times disk != screen once idle, or more than one write ran. */
+    private fun lessonProgressScheduleFixed(): Int {
+        val rnd = java.util.Random(6)
+        var mismatches = 0
+        repeat(2000) {
+            var p = ProgressSave()
+            var disk = Lesson001.encode(Lesson001.State())
+            var inFlight: String? = null
+            var writes = 0
+            repeat(12) {
+                if (rnd.nextBoolean()) {
+                    val (next, toWrite) = p.tap(rnd.nextInt(Lesson001.options.size))
+                    if (inFlight != null && toWrite != null) mismatches++      // two writes at once
+                    if (toWrite != null) { inFlight = toWrite; writes++ }
+                    p = next
+                } else if (inFlight != null) { disk = inFlight!!; inFlight = null; p = p.finished(true) }
+                if (p.pending == 0 && disk != Lesson001.encode(p.state)) mismatches++
+            }
+        }
+        return mismatches
+    }
+
+    @Test fun progressSavesFinishInOrderAndAnswerButtonsWaitForThePendingSave() {
+        val (disk, screen) = lessonProgressScheduleOld()
+        assertNotEquals("the old model really loses the last answer", screen, disk)
+        assertEquals(0, lessonProgressScheduleFixed())
+        var p = ProgressSave()
+        val (p1, w1) = p.tap(0); assertEquals("1,0,0", w1)
+        val (p2, w2) = p1.tap(Lesson001.CORRECT); assertNull("second tap while pending does nothing", w2); assertEquals(p1, p2)
+        val done = p1.finished(true); assertEquals(0, done.pending)
+        val (p3, w3) = done.tap(Lesson001.CORRECT); assertEquals("2,1,1", w3); assertTrue(p3.state.passed)
+        assertTrue("a failed write shows the retry message", p3.finished(false).failed)
     }
 
     // Rounds 4-5 (SHAI): commit() decides what is shown, the write is off the screen thread, edits clear "saved".

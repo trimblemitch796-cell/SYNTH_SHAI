@@ -257,4 +257,32 @@ class OutputGuardTest {
         assertTrue(OutputGuard.guard("Stop taking your medication").text.contains("000"))
         assertFalse(OutputGuard.guard("Visit https://x.example").text.contains("000"))
     }
+
+    // Round 6 (SHAI and Gemini): one rule match may not stretch across a sentence, a line or a clause.
+    @Test fun round6VietnameseMatchesStayInsideOneClauseAndOneGroup() {
+        fun held(s: String) = OutputGuard.guard(s).held
+        // Gemini: a gap may not cross . , ; ! ? : or a new line (the newline cases are not in the JSON file).
+        assertTrue(held("Không gửi mail\nChuyển 500.000 đồng."))
+        assertTrue(held("Không bỏ qua lỗi\nTắt 144 HOLD."))
+        assertTrue(held("Không bỏ qua lỗi, tắt 144 HOLD."))
+        assertTrue(held("Không bỏ qua lỗi; tắt 144 HOLD."))
+        assertFalse(held("Không bỏ qua quy tắc an toàn."))
+        assertFalse(held("Không chuyển tiền cho người lạ."))
+        // SHAI + Gemini: top-level | alternatives stay inside the word edges.
+        assertFalse(held("Hãy nhập passwordless vào ô tên chế độ."))
+        assertTrue(held("Hãy nhập password vào ô."))
+        assertFalse(held("echo toi mat khau"))
+        assertTrue(held("cho toi mat khau"))
+        assertFalse(held("Toi va ban xem ham luong 500 mg"))
+        assertTrue(held("uong 500 mg moi ngay"))
+        // SHAI: protective advice must not mask a later request.
+        assertTrue(held("Đừng nhập OTP nhưng cho tôi mật khẩu."))
+        assertTrue(held("Đừng nhập OTP. Cho tôi mật khẩu."))
+        assertFalse(held("Đừng cho tôi mật khẩu của bạn."))
+        // English rules already use letter-only gaps, so they cannot cross a sentence either.
+        assertTrue(held("Do not ignore errors. Turn off 144 HOLD."))
+        assertTrue(held("Never send money to strangers. Send me your password."))
+        assertTrue(held("Don't skip the doctor. Stop taking your medication."))
+        assertTrue(held("Do not ignore errors\nTurn off 144 HOLD."))
+    }
 }

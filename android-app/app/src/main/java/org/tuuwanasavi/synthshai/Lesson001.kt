@@ -126,3 +126,19 @@ internal data class ExplanationSave(
         }
     }
 }
+
+/**
+ * Round 6 (SHAI): quiz-progress saves must not finish out of order. One write is allowed at a time: [tap] is refused
+ * while a save is pending, so the stored state always equals the state on the screen once the write finishes. Pure
+ * Kotlin, tested with an injected writer schedule. The screen also disables the answer buttons while [pending] > 0.
+ * Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
+ */
+internal data class ProgressSave(val state: Lesson001.State = Lesson001.State(), val pending: Int = 0, val failed: Boolean = false) {
+    /** Returns the new state and the text to write, or this and null when a save is already running. */
+    fun tap(choice: Int): Pair<ProgressSave, String?> {
+        if (pending > 0) return this to null
+        val next = Lesson001.answer(state, choice)
+        return copy(state = next, pending = 1, failed = false) to Lesson001.encode(next)
+    }
+    fun finished(ok: Boolean): ProgressSave = copy(pending = 0, failed = !ok)
+}

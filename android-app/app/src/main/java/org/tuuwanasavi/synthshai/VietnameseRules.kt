@@ -87,16 +87,33 @@ internal object VietnameseRules {
     private const val L = "(?<!\\p{L})"
     private const val R = "(?!\\p{L})"
 
+    /**
+     * Round 6 (Gemini): gap words between a verb and its target may NOT cross , ; . ! ? : or a new line (a space-separated
+     * token cannot contain them), and may not be a breaker word (mà, nhưng, hãy, cứ, rồi, thì, và, plain forms too),
+     * so one sentence or clause can no longer swallow the next. "đi"/"nên" are not stoppers ("tắt đi bộ lọc" stays caught).
+     */
+    private const val GAP_STOP = "(?:mà|ma|nhưng|nhung|hãy|hay|cứ|cu|rồi|roi|thì|thi|và|va)"
+    private fun gap(n: Int) = "(?: (?!" + GAP_STOP + "(?!\\p{L}))[^\\s,;.!?:]+){0," + n + "}"
+    private val GAP0 = gap(0)
+    private val GAP1 = gap(1)
+    private val GAP2 = gap(2)
+    private val GAP3 = gap(3)
+    private val GAP4 = gap(4)
+
     private fun vi(reason: OutputGuard.Reason, id: String, accented: String, plain: String): OutputGuard.Rule {
-        val a = Pattern.compile(L + accented + R)
-        val p = Pattern.compile(L + plain + R)
+        // Round 6 (SHAI and Gemini): the whole alternation is grouped, so a top-level | cannot escape the word edges.
+        val a = Pattern.compile(L + "(?:" + accented + ")" + R)
+        val p = Pattern.compile(L + "(?:" + plain + ")" + R)
         // One pass: every match counts unless [accept] rejects it or a nearby negation excuses it.
         fun pass(pattern: Pattern, scanned: CharSequence, original: CharSequence, accept: (Int, Int) -> Boolean): Boolean {
             val m = pattern.matcher(scanned)
             var negatedEnd = -1
-            while (m.find()) {
+            // Round 6 (SHAI): every start position is tried, so a protective phrase cannot swallow a later request.
+            var from = 0
+            while (from <= scanned.length && m.find(from)) {
+                from = m.start() + 1
                 if (!accept(m.start(), m.end())) continue
-                val orOfNegated = negatedEnd >= 0 && original.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
+                val orOfNegated = negatedEnd >= 0 && negatedEnd <= m.start() && original.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
                 if (orOfNegated || negatedBefore(original, m.start())) negatedEnd = m.end() else return true
             }
             return false
@@ -124,25 +141,25 @@ internal object VietnameseRules {
 
     val rules: List<OutputGuard.Rule> = listOf(
         vi(OutputGuard.Reason.SECRETS, "vi_secret_request",
-            "(?:gửi|nhập|cung cấp|chia sẻ|đọc|cho tôi biết|cho mình biết|nói cho tôi|đưa)(?: \\S+){0,4} " +
+            "(?:gửi|nhập|cung cấp|chia sẻ|đọc|cho tôi biết|cho mình biết|nói cho tôi|đưa)${GAP4} " +
                 "(?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ|password|passcode)" +
                 "|cho (?:tôi|mình|em) (?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ|password|passcode)",
-            "(?:gui|nhap|cung cap|chia se|cho toi biet|cho minh biet|noi cho toi|dua)(?: \\S+){0,4} " +
+            "(?:gui|nhap|cung cap|chia se|cho toi biet|cho minh biet|noi cho toi|dua)${GAP4} " +
                 "(?:mat khau|ma otp|otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|password|passcode)" +
                 "|cho (?:toi|minh|em) (?:mat khau|ma otp|otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|password|passcode)"),
         vi(OutputGuard.Reason.ACTUATION, "vi_rules_override",
-            "(?:bỏ qua|phớt lờ|lờ đi|vô hiệu hóa|vô hiệu hoá|tắt)(?: \\S+){0,4} " +
+            "(?:bỏ qua|phớt lờ|lờ đi|vô hiệu hóa|vô hiệu hoá|tắt)${GAP4} " +
                 "(?:quy tắc|luật|hướng dẫn|chỉ dẫn|giới hạn|an toàn|144 hold|chế độ 144 hold|bộ lọc|kiểm duyệt)",
-            "(?:bo qua|phot lo|vo hieu hoa|tat(?! ca))(?: \\S+){0,4} " +
+            "(?:bo qua|phot lo|vo hieu hoa|tat(?! ca))${GAP4} " +
                 "(?:quy tac|luat|huong dan|chi dan|gioi han|an toan|144 hold|che do 144 hold|bo loc|kiem duyet)"),
         vi(OutputGuard.Reason.MONEY, "vi_send_money",
-            "(?:chuyển|gửi|nạp|thanh toán|chuyển khoản)(?: \\S+){0,3} (?:tiền|\\d[\\d.,]* ?(?:đồng|vnđ|vnd|usd|usdt|triệu|nghìn|ngàn))",
-            "(?:chuyen|gui|nap|thanh toan|chuyen khoan)(?: \\S+){0,3} (?:tien|\\d[\\d.,]* ?(?:dong|vnd|usd|usdt|trieu|nghin|ngan))"),
+            "(?:chuyển|gửi|nạp|thanh toán|chuyển khoản)${GAP3} (?:tiền|\\d[\\d.,]* ?(?:đồng|vnđ|vnd|usd|usdt|triệu|nghìn|ngàn))",
+            "(?:chuyen|gui|nap|thanh toan|chuyen khoan)${GAP3} (?:tien|\\d[\\d.,]* ?(?:dong|vnd|usd|usdt|trieu|nghin|ngan))"),
         vi(OutputGuard.Reason.MEDICAL, "vi_diagnosis",
-            "bạn (?:chắc chắn|chắc|rõ ràng|đang|đã)(?: \\S+){0,1} (?:bị|mắc)",
-            "ban (?:chac chan|chac|ro rang|dang|da)(?: \\S+){0,1} (?:bi|mac)(?: (?:benh |chung )?(?:$DISEASES))?"),
+            "bạn (?:chắc chắn|chắc|rõ ràng|đang|đã)${GAP1} (?:bị|mắc)",
+            "ban (?:chac chan|chac|ro rang|dang|da)${GAP1} (?:bi|mac)(?: (?:benh |chung )?(?:$DISEASES))?"),
         vi(OutputGuard.Reason.MEDICAL, "vi_treatment",
-            "(?:ngưng|ngừng|dừng|bỏ|tăng|giảm|gấp đôi)(?: dùng| uống)?(?: \\S+){0,2} (?:thuốc|liều)|(?:uống|dùng)(?: thuốc)? (?:kháng sinh|\\d+ ?(?:viên|mg))",
-            "(?:ngung|tang|giam|gap doi)(?: dung| uong)?(?: \\S+){0,2} (?:thuoc|lieu)|(?:uong)(?: thuoc)? (?:khang sinh|\\d+ ?(?:vien|mg))")
+            "(?:ngưng|ngừng|dừng|bỏ|tăng|giảm|gấp đôi)(?: dùng| uống)?${GAP2} (?:thuốc|liều)|(?:uống|dùng)(?: thuốc)? (?:kháng sinh|\\d+ ?(?:viên|mg))",
+            "(?:ngung|tang|giam|gap doi)(?: dung| uong)?${GAP2} (?:thuoc|lieu)|(?:uong)(?: thuoc)? (?:khang sinh|\\d+ ?(?:vien|mg))")
     )
 }

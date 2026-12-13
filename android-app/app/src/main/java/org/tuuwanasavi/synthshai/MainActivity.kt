@@ -99,10 +99,11 @@ private fun ShaiOfflineScreen() {
     var sourcePreview by remember { mutableStateOf(false) }
     // Lesson 001 is fixed offline text: it works with no model and never enters the chat or the model.
     var lessonOpen by remember { mutableStateOf(false) }
-    var lesson by remember { mutableStateOf(Lesson001.decode(prefs.getString("lesson001", null))) }
+    var progressSave by remember { mutableStateOf(ProgressSave(Lesson001.decode(prefs.getString("lesson001", null)))) }
+    val lesson = progressSave.state
     var explSave by remember { mutableStateOf(ExplanationSave.fromSaved(prefs.getString("lesson001_explanation", null))) }
     var lessonExplain by remember { mutableStateOf(explSave.current) }
-    var lessonProgressPending by remember { mutableStateOf(0) }  // lesson progress writes in flight
+    val lessonProgressPending = progressSave.pending  // round 6: at most one progress write in flight
     var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
     // Rounds 4-5: lesson saves use commit() on a background thread; "saved" is shown only when commit() returned true
     // and the text on screen is still the text that was saved.
@@ -309,13 +310,15 @@ private fun ShaiOfflineScreen() {
                     Text(Lesson001.QUOTED_CLAIM, style = MaterialTheme.typography.bodyMedium)
                     Text(Lesson001.QUESTION, style = MaterialTheme.typography.bodyMedium)
                     Lesson001.options.forEachIndexed { i, option ->
-                        TextButton(onClick = {
-                            lesson = Lesson001.answer(lesson, i)
-                            val encoded = Lesson001.encode(lesson)
-                            lessonProgressPending++
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", encoded) }
-                                lessonProgressPending--
+                        // Round 6 (SHAI): disabled while a save is pending, and the click re-checks the live state, so two
+                        // saves can never finish out of order and the stored answer always matches the screen.
+                        TextButton(enabled = lessonProgressPending == 0, onClick = {
+                            if (progressSave.pending > 0) return@TextButton
+                            val (next, toWrite) = progressSave.tap(i)
+                            progressSave = next
+                            if (toWrite != null) scope.launch {
+                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", toWrite) }
+                                progressSave = progressSave.finished(ok)
                                 lessonSaveFailed = !ok
                             }
                         }) { Text(option) }
