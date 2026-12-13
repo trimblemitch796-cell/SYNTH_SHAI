@@ -395,6 +395,8 @@ LESSON_BARRIER_EXTRA = "shai_test_lesson_save_barrier_ms"
 LESSON_BARRIER_MAX_MS = 60000
 LESSON_RELEASE_FILE = "files/shai_test_lesson_save_release"
 LESSON_STARTS_FILE = "files/shai_test_lesson_save_starts"
+# Written by the app when it could not publish the count (the count file is then removed): the count is not trusted.
+LESSON_STARTS_ERROR_FILE = "files/shai_test_lesson_save_starts.error"
 # How long the script waits after a negative tap before it re-reads the start count (the app records a start as soon as
 # its click handler launches the save, well within this window). A later, slower start would not be seen.
 LESSON_NEGATIVE_TAP_WAIT_S = 1.0
@@ -489,9 +491,13 @@ def lesson_release_pending():
 
 def lesson_save_starts():
     """How many lesson saves the app started since this barrier launch (LESSON_STARTS_FILE; run-as, debug builds only)."""
-    out = adb("shell", f"run-as {APP} sh -c 'if [ -f {LESSON_STARTS_FILE} ]; then cat {LESSON_STARTS_FILE}; else echo absent; fi'")
+    out = adb("shell", f"run-as {APP} sh -c 'if [ -e {LESSON_STARTS_ERROR_FILE} ]; then echo error-marker; "
+                       f"elif [ -f {LESSON_STARTS_FILE} ]; then cat {LESSON_STARTS_FILE}; else echo absent; fi'")
+    if out == "error-marker":
+        raise AssertionError("The app could not publish its lesson save start count (error marker present): the count cannot be "
+                             "trusted, so the start checks FAIL instead of assuming no new starts")
     if not re.fullmatch(r"\d+", out or ""):
-        raise AssertionError(f"Could not read the lesson save start count with run-as: {out!r}")
+        raise AssertionError(f"The lesson save start count is missing or invalid ({out!r}): FAIL, not 'zero new starts'")
     return int(out)
 
 

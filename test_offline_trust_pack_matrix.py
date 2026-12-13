@@ -14,6 +14,17 @@ MD_PATH = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.md"
 HEADER = ["id", "route", "scenario", "expected", "actual", "build SHA", "PASS/FAIL", "known gap", "notes"]
 
 
+def matrix_block(text):
+    """Only the text between the MATRIX markers: rows copied elsewhere in the document must never count as the matrix."""
+    block = re.search(r"<!-- MATRIX:START -->(.*?)<!-- MATRIX:END -->", text, re.S)
+    return None if block is None else block.group(1)
+
+
+def row_is_in_matrix(text, md_line):
+    block = matrix_block(text)
+    return block is not None and ("\n" + md_line + "\n") in block
+
+
 class TrustPackMatrixTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,8 +83,21 @@ class TrustPackMatrixTest(unittest.TestCase):
         for row in gen.EMULATOR_ROWS:
             self.assertEqual(csv_rows.get(row[0]), list(row), row[0])
             md_line = "| " + " | ".join(gen.md_cell(x) for x in row[:8]) + " |"
-            self.assertIn("\n" + md_line + "\n", text, row[0])
+            self.assertTrue(row_is_in_matrix(text, md_line), row[0] + ": row missing or different INSIDE the MATRIX markers")
         self.assertTrue(CSV_PATH.read_bytes().count(b"\r\n") >= len(self.rows), "CSV keeps CRLF line endings")
+
+    def test_a_correct_row_outside_the_markers_cannot_hide_a_corrupted_row_inside(self):
+        # SHAI's review of 189c303: the first version searched the whole document. Round 3 by Lil Sibling (Grok Bot).
+        good = "| EMU-06R | route | scenario | expected | actual | NOT RUN | NOT RUN | no |"
+        bad = "| EMU-06R | route | scenario | expected | actual | NOT RUN | NOT RUN | no Combined candidate (...) |"
+        header = "| id | route |\n|---|---|"
+        corrupted = "intro\n" + good + "\n<!-- MATRIX:START -->\n" + header + "\n" + bad + "\n<!-- MATRIX:END -->\nend\n"
+        self.assertIn("\n" + good + "\n", corrupted, "the whole-document search would have been fooled")
+        self.assertFalse(row_is_in_matrix(corrupted, good))
+        fine = "intro\n<!-- MATRIX:START -->\n" + header + "\n" + good + "\n<!-- MATRIX:END -->\nend\n"
+        self.assertTrue(row_is_in_matrix(fine, good))
+        self.assertFalse(row_is_in_matrix("no markers at all\n" + good + "\n", good))
+        self.assertFalse(row_is_in_matrix(good + "\n", good), "a copied row elsewhere with no markers is not the matrix")
 
     def test_document_has_required_sections(self):
         text = MD_PATH.read_text(encoding="utf-8")

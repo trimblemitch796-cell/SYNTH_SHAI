@@ -40,6 +40,9 @@ class FakeLessonApp:
         self.token = False              # files/shai_test_lesson_save_release exists
         self.releases = 0               # saves released by the test's token
         self.starts = 0                 # files/shai_test_lesson_save_starts: saves started since the barrier launch
+        self.publish_fails_from = None  # start number from which the app cannot publish its count (round 3)
+        self.starts_file = None         # None: the count file holds self.starts; otherwise a fixed text (tests: "absent", "x1")
+        self.starts_marker = False      # files/shai_test_lesson_save_starts.error exists
         self.lines = []
         self.start()
 
@@ -48,7 +51,7 @@ class FakeLessonApp:
         self.barrier = barrier and self.honour_barrier
         if self.barrier:
             self.token = False          # Lesson001TestHooks.saveBarrier removes a stale token
-            self.starts = 0             # ... and resets the start count
+            self.starts, self.starts_marker, self.starts_file = 0, False, None   # ... resets the count, clears the marker
         self.open = False
         self.pending = None             # (kind, value, dumps left)
         self.keyboard = False
@@ -67,6 +70,8 @@ class FakeLessonApp:
     def begin(self, kind, value):
         if self.barrier:
             self.starts += 1            # Lesson001SaveBarrier.await records each started save
+            if self.publish_fails_from is not None and kind == "explanation" and self.starts >= self.publish_fails_from:
+                self.starts_file, self.starts_marker = "absent", True   # round 3: failed write -> file removed + marker
             if self.write_early:
                 self.commit(kind, value)
             self.pending = (kind, value, 0)
@@ -162,7 +167,9 @@ class FakeLessonApp:
         if len(a) == 2 and a[0] == "shell" and a[1].startswith(f"run-as {APP} sh -c '"):
             cmd = a[1]
             if smoke.LESSON_STARTS_FILE in cmd:
-                return str(self.starts)
+                if self.starts_marker:
+                    return "error-marker"
+                return str(self.starts) if self.starts_file is None else self.starts_file
             assert smoke.LESSON_RELEASE_FILE in cmd, cmd
             if ": > " in cmd:
                 self.token = True
@@ -455,6 +462,46 @@ class ShaiProbeRegressionTest(_FakeRunBase):
                     self.starts += 1   # a second save launched for one tap
 
         self.assert_stops(DoubleStart(), "answer 0 tap: the app started 2 lesson save(s)")
+
+    def test_an_accepted_second_save_with_a_failed_count_write_stops_the_smoke(self):
+        """SHAI's review of 189c303: the 97f7361-era script completed all 39 UI PASS lines when a second same-content save
+        was accepted AND the count could not be published (an old '1' stayed readable). The app now removes the count and
+        writes an error marker; the smoke must stop on it, never read it as 'no new starts'."""
+        class SecondSaveAndFailedPublish(FakeLessonApp):
+            def __init__(self):
+                self.accepted_second_saves = 0
+                super().__init__()
+                self.publish_fails_from = 2     # the second explanation-barrier start cannot be published
+
+            def adb(self, *args, timeout=35):
+                if self.pending and self.pending[0] == "explanation" and args[:3] == ("shell", "input", "tap"):
+                    _, action = self.targets.get(int(args[4]) // 100, (False, None))
+                    if action and action[0] == "save":
+                        self.accepted_second_saves += 1
+                        self.act(action)
+                        return ""
+                return super().adb(*args, timeout=timeout)
+
+        app = SecondSaveAndFailedPublish()
+        out = self.assert_stops(app, "start count (error marker present)")
+        self.assertEqual(app.accepted_second_saves, 1)
+        self.assertNotIn("second Save tap started no second save", out)
+
+    def test_a_missing_or_invalid_count_is_a_failure_not_zero(self):
+        app = FakeLessonApp()
+        smoke.adb = app.adb
+        for value in ("absent", "", "x1", "-1"):
+            app.starts_file, app.starts_marker = value, False
+            with self.assertRaises(AssertionError, msg=repr(value)) as ctx:
+                smoke.expect_save_starts(0, "check")
+            self.assertIn("missing or invalid", str(ctx.exception))
+        app.starts_marker = True
+        with self.assertRaises(AssertionError) as ctx:
+            smoke.lesson_save_starts()
+        self.assertIn("error marker present", str(ctx.exception))
+        app.starts_file, app.starts_marker = None, False
+        app.starts = 3
+        self.assertEqual(smoke.lesson_save_starts(), 3)
 
     def test_a_locked_answer_tap_that_starts_a_save_stops_the_smoke(self):
         class LockedTapStarts(FakeLessonApp):

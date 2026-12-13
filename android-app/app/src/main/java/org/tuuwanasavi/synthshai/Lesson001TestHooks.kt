@@ -17,7 +17,10 @@ import kotlinx.coroutines.delay
  * delete fails keeps holding). A path that is not a regular file, or cannot be deleted, never releases a save.
  *
  * Observable count: every held save records its start in files/[STARTS_FILE_NAME] (the number of lesson saves the app
- * accepted since this launch), so the test can check that a rejected tap started no second save.
+ * accepted since this launch), so the test can check that a rejected tap started no second save. If the count cannot be
+ * written, the old number is NEVER left behind: the count file is deleted and files/[STARTS_ERROR_FILE_NAME] is written
+ * (and [Lesson001SaveBarrier.publishFailed] is set). The smoke treats a marker, a missing count or an invalid count as a
+ * FAIL, never as "no new starts".
  *
  * Bounded: a held save auto-releases after the requested wait, capped at [MAX_SAVE_BARRIER_MS], measured on a monotonic
  * clock (SystemClock.elapsedRealtime, which wall-clock changes do not move), and the activity closes the barrier in
@@ -25,7 +28,8 @@ import kotlinx.coroutines.delay
  * without the debug extra there is no barrier and no wait (zero delay). The write itself (commit() on the IO dispatcher)
  * is unchanged.
  * Written and tested by Pluto (Grok Bot) for Mitch. Round 2 (SHAI's review of 97f7361: checked token consumption,
- * monotonic clock, start counter) written and tested by Lil Sibling (Grok Bot) for Mitch.
+ * monotonic clock, start counter) and round 3 (SHAI's review of 189c303: a failed count write is visible) written and
+ * tested by Lil Sibling (Grok Bot) for Mitch.
  */
 internal object Lesson001TestHooks {
     /** Long intent extra (debug builds only): the longest a save may be held, e.g. "--el shai_test_lesson_save_barrier_ms 60000". */
@@ -36,6 +40,8 @@ internal object Lesson001TestHooks {
     const val RELEASE_FILE_NAME = "shai_test_lesson_save_release"
     /** Count of lesson saves started (accepted) since this launch, in the app's private files dir; the test reads it. */
     const val STARTS_FILE_NAME = "shai_test_lesson_save_starts"
+    /** Debug-only marker written when the count could not be published; its presence means the count cannot be trusted. */
+    const val STARTS_ERROR_FILE_NAME = STARTS_FILE_NAME + ".error"
     /** How often a held save looks for the release token. */
     const val POLL_MS = 100L
 
@@ -90,11 +96,17 @@ internal class Lesson001SaveBarrier(
         return ok
     }
 
+    /** True once a count write has failed since the last reset: the published count was removed and cannot be trusted. */
+    @Volatile var publishFailed = false
+        private set
+
     /** Lesson saves started (accepted) since this barrier was created. */
     @Synchronized fun startCount(): Int = starts
 
     @Synchronized fun resetStarts() {
         starts = 0
+        publishFailed = false
+        startsFile?.let { File(it.path + ".error").delete() }
         publishStarts()
     }
 
@@ -105,13 +117,22 @@ internal class Lesson001SaveBarrier(
         return starts
     }
 
+    /**
+     * Publishes the count. A failed write is never swallowed: the count file is removed (so an older readable number cannot
+     * be trusted) and an error marker is written. If even that fails the count stays unpublished or wrong, but [publishFailed]
+     * is still set for in-process checks; the smoke trusts the count only when the marker is absent.
+     */
     private fun publishStarts() {
         val target = startsFile ?: return
-        runCatching {
+        val published = runCatching {
             val tmp = File(target.path + ".tmp")
             tmp.writeText(starts.toString())
             if (!tmp.renameTo(target)) { target.writeText(starts.toString()); tmp.delete() }
-        }
+        }.isSuccess
+        if (published) return
+        publishFailed = true
+        runCatching { target.delete() }
+        runCatching { File(target.path + ".error").writeText("start count could not be published; count=" + starts) }
     }
 
     /**

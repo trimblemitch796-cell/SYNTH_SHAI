@@ -149,6 +149,10 @@ SHAI reviewed the combined candidate 97f7361 and reproduced four problems; Gemin
 
 Still unproven until an emulator run: tap delivery and the start count on real Android, whether CI finishes each pending check inside the 60 s watchdog, and starts that happen more than 1 s after a negative tap. None of these local tests is Android evidence.
 
+### Round 3 (SHAI's review of 189c303, local only)
+
+SHAI judged 189c303 ready for a draft push and recorded two follow-ups, both fixed here by Lil Sibling (Grok Bot) for Mitch. (1) The save-start count could not be trusted when its write failed: publishStarts() swallowed the error and an older readable number stayed, so an accepted second save plus a failed write still gave 39 UI PASS lines. Now a failed write deletes the count file and writes files/shai_test_lesson_save_starts.error (debug only; cleared at each barrier launch). The smoke treats that marker, a missing count or an invalid count as a FAIL, never as "no new starts". A JVM test reproduces SHAI's case (a directory at the .tmp path) and a fake-app test shows the second-save-plus-failed-write case now stops the smoke. If even the marker cannot be written the stale number could still remain: the app-side flag publishFailed is set, but the smoke cannot see it. (2) test_emulator_rows_equal_the_generator now looks only between the MATRIX markers; a test shows a correct row copied outside them cannot hide a corrupted row inside. Limits kept from SHAI: the count records entry into the IO-dispatched barrier, not click-handler entry; the 1 s negative-tap observation is bounded; the 60 s watchdog can still expire on slow CI; real Android tap delivery, counter scheduling and layout fit are unproven. EMU-06R stays NOT RUN.
+
 ## 3. Route map: every way text reaches the user
 
 | # | Route | Guarded? | Evidence |

@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * EMU-06 save-barrier tests (no emulator needed). Written and tested by Pluto (Grok Bot) for Mitch.
- * Round 2 (SHAI's review of 97f7361; her BarrierProbe cases kept as regressions) by Lil Sibling (Grok Bot) for Mitch.
+ * Round 2 (SHAI's review of 97f7361; her BarrierProbe cases kept as regressions) and round 3 (SHAI's review of 189c303:
+ * failed count publication) by Lil Sibling (Grok Bot) for Mitch.
  * JVM tests always inject a clock: android.os.SystemClock is not available off-device.
  */
 class Lesson001TestHooksTest {
@@ -202,6 +203,50 @@ class Lesson001TestHooksTest {
         assertFalse("no temp file left", File(dir, Lesson001TestHooks.STARTS_FILE_NAME + ".tmp").exists())
     }
 
+    // ---- Round 3 (SHAI, review of 189c303): a failed count write must not leave an older readable number trusted.
+    @Test fun aFailedCountWriteRemovesTheOldNumberAndLeavesAMarker() {
+        val dir = tempDir()
+        val starts = File(dir, Lesson001TestHooks.STARTS_FILE_NAME)
+        val marker = File(dir, Lesson001TestHooks.STARTS_ERROR_FILE_NAME)
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { 0L }!!
+        assertEquals("0", starts.readText())
+        assertFalse(marker.exists())
+        assertEquals(1, barrier.recordStart())
+        assertEquals("1", starts.readText())
+        assertFalse(barrier.publishFailed)
+        // SHAI's case: a directory at the .tmp path makes the next write fail.
+        File(dir, Lesson001TestHooks.STARTS_FILE_NAME + ".tmp").mkdir()
+        assertEquals("memory still counts the second save", 2, barrier.recordStart())
+        assertTrue(barrier.publishFailed)
+        assertFalse("the stale 1 must not stay readable", starts.exists())
+        assertTrue("a debug-only error marker is written", marker.isFile)
+        assertEquals(2, barrier.startCount())
+        // The marker stays until the next launch's reset; a later successful write does not hide the failure.
+        File(dir, Lesson001TestHooks.STARTS_FILE_NAME + ".tmp").delete()
+        barrier.recordStart()
+        assertTrue(marker.exists())
+        assertTrue(barrier.publishFailed)
+    }
+
+    @Test fun aNewLaunchResetsTheCountAndClearsTheErrorMarker() {
+        val dir = tempDir()
+        val marker = File(dir, Lesson001TestHooks.STARTS_ERROR_FILE_NAME).apply { writeText("old failure") }
+        File(dir, Lesson001TestHooks.STARTS_FILE_NAME).writeText("9")
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { 0L }!!
+        assertFalse(marker.exists())
+        assertFalse(barrier.publishFailed)
+        assertEquals("0", File(dir, Lesson001TestHooks.STARTS_FILE_NAME).readText())
+    }
+
+    @Test fun aFailedResetIsAlsoVisible() {
+        val dir = tempDir()
+        File(dir, Lesson001TestHooks.STARTS_FILE_NAME + ".tmp").mkdir()
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { 0L }!!
+        assertTrue(barrier.publishFailed)
+        assertFalse(File(dir, Lesson001TestHooks.STARTS_FILE_NAME).exists())
+        assertTrue(File(dir, Lesson001TestHooks.STARTS_ERROR_FILE_NAME).isFile)
+    }
+
     @Test fun barrierIsDebugOnlyAndHoldsBeforeEachUnchangedWrite() {
         val debugBranch = main.substringAfter("if (BuildConfig.DEBUG) {").substringBefore("\n        }")
         assertTrue("extra read inside the DEBUG branch", debugBranch.contains("getLongExtra(Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS"))
@@ -230,6 +275,7 @@ class Lesson001TestHooksTest {
         assertTrue("script wait $ms within the app's cap", ms!! in 1..Lesson001TestHooks.MAX_SAVE_BARRIER_MS)
         assertFalse("the old delay extra is gone from the script", src.contains("shai_test_lesson_save_delay_ms"))
         assertEquals("files/" + Lesson001TestHooks.STARTS_FILE_NAME, Regex("LESSON_STARTS_FILE = \"([^\"]+)\"").find(src)?.groupValues?.get(1))
+        assertEquals("files/" + Lesson001TestHooks.STARTS_ERROR_FILE_NAME, Regex("LESSON_STARTS_ERROR_FILE = \"([^\"]+)\"").find(src)?.groupValues?.get(1))
     }
 
     @Test fun emulatorScriptTextsMatchTheLesson() {
