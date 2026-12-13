@@ -23,7 +23,7 @@ While work is active, the visible view requests that the screen remain on. Expli
 
 ## Release/review holds
 
-The package remains `org.tuuwanasavi.synthshai.localchat.diagnostics`, labeled `SHAI Load Diagnostics`, signed as a debug research build. Generated responses bypass the old scripted `OfflineReplies` path; there is no connected generated-output safeguard. The 144 HOLD label does not establish response safety, consciousness, independent oversight or authority to take actions. The app exposes no action tools and has no Internet/camera/microphone permission.
+The package remains `org.tuuwanasavi.synthshai.localchat.diagnostics`, labeled `SHAI Load Diagnostics`, signed as a debug research build. Generated responses bypass the old scripted `OfflineReplies` path; in this 0.3.4-era diagnostics text there was no connected generated-output safeguard (the voice build in this folder now routes every reply through the output guard; see VOICE_OUTPUT_GUARD.md). The 144 HOLD label does not establish response safety, consciousness, independent oversight or authority to take actions. The app exposes no action tools and had no Internet/camera/microphone permission in that diagnostics build (the current voice research build declares RECORD_AUDIO; it still has no Internet or camera permission).
 
 Do not present this build as production-ready. Before merge/release approval: review the exact source commit, add/test the intended input/output safeguards, run CI on that commit, resolve stable signing/update provenance, and verify device stop/reopen/screen-off behavior. CI creates fresh debug signing credentials; its APK will not necessarily update an existing locally signed installation. Never commit signing keys, models, APKs or build caches.
 

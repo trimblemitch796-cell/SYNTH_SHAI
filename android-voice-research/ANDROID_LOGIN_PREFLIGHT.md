@@ -30,6 +30,6 @@ The strict two-query-field callback parser is a conservative fixture contract; m
 Run the Android workflow's existing Java 17 + Android SDK 35 tests:
 \`cd android-app && gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug\`
 
-The Android manifest stays offline and has no INTERNET/camera/microphone permissions. There are no client secrets or API keys in this branch. This PR should be reviewed *against the existing V0.2.3 Android branch*, not merged to main, and not combined with the separate online gateway without independently reviewed authentication.
+The login preflight code adds no permissions: the manifest stays offline with no INTERNET or camera permission. (The voice research app in this folder separately declares RECORD_AUDIO for on-device speech recognition; the preflight code does not use it.) There are no client secrets or API keys in this branch. This PR should be reviewed *against the existing V0.2.3 Android branch*, not merged to main, and not combined with the separate online gateway without independently reviewed authentication.
 
 **111000 learn → 333000 define → 555000 triangulate → 444000 explicit human authority. 144 HOLD.**

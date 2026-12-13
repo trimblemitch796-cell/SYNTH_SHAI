@@ -49,7 +49,7 @@ class MainActivity : Activity(), VoicePorts {
   super.onCreate(savedInstanceState)
   val c=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,24,24,24)}
   c.addView(TextView(this).apply{text="SYNTH SHAI";textSize=26f})
-  c.addView(TextView(this).apply{text="Voice research 0.9 • human-reviewed Qwen\nConfirm your transcript to generate locally. Read the reply, then approve it for speech. Human review is not an automated safety check. Each turn starts with a tap; no chat history is retained. Speech services still need airplane-mode testing."})
+  c.addView(TextView(this).apply{text="Voice research 0.9.1 • guarded, human-reviewed Qwen\nConfirm your transcript to generate locally. Read the reply, then approve it for speech. A pattern-based output guard holds some replies before they are shown or spoken; it is not full content safety and human review is still needed. Each turn starts with a tap; no chat history is retained. Speech services still need airplane-mode testing."})
   status=TextView(this).apply{textSize=20f};c.addView(status)
   c.addView(TextView(this).apply{text="Recognized input";textSize=18f})
   recognized=TextView(this).apply{setTextIsSelectable(true);isSaveEnabled=false};c.addView(recognized)
@@ -188,7 +188,13 @@ class MainActivity : Activity(), VoicePorts {
     override fun onEvent(e:Int,b:Bundle?){}
    })
  }
+ private fun holdSpeech(notice:String){
+  loop.stop("144 HOLD: output guard held this reply; nothing was spoken");panel.heldNotice(notice)
+  details="The on-device output guard held this reply. Nothing was spoken; the raw text was dropped.";stage="Reply held — nothing spoken";draw()
+ }
  private fun prepareTts(t:Long,text:String,after:()->Unit){
+  val gate=ReplyGate.decide(text)
+  if(gate.held){holdSpeech(gate.display);return}
   mark("Initialising local speech output")
   tts=TextToSpeech(this){result->runOnUiThread{
    if(!active(t))return@runOnUiThread
@@ -203,7 +209,12 @@ class MainActivity : Activity(), VoicePorts {
      override fun onError(id:String?){runOnUiThread{if(active(t)){loop.error(t,"TTS playback error");draw()}}}
     })
     mark("Speech playback")
-    if(tts!!.speak(text,TextToSpeech.QUEUE_FLUSH,null,t.toString())!=TextToSpeech.SUCCESS){loop.error(t,"TTS request failed");draw()}
+    // Last checkpoint: only text that passes the output guard can reach the speech engine.
+    when(GuardedSpeaker({s->tts!!.speak(s,TextToSpeech.QUEUE_FLUSH,null,t.toString())==TextToSpeech.SUCCESS}).say(text)){
+     GuardedSpeaker.Outcome.SPOKEN->{}
+     GuardedSpeaker.Outcome.HELD->holdSpeech(gate.display)
+     GuardedSpeaker.Outcome.ENGINE_FAILED->{loop.error(t,"TTS request failed");draw()}
+    }
    }catch(e:Exception){loop.error(t,"TTS setup: ${e.javaClass.simpleName}");draw()}
   }}
  }
@@ -226,7 +237,7 @@ class MainActivity : Activity(), VoicePorts {
   }
  }
  private fun fixedSpeech(){if(working)return;loop.stop();startAt=SystemClock.elapsedRealtime();callbacks="";details="Independent fixed text output test. Microphone off.";val t=loop.token;prepareTts(t,"SYNTH SHAI speech output test. The garden is green."){loop.stop("Fixed output completed");draw()}}
- override fun speak(token:Long,text:String){panel.approved(text);runCatching{recognizer?.destroy()};recognizer=null;prepareTts(token,text){runCatching{tts?.shutdown()};tts=null;loop.spoken(token);draw()}}
+ override fun speak(token:Long,text:String){val gate=ReplyGate.decide(text);val allowed=gate.speakable?:run{holdSpeech(gate.display);return};panel.approved(allowed);runCatching{recognizer?.destroy()};recognizer=null;prepareTts(token,allowed){runCatching{tts?.shutdown()};tts=null;loop.spoken(token);draw()}}
  override fun generate(token:Long,text:String){runModel(token,text,false)}
  private fun typedTest(){
   if(working)return
@@ -243,7 +254,9 @@ class MainActivity : Activity(), VoicePorts {
   panel.pending();working=true;val stop=AtomicBoolean(false);cancellation=stop;mark("Preparing private model and generating",180000)
   worker.execute{
    val result=runCatching{withVerifiedModel(this,uri,stop){path->LocalEngine.generate(path,("<|im_start|>system\nYou are SYNTH SHAI. Answer briefly.<|im_end|>\n<|im_start|>user\n"+text.replace("<|","< |")+"<|im_end|>\n<|im_start|>assistant\n").encodeToByteArray(),stop).decodeToString()}}
-   runOnUiThread{working=false;if(active(t)&&!stop.get()){handler.removeCallbacks(deadline);result.fold({response->if(synthetic){panel.synthetic(response);details="Fixed-prompt model test finished. This output is not content-reviewed and will not be spoken.";stage="Synthetic test complete; no speech playback"}else if(review.generated(t,response)){panel.unreviewed(response);details="Generation finished. Read the displayed reply, then approve it to speak once. Microphone off.";stage="Review Qwen reply — speech off"}else{loop.error(t,"Model returned an empty, oversized or stale reply")}},{error->loop.error(t,"Local model: ${error.javaClass.simpleName}: ${error.message?.take(300)}")})};draw()}
+   runOnUiThread{working=false;if(active(t)&&!stop.get()){handler.removeCallbacks(deadline);result.fold({response->val gate=ReplyGate.decide(response)
+    if(gate.held){if(!synthetic)review.clear();panel.heldNotice(gate.display);details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken.";stage="Reply held — nothing spoken"}
+    else if(synthetic){panel.synthetic(gate.display);details="Fixed-prompt model test finished. This output passed the output guard but is not otherwise content-reviewed and will not be spoken.";stage="Synthetic test complete; no speech playback"}else if(review.generated(t,gate.display)){panel.unreviewed(gate.display);details="Generation finished. Read the displayed reply, then approve it to speak once. Microphone off.";stage="Review Qwen reply — speech off"}else{loop.error(t,"Model returned an empty, oversized or stale reply")}},{error->loop.error(t,"Local model: ${error.javaClass.simpleName}: ${error.message?.take(300)}")})};draw()}
   }
  }
 }
