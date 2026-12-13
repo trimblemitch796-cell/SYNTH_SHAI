@@ -1,6 +1,6 @@
 # Native model loading and diagnostics — research only / 144 HOLD
 
-## Current path (0.3.4-screen-state)
+## Model loading path (introduced in 0.3.4-screen-state; unchanged since, current build is 0.3.6-output-guard)
 
 The app imports the single supported Qwen2.5-0.5B-Instruct Q4_K_M GGUF through Android's file picker. `VerifiedModelStore` streams into an app-private temporary file using a 64 KiB buffer, checks the exact 491,400,032-byte size and SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`, syncs the file, then atomically promotes it. Incorrect, interrupted or cancelled imports are not promoted; temporary imports are cleaned. The original download is not modified. A verified private copy is reused and rehashed before loading. First import requires approximately 525 MB free storage, including a reserve.
 
@@ -23,7 +23,7 @@ While work is active, the visible view requests that the screen remain on. Expli
 
 ## Release/review holds
 
-The package remains `org.tuuwanasavi.synthshai.localchat.diagnostics`, labeled `SHAI Load Diagnostics`, signed as a debug research build. Generated responses bypass the old scripted `OfflineReplies` path; there is no connected generated-output safeguard. The 144 HOLD label does not establish response safety, consciousness, independent oversight or authority to take actions. The app exposes no action tools and has no Internet/camera/microphone permission.
+In 0.3.4 the package was `org.tuuwanasavi.synthshai.localchat.diagnostics` (the current 0.3.6 build uses `org.tuuwanasavi.synthshai.localchat.sourcereader`); the launcher label is unchanged, labeled `SHAI Load Diagnostics`, signed as a debug research build. Generated responses bypass the old scripted `OfflineReplies` path; the 0.3.4 build had no connected generated-output safeguard (since 0.3.6, `OutputGuard` checks every generated reply; it is a pattern guard, not full safety; see `OUTPUT_GUARD_036.md`). The 144 HOLD label does not establish response safety, consciousness, independent oversight or authority to take actions. The app exposes no action tools and has no Internet/camera/microphone permission.
 
 Do not present this build as production-ready. Before merge/release approval: review the exact source commit, add/test the intended input/output safeguards, run CI on that commit, resolve stable signing/update provenance, and verify device stop/reopen/screen-off behavior. CI creates fresh debug signing credentials; its APK will not necessarily update an existing locally signed installation. Never commit signing keys, models, APKs or build caches.
 
