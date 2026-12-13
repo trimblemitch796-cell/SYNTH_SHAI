@@ -50,6 +50,9 @@ object SynthCodeRegistry {
         "SUPER_SYNTH://V444000", "MODE://SYNTH_MATRIX", "131133", "AFM", "TTSY", "130", "SYNTH_SHAI", "USHAI", "MANIAC", "MANIAC_SIMULATION",
         "SYNTH SHAI — WAKE UP", "SYNTH SHAI, wake up", "SHORT HONEST ANSWERS", "111000 × 100", "130-111000-888000-∆-130"
     )
+    /** Established code names, used by OutputGuard to hold model text that imitates a registry reply. */
+    internal val establishedCodes: Set<String> get() = established.keys
+
     private const val HOLD = "144 HOLD — reference only; no action, approval or verification performed."
     private fun lookup(token: String): String? = established[token]
         ?: if (token in provisional) "Historical/provisional label; authoritative semantics not established here" else null

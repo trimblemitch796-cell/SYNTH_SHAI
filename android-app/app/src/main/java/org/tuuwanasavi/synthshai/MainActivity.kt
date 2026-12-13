@@ -64,11 +64,22 @@ private const val maxChatLines = 120
 /** Shown near the input while no model is loaded (normal chat mode only). */
 private const val noModelHint = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
-private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean)
+private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin, val event: String, val stored: String = content)
 
 class MainActivity : ComponentActivity() {
+    // EMU-06 (Pluto): the debug-only Lesson 001 save barrier. Null (no barrier, zero delay) in release builds and on normal
+    // launches without the debug extra.
+    private var lessonSaveBarrier: Lesson001SaveBarrier? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG) {
+            // The extra is read and parsed only here; release builds never look at it.
+            val requested = intent?.takeIf { it.hasExtra(Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS) }
+                ?.getLongExtra(Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS, 0L)
+            lessonSaveBarrier = Lesson001TestHooks.saveBarrier(requested, filesDir)
+        }
+        val barrier = lessonSaveBarrier
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -76,26 +87,51 @@ class MainActivity : ComponentActivity() {
                     onSurfaceVariant = secondaryText
                 )
             ) {
-                ShaiOfflineScreen()
+                ShaiOfflineScreen(barrier)
             }
         }
     }
+
+    override fun onDestroy() {
+        lessonSaveBarrier?.close()  // EMU-06: never leave a held save behind
+        lessonSaveBarrier = null
+        super.onDestroy()
+    }
 }
 
+/**
+ * [lessonSaveBarrier] is the EMU-06 test hook (Pluto): null (no wait) in release builds and on normal launches without the
+ * debug extra. When a debug build is started with [Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS], each Lesson 001 save is held
+ * BEFORE its write until the emulator test releases it (bounded by the barrier's cap), so the test can check the pending
+ * state (Saving…, controls disabled) at its own pace. The write itself is unchanged.
+ */
 @Composable
-private fun ShaiOfflineScreen() {
+private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
-    val restored = remember { ChatHistoryCodec.decode(prefs.getString("chat_history", null)) }
+    // Restored lines are re-checked and labelled by origin (ChatTrust); older unlabelled history shows as UNVERIFIED.
+    val restored = remember { ChatTrust.restore(ChatHistoryCodec.decode(prefs.getString("chat_history", null)), prefs.getString("chat_origins", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
-        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman)) }
+        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin, line.event, line.stored)) }
     } }
     var model by remember { mutableStateOf(prefs.getString("uri", null)?.let(Uri::parse)) }
     var sourceMode by remember { mutableStateOf(false) }
     var sourceIndex by remember { mutableStateOf(0) }
     var sourcePage by remember { mutableStateOf(0) }
     var sourcePreview by remember { mutableStateOf(false) }
+    // Lesson 001 is fixed offline text: it works with no model and never enters the chat or the model.
+    var lessonOpen by remember { mutableStateOf(false) }
+    var progressSave by remember { mutableStateOf(ProgressSave(Lesson001.decode(prefs.getString("lesson001", null)))) }
+    val lesson = progressSave.state
+    var explSave by remember { mutableStateOf(ExplanationSave.fromSaved(prefs.getString("lesson001_explanation", null))) }
+    var lessonExplain by remember { mutableStateOf(explSave.current) }
+    val lessonProgressPending = progressSave.pending  // round 6: at most one progress write in flight
+    var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
+    // Rounds 4-5: lesson saves use commit() on a background thread; "saved" is shown only when commit() returned true
+    // and the text on screen is still the text that was saved.
+    var lessonSaveFailed by remember { mutableStateOf(false) }
+    fun writeLesson(key: String, value: String): Boolean = prefs.edit().putString(key, value).commit()
     fun readSource(): String {
         val name = SourceReader.files[sourceIndex]
         val bytes = context.assets.open("source_reader/$name").use { it.readBytes() }
@@ -117,6 +153,13 @@ private fun ShaiOfflineScreen() {
         onDispose { view.keepScreenOn = false }
     }
     val listState = rememberLazyListState()
+    // Errors: a fixed friendly message plus a local error code on screen; the detail goes to the local log only.
+    fun showError(error: UserError, e: Throwable) {
+        status = error.status
+        // Logcat only (no app log file exists). Every build logs only the error code and exception class (debug builds
+        // also the cause's class). No exception message, prompt or model text is ever logged (round 4).
+        android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e, BuildConfig.DEBUG))
+    }
     fun runWork(label: String, work: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -129,11 +172,11 @@ private fun ShaiOfflineScreen() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: OutOfMemoryError) {
-                status = "The app ran out of memory. Close other apps and try a shorter message."
+                showError(ErrorReport.forWork(e, false), e)
             } catch (e: Exception) {
-                status = e.localizedMessage ?: "Local operation failed"
+                if (stop.get()) status = "Stopped" else showError(ErrorReport.forWork(e, label.startsWith("Preparing")), e)
             } catch (e: LinkageError) {
-                status = "The native runtime could not load on this device."
+                showError(ErrorReport.forWork(e, false), e)
             } finally {
                 busy = false
             }
@@ -155,9 +198,13 @@ private fun ShaiOfflineScreen() {
     }
 
     // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
-    fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
-    fun writeChatHistory(saved: String) {
-        prefs.edit().putString("chat_history", saved).remove("chat_draft").commit()
+    // Round 4 fix: text and origins are cut from ONE bounded list, so restore() never sees a size mismatch.
+    fun encodedChatAndOrigins(): Pair<String, String> {
+        val kept = ChatTrust.bounded(messages.map { TrustedLine(it.fromHuman, it.content, it.origin, it.event, it.stored) })
+        return ChatHistoryCodec.encode(kept.map { StoredChatLine(it.fromHuman, it.stored) }) to ChatTrust.encodeOrigins(kept)  // original text, even when hidden
+    }
+    fun writeChatHistory(saved: Pair<String, String>) {
+        prefs.edit().putString("chat_history", saved.first).putString("chat_origins", saved.second).remove("chat_draft").commit()
     }
 
     fun sendMessage() {
@@ -168,13 +215,13 @@ private fun ShaiOfflineScreen() {
         if (!sourceMode) {
             val reference = SynthCodeRegistry.respond(typed)
             if (reference != null) {
-                messages.add(ChatLine(nextId++, typed, true))
-                messages.add(ChatLine(nextId++, reference, false))
+                messages.add(ChatLine(nextId++, typed, true, LineOrigin.USER, "U"))
+                messages.add(ChatLine(nextId++, reference, false, LineOrigin.SYSTEM, "R"))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 // Saved like a model reply (commit, so it survives an immediate close), but right away on this thread:
                 // a lookup is quick and must not show "Generating" or touch the model state.
-                writeChatHistory(encodedChat())
+                writeChatHistory(encodedChatAndOrigins())
                 status = "Local code reference — 144 HOLD"
                 return
             }
@@ -187,7 +234,7 @@ private fun ShaiOfflineScreen() {
             try {
                 SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
             } catch (e: Exception) {
-                status = e.message ?: "Source unavailable; no answer generated."
+                showError(ErrorReport.forSource(e), e)
                 return
             }
         } else buildString {
@@ -216,12 +263,13 @@ private fun ShaiOfflineScreen() {
             if (!stop.get()) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
-                val shown = OutputGuard.displayText(response, sourceLabel)
-                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true))
-                messages.add(ChatLine(nextId++, shown, false))
+                val shown = OutputGuard.displayGuarded(response, sourceLabel)
+                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
+                messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
+                    if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
-                val saved = encodedChat()
+                val saved = encodedChatAndOrigins()
                 withContext(Dispatchers.IO) { writeChatHistory(saved) }
             }
             } finally {
@@ -261,12 +309,13 @@ private fun ShaiOfflineScreen() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
                 if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
+                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(enabled = !busy, onClick = { sourceMode = !sourceMode }) {
                     Text(if (sourceMode) "Read my code: ON" else "Read my code: OFF")
                 }
+                if (!sourceMode) TextButton(enabled = !busy, onClick = { lessonOpen = true }) { Text("Lesson 001") }
                 if (sourceMode) TextButton(enabled = !busy, onClick = {
                     try { readSource(); sourcePreview = true }
                     catch (e: Exception) { status = "Source unavailable; no answer generated." }
@@ -275,6 +324,59 @@ private fun ShaiOfflineScreen() {
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",
                 style = MaterialTheme.typography.labelSmall
+            )
+            if (lessonOpen) AlertDialog(
+                onDismissRequest = { lessonOpen = false },
+                title = { Text(Lesson001.TITLE) },
+                text = { Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(Lesson001.PRACTICE_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))
+                    Text(Lesson001.QUOTED_CLAIM, style = MaterialTheme.typography.bodyMedium)
+                    Text(Lesson001.QUESTION, style = MaterialTheme.typography.bodyMedium)
+                    Lesson001.options.forEachIndexed { i, option ->
+                        // Round 6 (SHAI): disabled while a save is pending, and the click re-checks the live state, so two
+                        // saves can never finish out of order and the stored answer always matches the screen.
+                        TextButton(enabled = lessonProgressPending == 0, onClick = {
+                            if (progressSave.pending > 0) return@TextButton
+                            val (next, toWrite) = progressSave.tap(i)
+                            progressSave = next
+                            if (toWrite != null) scope.launch {
+                                lessonSaveBarrier?.let { withContext(Dispatchers.IO) { it.await() } }  // EMU-06 debug-only barrier; zero in release builds and on normal launches without the debug extra
+                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", toWrite) }
+                                progressSave = progressSave.finished(ok)
+                                lessonSaveFailed = !ok
+                            }
+                        }) { Text(option) }
+                    }
+                    Lesson001.feedbackFor(lesson)?.let {
+                        Text(Lesson001.STATUS_FEEDBACK_HEADING, style = MaterialTheme.typography.labelSmall)
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                        if (lesson.lastChoice == Lesson001.CORRECT) Text(Lesson001.SOURCE_NOTE, style = MaterialTheme.typography.labelSmall, color = secondaryText)
+                    }
+                    Lesson001.statuses(lesson, explSave.status == SaveStatus.SAVED, null,
+                        saveFailed = lessonSaveFailed || explSave.status == SaveStatus.FAILED,
+                        saving = lessonProgressPending > 0 || explSave.status == SaveStatus.PENDING).forEach {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = secondaryText)
+                    }
+                    if (lesson.passed) {
+                        OutlinedTextField(value = lessonExplain, onValueChange = { lessonExplain = it.take(500); lessonExplainFeedback = null; explSave = explSave.edited(lessonExplain) },
+                            label = { Text(Lesson001.EXPLAIN_PROMPT) }, maxLines = 4)
+                        TextButton(enabled = explSave.status != SaveStatus.PENDING, onClick = {
+                            lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain)
+                            val (next, toWrite) = explSave.edited(lessonExplain).begin()
+                            explSave = next
+                            if (toWrite != null) scope.launch {
+                                lessonSaveBarrier?.let { withContext(Dispatchers.IO) { it.await() } }  // EMU-06 debug-only barrier; zero in release builds and on normal launches without the debug extra
+                                val ok = withContext(Dispatchers.IO) { writeLesson("lesson001_explanation", toWrite) }
+                                explSave = explSave.finished(toWrite, ok)
+                            }
+                        }) { Text("Save and check my words") }
+                        lessonExplainFeedback?.let {
+                            Text(Lesson001.EXPLAIN_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))
+                            Text(it, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                } },
+                confirmButton = { TextButton(onClick = { lessonOpen = false }) { Text("Close") } }
             )
             if (sourcePreview) {
                 val source = runCatching { readSource() }.getOrDefault("")
@@ -303,14 +405,34 @@ private fun ShaiOfflineScreen() {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
                     ) {
+                        // Style and header come from the line's origin, never from its text (model text cannot pose as a notice).
+                        val header = when (line.origin) {
+                            LineOrigin.SYSTEM -> ChatTrust.SYSTEM_LABEL
+                            LineOrigin.MODEL -> ChatTrust.MODEL_LABEL
+                            LineOrigin.UNVERIFIED -> ChatTrust.UNVERIFIED_LABEL
+                            LineOrigin.HIDDEN -> ChatTrust.HIDDEN_LABEL
+                            LineOrigin.USER -> null
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(0.88f),
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
+                                containerColor = when (line.origin) {
+                                    LineOrigin.USER -> Color(0xFF264D75)
+                                    LineOrigin.SYSTEM -> Color(0xFF4A3B12)
+                                    LineOrigin.UNVERIFIED -> Color(0xFF3A2F3F)
+                                    LineOrigin.HIDDEN -> Color(0xFF33363B)
+                                    LineOrigin.MODEL -> Color(0xFF253044)
+                                },
                                 contentColor = readableText
                             )
                         ) {
+                            if (header != null) Text(
+                                header,
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (line.origin == LineOrigin.SYSTEM) Color(0xFFFFD27A) else secondaryText
+                            )
                             Text(
                                 line.content,
                                 modifier = Modifier.padding(12.dp),
