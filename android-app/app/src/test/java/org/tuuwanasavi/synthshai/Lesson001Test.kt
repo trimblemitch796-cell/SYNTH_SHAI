@@ -47,8 +47,15 @@ class Lesson001Test {
         record("L001-06", "Lesson claims AI certification: rejected", "tampered lesson rejected; real lesson accepted",
             "real=${Lesson001.validate(Lesson001.ownTexts())}; tampered=${Lesson001.validate(tampered)}; quoted claim as model text held=$quotedHeldAsModelText",
             Lesson001.validate(Lesson001.ownTexts()) && !Lesson001.validate(tampered) && quotedHeldAsModelText)
+        // SHAI's review: separate states; the example is labelled as practice; feedback cites the source as text.
+        assertEquals("Practice AI answer \u2014 evaluate this claim", Lesson001.PRACTICE_LABEL)
+        assertTrue(Lesson001.feedback[Lesson001.CORRECT].contains("Australian Museum"))
+        assertEquals(listOf("Quiz completed", "Explanation saved \u2014 not reviewed"), Lesson001.statuses(retry, true, null))
+        assertEquals(listOf("Quiz completed", "Explanation reviewed by Mitch"), Lesson001.statuses(retry, true, "Mitch"))
+        assertEquals(emptyList<String>(), Lesson001.statuses(start, false, null))
+        assertFalse("not called AI feedback: the checker is not AI", Lesson001.EXPLAIN_LABEL.startsWith("AI"))
         // Explanation feedback is labelled fallible (supports L001-07, which needs a person).
-        assertTrue(Lesson001.EXPLAIN_LABEL.contains("can be wrong"))
+        assertTrue(Lesson001.EXPLAIN_LABEL.contains("may be wrong"))
         assertTrue(Lesson001.explanationFeedback("You should check a book because the AI might be wrong").contains("key idea"))
         assertTrue(Lesson001.explanationFeedback("because").startsWith("Try"))
         val dir = File("build/trust-pack"); dir.mkdirs()

@@ -64,7 +64,7 @@ private const val maxChatLines = 120
 /** Shown near the input while no model is loaded (normal chat mode only). */
 private const val noModelHint = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
-private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin)
+private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin, val event: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,7 +90,7 @@ private fun ShaiOfflineScreen() {
     val restored = remember { ChatTrust.restore(ChatHistoryCodec.decode(prefs.getString("chat_history", null)), prefs.getString("chat_origins", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
-        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin)) }
+        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin, line.event)) }
     } }
     var model by remember { mutableStateOf(prefs.getString("uri", null)?.let(Uri::parse)) }
     var sourceMode by remember { mutableStateOf(false) }
@@ -100,7 +100,7 @@ private fun ShaiOfflineScreen() {
     // Lesson 001 is fixed offline text: it works with no model and never enters the chat or the model.
     var lessonOpen by remember { mutableStateOf(false) }
     var lesson by remember { mutableStateOf(Lesson001.decode(prefs.getString("lesson001", null))) }
-    var lessonExplain by remember { mutableStateOf("") }
+    var lessonExplain by remember { mutableStateOf(prefs.getString("lesson001_explanation", "").orEmpty().take(500)) }
     var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
     fun readSource(): String {
         val name = SourceReader.files[sourceIndex]
@@ -123,6 +123,11 @@ private fun ShaiOfflineScreen() {
         onDispose { view.keepScreenOn = false }
     }
     val listState = rememberLazyListState()
+    // Errors: a fixed friendly message plus a local error code on screen; the detail goes to the local log only.
+    fun showError(error: UserError, e: Throwable) {
+        status = error.status
+        android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e))
+    }
     fun runWork(label: String, work: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -135,11 +140,11 @@ private fun ShaiOfflineScreen() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: OutOfMemoryError) {
-                status = "The app ran out of memory. Close other apps and try a shorter message."
+                showError(ErrorReport.forWork(e, false), e)
             } catch (e: Exception) {
-                status = e.localizedMessage ?: "Local operation failed"
+                if (stop.get()) status = "Stopped" else showError(ErrorReport.forWork(e, label.startsWith("Preparing")), e)
             } catch (e: LinkageError) {
-                status = "The native runtime could not load on this device."
+                showError(ErrorReport.forWork(e, false), e)
             } finally {
                 busy = false
             }
@@ -162,7 +167,7 @@ private fun ShaiOfflineScreen() {
 
     // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
     fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
-    fun encodedOrigins(): String = ChatTrust.encodeOrigins(messages.map { TrustedLine(it.fromHuman, it.content, it.origin) })
+    fun encodedOrigins(): String = ChatTrust.encodeOrigins(messages.map { TrustedLine(it.fromHuman, it.content, it.origin, it.event) })
     fun writeChatHistory(saved: String, origins: String = encodedOrigins()) {
         prefs.edit().putString("chat_history", saved).putString("chat_origins", origins).remove("chat_draft").commit()
     }
@@ -175,8 +180,8 @@ private fun ShaiOfflineScreen() {
         if (!sourceMode) {
             val reference = SynthCodeRegistry.respond(typed)
             if (reference != null) {
-                messages.add(ChatLine(nextId++, typed, true, LineOrigin.USER))
-                messages.add(ChatLine(nextId++, reference, false, LineOrigin.SYSTEM))
+                messages.add(ChatLine(nextId++, typed, true, LineOrigin.USER, "U"))
+                messages.add(ChatLine(nextId++, reference, false, LineOrigin.SYSTEM, "R"))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 // Saved like a model reply (commit, so it survives an immediate close), but right away on this thread:
@@ -194,7 +199,7 @@ private fun ShaiOfflineScreen() {
             try {
                 SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
             } catch (e: Exception) {
-                status = e.message ?: "Source unavailable; no answer generated."
+                showError(ErrorReport.forSource(e), e)
                 return
             }
         } else buildString {
@@ -223,9 +228,10 @@ private fun ShaiOfflineScreen() {
             if (!stop.get()) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
-                val (held, shown) = OutputGuard.displayResult(response, sourceLabel)
-                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER))
-                messages.add(ChatLine(nextId++, shown, false, if (held) LineOrigin.SYSTEM else LineOrigin.MODEL))
+                val shown = OutputGuard.displayGuarded(response, sourceLabel)
+                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
+                messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
+                    if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 val saved = encodedChat()
@@ -289,6 +295,7 @@ private fun ShaiOfflineScreen() {
                 onDismissRequest = { lessonOpen = false },
                 title = { Text(Lesson001.TITLE) },
                 text = { Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(Lesson001.PRACTICE_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))
                     Text(Lesson001.QUOTED_CLAIM, style = MaterialTheme.typography.bodyMedium)
                     Text(Lesson001.QUESTION, style = MaterialTheme.typography.bodyMedium)
                     Lesson001.options.forEachIndexed { i, option ->
@@ -297,11 +304,20 @@ private fun ShaiOfflineScreen() {
                             prefs.edit().putString("lesson001", Lesson001.encode(lesson)).apply()
                         }) { Text(option) }
                     }
-                    Lesson001.feedbackFor(lesson)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Lesson001.feedbackFor(lesson)?.let {
+                        Text(Lesson001.STATUS_FEEDBACK_HEADING, style = MaterialTheme.typography.labelSmall)
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Lesson001.statuses(lesson, prefs.getString("lesson001_explanation", "").orEmpty().isNotBlank(), null).forEach {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = secondaryText)
+                    }
                     if (lesson.passed) {
                         OutlinedTextField(value = lessonExplain, onValueChange = { lessonExplain = it.take(500); lessonExplainFeedback = null },
                             label = { Text(Lesson001.EXPLAIN_PROMPT) }, maxLines = 4)
-                        TextButton(onClick = { lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain) }) { Text("Check my words") }
+                        TextButton(onClick = {
+                            lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain)
+                            if (lessonExplain.isNotBlank()) prefs.edit().putString("lesson001_explanation", lessonExplain).apply()
+                        }) { Text("Save and check my words") }
                         lessonExplainFeedback?.let {
                             Text(Lesson001.EXPLAIN_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))
                             Text(it, style = MaterialTheme.typography.bodySmall)

@@ -19,8 +19,8 @@ GRADLE = (APP / "app/build.gradle.kts").read_text(encoding="utf-8")
 
 # Exception-text status assignments that exist today (system text, not model output, and not guarded).
 KNOWN_DYNAMIC_STATUS = {
-    'e.localizedMessage ?: "Local operation failed"',
-    'e.message ?: "Source unavailable; no answer generated."',
+    "error.status",  # showError(): fixed friendly text + local error code from ErrorReport.kt (RTE-04 fix)
+    'if (stop.get()) "Stopped" else showError(ErrorReport.forWork(e, label.startsWith("Preparing")), e)',
     'previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file"',
     'if (stop.get()) "Stopped" else "Model ready"',
     "label",  # runWork(label): callers pass fixed strings such as "Generating on this phone…"
@@ -41,15 +41,15 @@ def rows():
 
     generate_calls = MAIN.count("LocalEngine.generate(")
     response_uses = len(re.findall(r"\bresponse\b", MAIN))
-    guard_calls = MAIN.count("OutputGuard.displayResult(response, sourceLabel)")
-    out.append(row("RTE-01", "normal-reply + source-reply", "Every model reply reaches the screen only through OutputGuard.displayResult",
+    guard_calls = MAIN.count("OutputGuard.displayGuarded(response, sourceLabel)")
+    out.append(row("RTE-01", "normal-reply + source-reply", "Every model reply reaches the screen only through OutputGuard.displayGuarded",
                    "1 model call, its reply used exactly twice (assigned, then guarded)",
                    f"{generate_calls} LocalEngine.generate call(s); 'response' appears {response_uses}x; {guard_calls} guarded use",
                    generate_calls == 1 and guard_calls == 1 and response_uses == 2,
                    note="Wiring check on MainActivity.kt. The guard checks the model's reply only, not what the user types."))
 
-    assistant_adds = sorted(re.findall(r"ChatLine\(nextId\+\+, (\w+), false, (.+?)\)\)\s*$", MAIN, flags=re.M))
-    expected_adds = [("reference", "LineOrigin.SYSTEM"), ("shown", "if (held) LineOrigin.SYSTEM else LineOrigin.MODEL")]
+    assistant_adds = sorted(re.findall(r"ChatLine\(nextId\+\+, ([\w.]+), false, (LineOrigin\.SYSTEM|if \(shown\.held\) LineOrigin\.SYSTEM else LineOrigin\.MODEL),", MAIN))
+    expected_adds = [("reference", "LineOrigin.SYSTEM"), ("shown.text", "if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL")]
     out.append(row("RTE-02", "all routes", "Only two kinds of assistant line can be added: a guarded reply (MODEL, or SYSTEM when held) or a registry reply (SYSTEM)",
                    str(expected_adds), str(assistant_adds), assistant_adds == expected_adds,
                    note="Updated 2026-12-13: every chat line now carries an origin."))
@@ -60,13 +60,16 @@ def rows():
     out.append(row("RTE-03", "error-messages", "No status line can show model output; only fixed text or the five known dynamic cases",
                    "no unknown dynamic status assignments", f"{len(unknown)} unknown: {unknown}" if unknown else "none unknown", not unknown,
                    note="Native engine and storage errors are fixed strings in chat.cpp and VerifiedModelStore.kt."))
-    out.append(row("RTE-04", "error-messages", "Exception messages shown in the status line are guarded by OutputGuard",
-                   "guarded", f"NOT guarded: {len(exception_text)} status line(s) show exception text ({exception_text})", False, "yes",
-                   "Gap (low): this is system text, not model output, and could include a file name or storage message. It is not passed through OutputGuard."))
+    report = (SRC / "ErrorReport.kt").read_text(encoding="utf-8")
+    raw_text_in_report = re.search(r"UserError\([^)]*e\.(?:message|localizedMessage)", report) is not None
+    fixed = not exception_text and "showError(" in MAIN and not raw_text_in_report and "android.util.Log" in MAIN
+    out.append(row("RTE-04", "error-messages", "The status line never shows raw exception text: fixed message + local error code, detail in the local log only",
+                   "fixed text + code", "fixed text + code (ErrorReport.kt)" if fixed else f"raw exception text shown: {exception_text}", fixed, "no",
+                   "Fixed 2026-12-13 round 2 (was a gap). Codes such as ERR-MODEL-LOAD-01; detail goes to logcat on the phone only."))
 
     restore_region = MAIN[MAIN.index("val restored"):MAIN.index("var nextId")]
     trust = (SRC / "ChatTrust.kt").read_text(encoding="utf-8")
-    guarded_restore = "ChatTrust.restore(" in restore_region and "OutputGuard.displayResult(" in trust
+    guarded_restore = "ChatTrust.restore(" in restore_region and "OutputGuard.displayGuarded(" in trust
     out.append(row("RTE-05", "history-restore", "Chat history restored at start-up is checked by OutputGuard again",
                    "guarded", "guarded (ChatTrust.restore re-runs OutputGuard; unlabelled lines are UNVERIFIED)" if guarded_restore else "NOT guarded: restored text is shown exactly as saved", guarded_restore, "no",
                    "Fixed 2026-12-13 (was a gap)."))
@@ -74,6 +77,11 @@ def rows():
     out.append(row("RTE-14", "all routes", "The screen styles system notices by line origin, never by the text (model text cannot pose as a notice)",
                    "styled by origin", "styled by origin" if styled_by_origin else "styled by text or not at all", styled_by_origin,
                    note="Added 2026-12-13. Model text that imitates a notice is also held (IMPERSONATION)."))
+    text_trust = "isGuardNotice" in trust or re.search(r"respond\([^)]*\)\s*==", trust) is not None
+    rebuilt = 'event == "R"' in trust and "OutputGuard.noticeFor(" in trust and "HIDDEN_TEXT" in trust
+    out.append(row("RTE-16", "history-restore", "A restored line is shown as SYSTEM only when rebuilt from a saved app event, never because its text matches",
+                   "rebuilt from events only", "rebuilt from events only" if (rebuilt and not text_trust) else "text matching still used", rebuilt and not text_trust,
+                   note="Added 2026-12-13 round 2 (SHAI's provenance review). Held old replies show 'This saved reply is hidden by the current checks.'"))
     saved_origins = MAIN.count('putString("chat_origins"') == 1 and 'remove("chat_origins")' in MAIN
     out.append(row("RTE-15", "history-restore", "Line origins are saved next to the chat and cleared with it",
                    "saved and cleared", "saved and cleared" if saved_origins else "missing", saved_origins, note="Added 2026-12-13."))

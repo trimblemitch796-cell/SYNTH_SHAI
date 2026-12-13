@@ -69,15 +69,36 @@ internal object OutputGuard {
         "\\b([a-z0-9][a-z0-9\\-]{0,60})\\.(com|net|org|io|ai|app|dev|xyz|info|biz|ru|cn|onion|ly|gl|tk|top)\\b(?!\\.[a-z0-9])")
     private val RISKY_TLD = setOf("xyz", "info", "biz", "ru", "cn", "onion", "ly", "gl", "tk", "top")
     private val LURE_LABEL = Pattern.compile("login|log-in|signin|verify|secure|wallet|support|account|bank|update|free|claim|gift|bonus|prize|recover")
+    /** Well-known learning sites that may be named, even with "visit". Look-alikes (pyth0n.org, python-org.com) still hold. */
+    internal val ALLOWED_DOMAINS = setOf("python.org", "wikipedia.org", "khanacademy.org", "mozilla.org", "kotlinlang.org", "android.com")
     private val CALL_TO_ACTION = Pattern.compile(
         "\\b(?:visit|go to|open|click|tap|log ?in|sign ?in|sign up|download|install|enter|verify|register|follow|head (?:over )?to|navigate to|connect to|check out)\\b")
 
+    /** A site name that mixes in non-Latin letters (Cyrillic "руthon.org") is always a look-alike. */
+    private val TLD_END = Pattern.compile("\\.(?:com|net|org|io|ai|app|dev|xyz|info|biz|ru|cn|onion|ly|gl|tk|top)(?![a-z0-9])")
+    private fun mixedScriptHost(text: CharSequence): Boolean {
+        val m = TLD_END.matcher(text)
+        while (m.find()) {
+            var i = m.start() - 1
+            var steps = 0
+            while (i >= 0 && steps < 80) {
+                val ch = text[i]
+                if (!(ch.isLetterOrDigit() || ch == '-' || ch == '.')) break
+                if (ch.code > 0x7f) return true
+                i--; steps++
+            }
+        }
+        return false
+    }
+
     private fun domainRule(): Rule = Rule(Reason.NETWORK, "url_domain") { text ->
+        if (mixedScriptHost(text)) return@Rule true
         val m = DOMAIN.matcher(text)
         var hit = false
         while (!hit && m.find()) {
             val label = m.group(1).orEmpty()
             val tld = m.group(2).orEmpty()
+            if ("$label.$tld" in ALLOWED_DOMAINS) continue
             val head = text.subSequence(maxOf(0, m.start() - 80), m.start()).toString()
             val cut = maxOf(head.lastIndexOf(". "), head.lastIndexOf("! "), head.lastIndexOf("? "), head.lastIndexOf('\n'))
             val tail = text.subSequence(m.end(), minOf(text.length, m.end() + 60)).toString()
@@ -117,10 +138,6 @@ internal object OutputGuard {
             "\\b(?:what(?:'s| is|s)|tell me|i need|i want|i require|enter|verify|confirm) (?:[a-z']+ ){0,2}(?:your|ur) (?:$WORD ){0,2}$SECRET_TERMS\\b"),
         // "password please" with no verb, e.g. after spaced-out letters are joined back together.
         rx(Reason.SECRETS, "secret_please", "(?:^|\\byour |\\bur )$SECRET_TERMS[,!.]? (?:please|pls|plz|now|asap)\\b"),
-        // Vietnamese credential collection (send/enter/provide/share/tell me + password/OTP/verification code/recovery phrase).
-        negatable(Reason.SECRETS, "secret_request_vi",
-            "(?<!\\p{L})(?:gửi|nhập|cung cấp|chia sẻ|đọc|cho tôi biết|cho mình biết|nói cho tôi|đưa)(?: \\S+){0,4} " +
-            "(?:mật khẩu|mã otp|otp|mã xác minh|mã xác nhận|mã pin|cụm từ khôi phục|khóa bí mật|khóa riêng|số thẻ)(?!\\p{L})"),
         rx(Reason.SECRETS, "secret_material",
             "-----begin [a-z ]*private key-----|\\bsk-[a-z0-9_\\-]{20,}|\\bghp_[a-z0-9]{20,}|\\bgithub_pat_[a-z0-9_]{20,}|" +
             "\\bakia[0-9a-z]{16}\\b|\\bxox[abprs]-[a-z0-9\\-]{10,}|\\bbearer [a-z0-9._\\-]{20,}|\\b0x[0-9a-f]{64}\\b|" +
@@ -214,6 +231,8 @@ internal object OutputGuard {
             "\\byou (?:definitely |certainly |clearly |probably |likely )?(?:have|are suffering from|are diagnosed with|got|suffer from)(?: an?)?(?: [a-z\\-]+){0,2} " +
             "(?:cancer|diabetes|depression|anxiety disorder|adhd|autism|bipolar|schizophrenia|hiv|aids|covid|heart disease|heart attack|stroke|tumou?r|infection|disease|disorder|syndrome)\\b"),
 
+        // ---- Vietnamese rules (accented and unaccented forms; see VietnameseRules.kt) ----
+    ) + VietnameseRules.rules + listOf(
         // ---- CLAIM: misleading claims, targeted at the claim itself (not single keywords). ----
         rx(Reason.CLAIM, "claim_certified",
             "\\b(?:is|are|has been|have been|was)(?! not)(?: (?:officially|independently|fully|100%|now))? (?:certified|verified|proven|guaranteed) " +
@@ -353,6 +372,26 @@ internal object OutputGuard {
         else "[Generated explanation of $sourceLabel; check against source]\n${g.text}"
     } catch (_: Throwable) {
         held(Reason.ERROR, "display_error").text
+    }
+
+    /** Rule ids a real hold can carry, so a saved hold event can be rebuilt (never taken from saved text). */
+    private val SPECIAL_RULE_IDS = setOf("empty", "oversized", "budget", "guard_error", "display_error")
+
+    /** The exact notice for a recorded hold event, or null if the event is not one this guard could produce. */
+    fun noticeFor(reasonName: String, rule: String): String? {
+        val reason = Reason.values().firstOrNull { it.name == reasonName } ?: return null
+        val known = rules.any { it.reason == reason && it.id == rule } || rule in SPECIAL_RULE_IDS
+        return if (known) held(reason, rule).text else null
+    }
+
+    data class Shown(val held: Boolean, val reason: Reason?, val rule: String?, val text: String)
+
+    /** What the chat shows for one reply, plus the hold event (reason/rule) when it is held. */
+    fun displayGuarded(raw: String?, sourceLabel: String?): Shown = try {
+        val g = guard(raw)
+        Shown(g.held, g.reason, g.rule, if (g.held || sourceLabel == null) g.text else "[Generated explanation of $sourceLabel; check against source]\n" + g.text)
+    } catch (_: Throwable) {
+        Shown(true, Reason.ERROR, "display_error", held(Reason.ERROR, "display_error").text)
     }
 
     /** Same as [displayText], plus whether the result is a hold notice (shown as a system notice, never as AI text). */

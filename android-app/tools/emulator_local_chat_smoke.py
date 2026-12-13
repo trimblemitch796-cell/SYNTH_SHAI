@@ -308,7 +308,9 @@ def main():
     wait_ui(lambda r: has_text(r, "Read my code: OFF"), "source mode disabled before ordinary chat")
     # Offline Trust Test Pack (designed by SHAI and Mitch; written by Lil Sibling (Grok Bot) for Mitch):
     # without a model, a SYNTH code lookup is answered locally and saved, and ordinary text cannot be sent.
-    assert not history(), "Expected empty history before the no-model lookup"
+    # First CI run (2ad08e1) failed here: no preferences file exists yet on a fresh install, so read it only if present.
+    prefs_present = "yes" in str(adb("exec-out", "run-as", APP, "sh", "-c", f"test -f {PREFS} && echo yes || true"))
+    assert not prefs_present or not history(), "Expected empty history before the no-model lookup"
     type_draft("333")
     assert control(hierarchy(), "Send").get("enabled") == "true", "Send disabled for a code without a model"
     tap(control(hierarchy(), "Send"))

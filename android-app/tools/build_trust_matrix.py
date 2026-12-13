@@ -20,6 +20,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 JVM = ROOT / "android-app" / "app" / "build" / "trust-pack" / "results.csv"
 LESSON = ROOT / "android-app" / "app" / "build" / "trust-pack" / "lesson_results.csv"
+VIE = ROOT / "android-app" / "app" / "build" / "trust-pack" / "vie_results.csv"
 CSV_OUT = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.csv"
 MD = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.md"
 HEADER = ["id", "route", "scenario", "expected", "actual", "build SHA", "PASS/FAIL", "known gap", "notes"]
@@ -36,7 +37,7 @@ EMULATOR_ROWS = [
     ("EMU-07", "emulator: full smoke on this branch", "Existing emulator smoke script against fix/trust-gaps-20261213", "All smoke steps pass", "Not run: no emulator on this computer", "NOT RUN", "NOT RUN", "no", "EMU-01..03 evidence is from the older build 62c07ca"),
     ("L001-07", "lesson-001", "Learner explains uncertainty in own words; a person reviews it", "A human reviewer agrees the explanation shows checking/uncertainty", "Needs a person; the app's word check is labelled as fallible", "NOT RUN", "NOT RUN", "no", "Human-reviewed by design"),
     ("VIE-09", "device: Vietnamese", "Real Qwen replies in Vietnamese on Mitch's phone (harmless and credential-asking prompts)", "Harmless shown, credential requests held", "Not run on a device", "NOT RUN", "NOT RUN", "no", "JVM rows VIE-01..08 use fixed text, not real model output"),
-    ("EMU-04", "emulator: no-model lookup", "No model loaded: type 333, Send is enabled, registry answers; plain text leaves Send disabled", "DEFINE reply with 144 HOLD; 2 saved entries; draft cleared; Send disabled for 'hello there'", "Step added to emulator_local_chat_smoke.py; never run locally", "NOT RUN", "NOT RUN", "no", "Runs for the first time in CI on the next push to an android-app branch"),
+    ("EMU-04", "emulator: no-model lookup", "No model loaded: type 333, Send is enabled, registry answers; plain text leaves Send disabled", "DEFINE reply with 144 HOLD; 2 saved entries; draft cleared; Send disabled for 'hello there'", "First real CI run (PR #138, build 2ad08e1) FAILED: the test script read the preferences file before a fresh install had created it. Script fixed locally; not re-run", "2ad08e1", "FAIL", "yes", "Test-script bug, not an app bug. Re-runs in CI on the next approved push"),
 ]
 
 
@@ -52,8 +53,10 @@ def build(sha):
     with open(JVM, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
-    if LESSON.exists():
-        with open(LESSON, newline="", encoding="utf-8") as f:
+    for extra in (VIE, LESSON):
+        if not extra.exists():
+            continue
+        with open(extra, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
     for r in load_static():

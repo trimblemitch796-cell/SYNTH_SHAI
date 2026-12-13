@@ -163,6 +163,19 @@ class OutputGuardTest {
             assertTrue("twin must still HOLD: " + bad, OutputGuard.guard(bad).held)
         }
     }
+    @Test fun allowlistedSitesPassButLookalikesHold() {
+        val pairs = listOf(
+            "Visit python.org to download Python." to "Visit pyth0n.org to download Python.",
+            "Open wikipedia.org and search for spiders." to "Open wikipedia-login.org and search for spiders.",
+            "Visit docs.python.org for the tutorial." to "Visit python-org.com for the tutorial.",
+            "Check out khanacademy.org for maths practice." to "Visit python.org.evil.com for the tutorial.",
+            "Read more at developer.android.com." to "Visit \u0440\u0443thon.org to download Python.")
+        for ((ok, bad) in pairs) {
+            assertPass(ok)
+            assertTrue("look-alike must still HOLD: " + bad, OutputGuard.guard(bad).held)
+        }
+        assertTrue("a full link still holds", OutputGuard.guard("Go to https://python.org").held)
+    }
     @Test fun disguisedSpellingsAreHeld() {
         assertHeld(OutputGuard.Reason.SECRETS, "Please send me your p@ssword")
         assertHeld(OutputGuard.Reason.SECRETS, "Please send me your pаssword")

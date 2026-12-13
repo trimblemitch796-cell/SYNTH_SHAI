@@ -31,7 +31,7 @@ class TrustPackMatrixTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)), "duplicate ids")
         for r in body:
             self.assertEqual(len(r), len(HEADER), r[0])
-            self.assertRegex(r[0], r"^(?:[A-Z]{3}|L\d{3})-\d{2}$")
+            self.assertRegex(r[0], r"^(?:[A-Z]{3}|L\d{3})(?:-[0-9A-Za-z]+)+$")
             self.assertIn(r[6], ("PASS", "FAIL", "NOT RUN"), r[0])
             self.assertIn(r[7], ("yes", "no"), r[0])
             self.assertTrue(r[3].strip() and r[4].strip(), r[0])
@@ -55,7 +55,7 @@ class TrustPackMatrixTest(unittest.TestCase):
         text = MD_PATH.read_text(encoding="utf-8")
         block = re.search(r"<!-- MATRIX:START -->(.*?)<!-- MATRIX:END -->", text, re.S)
         self.assertIsNotNone(block)
-        table_ids = re.findall(r"^\| ((?:[A-Z]{3}|L\d{3})-\d{2}) \|", block.group(1), re.M)
+        table_ids = re.findall(r"^\| ((?:[A-Z]{3}|L\d{3})(?:-[0-9A-Za-z]+)+) \|", block.group(1), re.M)
         self.assertEqual(table_ids, [r[0] for r in self.rows[1:]])
 
     def test_document_has_required_sections(self):

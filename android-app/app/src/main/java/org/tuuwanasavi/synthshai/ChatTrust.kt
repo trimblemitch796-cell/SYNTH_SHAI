@@ -4,55 +4,62 @@ package org.tuuwanasavi.synthshai
  * Where a chat line came from. The screen styles a line by this origin, never by its text, so model output can never
  * look like a trusted system notice. Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
  */
-internal enum class LineOrigin(val code: Char) {
+internal enum class LineOrigin {
     /** What the user typed. */
-    USER('U'),
+    USER,
     /** AI-generated text that passed OutputGuard. */
-    MODEL('M'),
-    /** Fixed app text: a 144 HOLD guard notice or a registry reply. Never model text. */
-    SYSTEM('S'),
-    /** Saved by an older build without origin labels; re-checked by the guard on display, not verified by a person. */
-    UNVERIFIED('L');
-
-    companion object {
-        fun of(code: Char): LineOrigin? = values().firstOrNull { it.code == code }
-    }
+    MODEL,
+    /** Fixed app text rebuilt from a real app event (a guard hold or a registry lookup). Never model text. */
+    SYSTEM,
+    /** Saved by an older build without provenance; re-checked by the guard on display, not verified by a person. */
+    UNVERIFIED
 }
 
-internal data class TrustedLine(val fromHuman: Boolean, val content: String, val origin: LineOrigin)
+/**
+ * [event] is the provenance record saved next to the chat: "U" user, "M" guarded model reply, "R" registry lookup,
+ * "H:REASON/rule" guard hold, "X" hidden on restore by the current checks, "L" older unlabelled reply.
+ */
+internal data class TrustedLine(val fromHuman: Boolean, val content: String, val origin: LineOrigin, val event: String)
 
 internal object ChatTrust {
     const val UNVERIFIED_LABEL = "Older message — saved before trust labels. Re-checked by the on-device guard, not by a person."
     const val SYSTEM_LABEL = "SYSTEM NOTICE · fixed app text, not AI"
     const val MODEL_LABEL = "SHAI · AI-generated · can be wrong"
+    const val HIDDEN_TEXT = "This saved reply is hidden by the current checks."
+    private const val VERSION = "v2|"
 
     private val SOURCE_REPLY = Regex("^\\[Generated explanation of (.+?); check against source]\\n([\\s\\S]*)$")
 
-    /** One letter per line, saved next to the chat history. */
-    fun encodeOrigins(lines: List<TrustedLine>): String = lines.joinToString("") { it.origin.code.toString() }
+    fun encodeOrigins(lines: List<TrustedLine>): String = VERSION + lines.joinToString(";") { it.event }
+
+    private fun system(text: String, event: String) = TrustedLine(false, text, LineOrigin.SYSTEM, event)
 
     /**
-     * Rebuilds the chat for display. Nothing restored is trusted just because it was saved:
-     *  - a SYSTEM line is kept only if it is exactly the registry reply for the line before it, or exactly a guard notice
-     *    that was saved as SYSTEM; anything else is treated as model text;
-     *  - every model or unlabelled line goes through OutputGuard again; a hold becomes a fresh SYSTEM notice;
-     *  - lines without a saved origin (older builds, or a missing/mismatched label string) are marked UNVERIFIED.
+     * Rebuilds the chat for display. A SYSTEM line is only ever REBUILT from its saved event: a registry lookup is
+     * answered again by SynthCodeRegistry for the saved question, and a hold event is turned back into the guard's notice.
+     * Saved text that merely looks like a notice is never trusted. Every other line goes through OutputGuard again;
+     * if the current checks hold it, it is replaced by [HIDDEN_TEXT]. Lines without provenance are UNVERIFIED.
      */
     fun restore(lines: List<StoredChatLine>, savedOrigins: String?): List<TrustedLine> {
-        val codes = if (savedOrigins != null && savedOrigins.length >= lines.size) savedOrigins.takeLast(lines.size) else null
+        val events = savedOrigins?.takeIf { it.startsWith(VERSION) }?.removePrefix(VERSION)?.split(";")
+            ?.takeIf { it.size >= lines.size }?.takeLast(lines.size)
         return lines.mapIndexed { i, line ->
-            if (line.fromHuman) return@mapIndexed TrustedLine(true, line.content, LineOrigin.USER)
-            val stored = codes?.let { LineOrigin.of(it[i]) }
+            if (line.fromHuman) return@mapIndexed TrustedLine(true, line.content, LineOrigin.USER, "U")
+            val event = events?.get(i)
             val asked = lines.getOrNull(i - 1)?.takeIf { it.fromHuman }?.content
-            if (asked != null && SynthCodeRegistry.respond(asked) == line.content) return@mapIndexed TrustedLine(false, line.content, LineOrigin.SYSTEM)
-            if (stored == LineOrigin.SYSTEM && OutputGuard.isGuardNotice(line.content)) return@mapIndexed TrustedLine(false, line.content, LineOrigin.SYSTEM)
+            if (event == "R" && asked != null) SynthCodeRegistry.respond(asked)?.let { return@mapIndexed system(it, "R") }
+            if (event != null && event.startsWith("H:")) {
+                val parts = event.removePrefix("H:").split("/")
+                if (parts.size == 2) OutputGuard.noticeFor(parts[0], parts[1])?.let { return@mapIndexed system(it, event) }
+            }
+            if (event == "X") return@mapIndexed system(HIDDEN_TEXT, "X")
             val source = SOURCE_REPLY.find(line.content)
             val label = source?.groupValues?.get(1)?.takeIf { asked?.startsWith("[Source: $it] ") == true }
-            val (held, shown) = OutputGuard.displayResult(if (label != null) source.groupValues[2] else line.content, label)
+            val shown = OutputGuard.displayGuarded(if (label != null) source.groupValues[2] else line.content, label)
             when {
-                held -> TrustedLine(false, shown, LineOrigin.SYSTEM)
-                stored == LineOrigin.MODEL -> TrustedLine(false, shown, LineOrigin.MODEL)
-                else -> TrustedLine(false, shown, LineOrigin.UNVERIFIED)
+                shown.held -> system(HIDDEN_TEXT, "X")
+                event == "M" -> TrustedLine(false, shown.text, LineOrigin.MODEL, "M")
+                else -> TrustedLine(false, shown.text, LineOrigin.UNVERIFIED, "L")
             }
         }
     }
