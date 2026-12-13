@@ -306,6 +306,20 @@ def main():
     tap(control(root, "Use section"))
     tap(control(hierarchy(), "Read my code: ON"))
     wait_ui(lambda r: has_text(r, "Read my code: OFF"), "source mode disabled before ordinary chat")
+    # Offline Trust Test Pack (designed by SHAI and Mitch; written by Lil Sibling (Grok Bot) for Mitch):
+    # without a model, a SYNTH code lookup is answered locally and saved, and ordinary text cannot be sent.
+    assert not history(), "Expected empty history before the no-model lookup"
+    type_draft("333")
+    assert control(hierarchy(), "Send").get("enabled") == "true", "Send disabled for a code without a model"
+    tap(control(hierarchy(), "Send"))
+    wait_ui(lambda r: any("DEFINE" in label(n) and "144 HOLD" in label(n) for n in nodes(r)), "no-model code lookup answered locally")
+    saved_lookup = history()
+    assert len(saved_lookup) == 2 and saved_lookup[0] == (True, "333"), "Lookup question not saved"
+    assert saved_lookup[1][0] is False and "DEFINE" in saved_lookup[1][1], "Lookup reply not saved"
+    assert not (read_prefs().get("chat_draft") or ""), "Draft not cleared after the lookup"
+    type_draft("hello there")
+    assert control(hierarchy(), "Send").get("enabled") == "false", "Send enabled for ordinary text without a model"
+    print("UI PASS: no-model code lookup answered and saved; ordinary text keeps Send disabled", flush=True)
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]
