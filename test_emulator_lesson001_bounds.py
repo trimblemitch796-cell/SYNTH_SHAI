@@ -158,5 +158,109 @@ class LessonSaveGeometryTest(unittest.TestCase):
         self.assertEqual(app.swipes, 6)
 
 
+class OnePixelOverhangTest(unittest.TestCase):
+    """Fix 4. PR #139 CI run 49103475159 (job 151046658621, merge revision 2ceec79f7b5025129e9394d826fce6aae3ac62a4): the Save
+    button was reported at [183,1480][670,1606] inside a scroll viewport ending at y=1605, so the strict visibility check
+    refused to tap a control that was plainly on screen. The unmodified post-failure hierarchy is emu06_save_1px_overhang.xml.
+    Allowed: up to LESSON_VISIBLE_TOLERANCE_PX per edge of the control's bounds. Still rejected: any control whose tap point or
+    text is outside the viewport, and the old clipped geometry (Save reaching y=1668).
+    Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch."""
+
+    FIX = submitted.ROOT / "android-app/tools/trust_fixtures/emu06_save_1px_overhang.xml"
+
+    def load(self, bounds=None, label=None):
+        root = ET.parse(self.FIX).getroot()
+        dialog = smoke.dialog_root(root)
+        button = smoke.control(dialog, smoke.LESSON_SAVE_BUTTON)
+        text = next(n for n in button.iter("node") if smoke.label(n) == smoke.LESSON_SAVE_BUTTON)
+        if bounds is not None:
+            button.set("bounds", bounds)
+        if label is not None:
+            text.set("bounds", label)
+        return root, dialog, button
+
+    def test_the_actual_ci_snapshot_has_the_one_pixel_overhang(self):
+        root, dialog, button = self.load()
+        self.assertEqual(rect(button), (183, 1480, 670, 1606))
+        self.assertEqual(rect(smoke.lesson_view(root)["scroll"]), (183, 336, 897, 1605))
+        self.assertEqual(button.get("enabled"), "true")
+        self.assertEqual(button.get("clickable"), "true")
+
+    def test_one_pixel_overhang_now_counts_as_visible(self):
+        _root, dialog, button = self.load()
+        self.assertTrue(smoke.lesson_control_fully_visible(dialog, button))
+
+    def test_tap_lesson_control_taps_the_one_pixel_overhang_save_once_without_swiping(self):
+        root, _dialog, _button = self.load()
+        calls = []
+        saved = {k: getattr(smoke, k) for k in ("adb", "hierarchy")}
+        try:
+            smoke.hierarchy = lambda: root
+            smoke.adb = lambda *args, **_: calls.append(args) or ""
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()):
+                smoke.tap_lesson_control(smoke.LESSON_SAVE_BUTTON, "save tapped")
+        finally:
+            for k, v in saved.items():
+                setattr(smoke, k, v)
+        self.assertEqual(calls, [("shell", "input", "tap", "426", "1543")], "one tap at the centre, inside the viewport, no swipe")
+
+    def test_up_to_the_tolerance_is_visible_and_one_pixel_more_is_not(self):
+        tol = smoke.LESSON_VISIBLE_TOLERANCE_PX
+        self.assertEqual(tol, 2)
+        for bottom, expected in ((1605, True), (1605 + tol, True), (1605 + tol + 1, False)):
+            _root, dialog, button = self.load(bounds=f"[183,1480][670,{bottom}]")
+            self.assertEqual(smoke.lesson_control_fully_visible(dialog, button), expected, f"bottom={bottom}")
+        for bounds, expected in (("[181,1480][670,1600]", True), ("[180,1480][670,1600]", False),
+                                 ("[183,1480][899,1600]", True), ("[183,1480][900,1600]", False),
+                                 ("[183,334][670,1600]", True), ("[183,333][670,1600]", False)):
+            _root, dialog, button = self.load(bounds=bounds)
+            self.assertEqual(smoke.lesson_control_fully_visible(dialog, button), expected, bounds)
+
+    def test_an_eight_pixel_or_larger_overhang_is_rejected(self):
+        for bottom in (1608, 1613, 1668):
+            _root, dialog, button = self.load(bounds=f"[183,1480][670,{bottom}]")
+            self.assertFalse(smoke.lesson_control_fully_visible(dialog, button), f"bottom={bottom}")
+
+    def test_the_old_clipped_ci_geometry_is_still_rejected(self):
+        root = ET.parse(FIXTURE).getroot()
+        dialog = smoke.dialog_root(root)
+        button = smoke.control(dialog, smoke.LESSON_SAVE_BUTTON)
+        self.assertEqual(rect(button), (183, 1559, 670, 1668))
+        self.assertFalse(smoke.lesson_control_fully_visible(dialog, button))
+
+    def test_a_tap_point_outside_the_viewport_is_rejected_even_within_the_tolerance(self):
+        # A 3 px tall control whose bottom edge is only 2 px past the viewport: its centre row (1605) is outside.
+        _root, dialog, button = self.load(bounds="[183,1604][670,1607]", label="[215,1604][638,1605]")
+        self.assertEqual((1604 + 1607) // 2, 1605)
+        self.assertFalse(smoke.lesson_control_fully_visible(dialog, button))
+
+    def test_text_outside_the_viewport_is_rejected_even_when_the_control_is_within_the_tolerance(self):
+        _root, dialog, button = self.load(label="[215,1516][638,1606]")
+        self.assertFalse(smoke.lesson_control_fully_visible(dialog, button))
+        _root, dialog, button = self.load(label="[215,1516][638,1605]")
+        self.assertTrue(smoke.lesson_control_fully_visible(dialog, button))
+
+    def test_zero_area_and_missing_bounds_are_still_rejected(self):
+        for bounds in ("[183,1480][670,1480]", "[0,0][0,0]", ""):
+            _root, dialog, button = self.load(bounds=bounds)
+            self.assertFalse(smoke.lesson_control_fully_visible(dialog, button), bounds)
+
+    def test_the_enabled_tap_helper_still_refuses_a_disabled_one_pixel_overhang_save(self):
+        root, _dialog, button = self.load()
+        button.set("enabled", "false")
+        calls = []
+        saved = {k: getattr(smoke, k) for k in ("adb", "hierarchy")}
+        try:
+            smoke.hierarchy = lambda: root
+            smoke.adb = lambda *args, **_: calls.append(args) or ""
+            with self.assertRaises(AssertionError):
+                smoke.tap_lesson_control(smoke.LESSON_SAVE_BUTTON, "save", swipes=0)
+        finally:
+            for k, v in saved.items():
+                setattr(smoke, k, v)
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

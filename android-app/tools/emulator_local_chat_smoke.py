@@ -565,8 +565,17 @@ def find_in_lesson(predicate, description, towards_end=True, swipes=6):
     raise AssertionError(f"Not found in Lesson 001: {description}; last view={shown!r}")
 
 
+# Fix 4: the real CI layout (run 49103475159) reported Save at [183,1480][670,1606] inside a scroll viewport ending at y=1605:
+# a 1 px rounding overhang, with the label and the tap point well inside. Allow at most this many pixels per edge for the
+# CONTROL's bounds; the tap point and the control's own text must still be fully inside every viewport (no tolerance).
+LESSON_VISIBLE_TOLERANCE_PX = 2
+
+
 def lesson_control_fully_visible(dialog, node):
-    """A clickable parent's bounds can extend outside its scroll viewport even when its label is visible."""
+    """True when the control can really be tapped: its bounds lie inside the dialog and every scroll viewport above it, give or
+    take LESSON_VISIBLE_TOLERANCE_PX per edge (layout rounding); its tap point (the centre, as tap() computes it) lies strictly
+    inside each of those areas; and every text inside it lies fully inside them. A clickable parent's bounds can extend far
+    outside its viewport even when its label is visible (the old 8 px-outside miss): such a control is still rejected."""
     def bounds(item):
         values = [int(v) for v in re.findall(r"-?\d+", item.get("bounds", ""))]
         return values if len(values) == 4 and values[0] < values[2] and values[1] < values[3] else None
@@ -574,14 +583,30 @@ def lesson_control_fully_visible(dialog, node):
     target = bounds(node)
     if target is None:
         return False
+    tol = LESSON_VISIBLE_TOLERANCE_PX
+    centre = ((target[0] + target[2]) // 2, (target[1] + target[3]) // 2)
+    texts = []
+    for inner in node.iter("node"):
+        if inner is not node and (inner.get("text", "") or inner.get("content-desc", "")).strip():
+            box = bounds(inner)
+            if box is None:
+                return False
+            texts.append(box)
     parents = {child: parent for parent in dialog.iter() for child in parent}
     ancestor = parents.get(node)
     while ancestor is not None:
         if ancestor is dialog or ancestor.get("scrollable") == "true":
             area = bounds(ancestor)
-            if area is None or not (area[0] <= target[0] and area[1] <= target[1]
-                                    and target[2] <= area[2] and target[3] <= area[3]):
+            if area is None:
                 return False
+            if not (area[0] - tol <= target[0] and area[1] - tol <= target[1]
+                    and target[2] <= area[2] + tol and target[3] <= area[3] + tol):
+                return False
+            if not (area[0] <= centre[0] < area[2] and area[1] <= centre[1] < area[3]):
+                return False
+            for box in texts:
+                if not (area[0] <= box[0] and area[1] <= box[1] and box[2] <= area[2] and box[3] <= area[3]):
+                    return False
         ancestor = parents.get(ancestor)
     return True
 
