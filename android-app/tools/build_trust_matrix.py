@@ -21,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 JVM = ROOT / "android-app" / "app" / "build" / "trust-pack" / "results.csv"
 LESSON = ROOT / "android-app" / "app" / "build" / "trust-pack" / "lesson_results.csv"
 VIE = ROOT / "android-app" / "app" / "build" / "trust-pack" / "vie_results.csv"
+PERSIST = ROOT / "android-app" / "app" / "build" / "trust-pack" / "persist_results.csv"
 CSV_OUT = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.csv"
 MD = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.md"
 HEADER = ["id", "route", "scenario", "expected", "actual", "build SHA", "PASS/FAIL", "known gap", "notes"]
@@ -29,9 +30,9 @@ HEADER = ["id", "route", "scenario", "expected", "actual", "build SHA", "PASS/FA
 # "PASS" rows were already green in CI for PR #137 at 62c07ca (the emulator-quiz job). Rows marked NOT RUN
 # were added after that and have never run: they run for the first time in CI on the next push.
 EMULATOR_ROWS = [
-    ("EMU-01", "emulator: normal reply", "Emulator quiz: typed question, model reply shown, Send/Stop work", "Reply appears with the guard wiring", "Passed in CI at 62c07ca (PR #137 emulator-quiz job)", "62c07ca", "PASS", "no", "CI evidence, not re-run on this branch"),
-    ("EMU-02", "emulator: registry", "Emulator quiz: registry lookups answer without the model and are saved/restored", "Fixed registry text, 144 HOLD ending", "Passed in CI at 62c07ca", "62c07ca", "PASS", "no", "CI evidence"),
-    ("EMU-03", "emulator: source mode", "Source mode disables ordinary chat and registry", "Chat disabled", "Passed in CI at 62c07ca", "62c07ca", "PASS", "no", "CI evidence"),
+    ("EMU-01", "emulator: normal reply", "Emulator quiz: two real offline inference turns, draft saved through paced input, restart restores draft and latest answer, Clear chat clears", "Inference answers 'peach' and 'compass'; restore and clear work", "Log shows INFERENCE PASS turn 1 'peach' and turn 2 'compass', 'draft and latest actual answer restored', 'Clear chat acknowledged'. Stop was NOT asserted (only a busy/screen-awake observation)", "62c07ca", "PASS", "no", "Narrowed in round 4 to what the log shows (CI job 150903479144 (PR #137, 62c07ca), log checked with gh on 13 Dec 2026). Not re-run on this branch."),
+    ("EMU-02", "emulator: no-model screen", "No model: Send disabled, input stays open for code lookups, no-model hint shown", "Send disabled, input enabled, hint visible", "Log shows 'real no-model screen, disabled Send, input open for local code lookups, hint shown'. A registry lookup, its save and its restore were NOT run in this job", "62c07ca", "PASS", "no", "Narrowed in round 4 (CI job 150903479144 (PR #137, 62c07ca), log checked with gh on 13 Dec 2026). Lookup save/restore is pending under EMU-04R."),
+    ("EMU-03", "emulator: source mode", "Source mode turns on, the bundled source preview opens, source mode turns off again before ordinary chat", "Toggle and preview work", "Log shows 'source mode enabled', 'bundled source preview opened', 'source mode disabled before ordinary chat'. That ordinary chat and lookups are blocked while source mode is on was NOT asserted", "62c07ca", "PASS", "no", "Narrowed in round 4 (CI job 150903479144 (PR #137, 62c07ca), log checked with gh on 13 Dec 2026)."),
     ("EMU-05", "emulator: trust labels", "Chat shows SYSTEM NOTICE / SHAI AI-generated / Older message headers by origin; restored chat keeps them", "Headers match line origin after restart", "Compose UI added 2026-12-13; not run on an emulator or phone", "NOT RUN", "NOT RUN", "no", "Needs CI emulator or device checklist"),
     ("EMU-06", "emulator: Lesson 001", "Lesson 001 opens with no model, wrong answer shows Try again, correct answer unlocks the explanation box", "Works offline with no model", "Compose UI added 2026-12-13; not run on an emulator or phone", "NOT RUN", "NOT RUN", "no", "Logic is covered by L001-01..06 (JVM)"),
     ("EMU-07", "emulator: full smoke on this branch", "Existing emulator smoke script against fix/trust-gaps-20261213", "All smoke steps pass", "Not run: no emulator on this computer", "NOT RUN", "NOT RUN", "no", "EMU-01..03 evidence is from the older build 62c07ca"),
@@ -54,7 +55,7 @@ def build(sha):
     with open(JVM, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
-    for extra in (VIE, LESSON):
+    for extra in (VIE, PERSIST, LESSON):
         if not extra.exists():
             continue
         with open(extra, newline="", encoding="utf-8") as f:

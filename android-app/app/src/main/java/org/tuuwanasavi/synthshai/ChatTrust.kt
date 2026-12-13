@@ -33,7 +33,15 @@ internal object ChatTrust {
 
     private val SOURCE_REPLY = Regex("^\\[Generated explanation of (.+?); check against source]\\n([\\s\\S]*)$")
 
-    fun encodeOrigins(lines: List<TrustedLine>): String = VERSION + lines.joinToString(";") { it.event }
+    /**
+     * The one bounded list that is saved (round 4 fix): the same newest exchanges ChatHistoryCodec keeps, by the same
+     * line and character limits on the original text. Save text AND origins from this list.
+     */
+    fun bounded(lines: List<TrustedLine>): List<TrustedLine> =
+        lines.takeLast(ChatHistoryCodec.retainedCount(lines.map { StoredChatLine(it.fromHuman, it.stored) }))
+
+    /** Origins for exactly the lines ChatHistoryCodec saves (bounded here too, so a caller cannot get a size mismatch). */
+    fun encodeOrigins(lines: List<TrustedLine>): String = VERSION + bounded(lines).joinToString(";") { it.event }
 
     private fun system(text: String, event: String) = TrustedLine(false, text, LineOrigin.SYSTEM, event)
 

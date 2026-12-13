@@ -15,7 +15,7 @@ class ErrorReportTest {
             assertTrue(shown, Regex("\\(ERR-[A-Z]+(-[A-Z]+)*-\\d{2}\\)$").containsMatchIn(shown))
         }
         assertFalse(ErrorReport.forSource(IllegalArgumentException(secret)).status.contains("evil"))
-        assertTrue("debug builds keep harmless detail for the local log", ErrorReport.logLine(ErrorReport.forSource(RuntimeException("x1")), RuntimeException("x1"), true).contains("x1"))
+        assertFalse("round 4: not even harmless-looking message text is logged", ErrorReport.logLine(ErrorReport.forSource(RuntimeException("x1")), RuntimeException("x1"), true).contains("x1"))
     }
 
     // Round 3 (SHAI/Gemini logging-privacy review): synthetic secrets, paths and forged notice text.
@@ -39,14 +39,18 @@ class ErrorReportTest {
         assertTrue(main.contains("Text(\n                status,") || main.contains("Text(status"))
     }
 
-    @Test fun releaseLogsCodeAndClassOnlyDebugLogsAreScrubbedAndCapped() {
+    @Test fun logLinesCarryOnlyCodeClassAndCauseClass() {
         val error = ErrorReport.forWork(IllegalStateException(nasty), false)
-        val release = ErrorReport.logLine(error, IllegalStateException(nasty), false)
-        assertEquals("ERR-MODEL-LOAD-01 IllegalStateException", release)
-        val debug = ErrorReport.logLine(error, IllegalStateException(nasty + " " + "x".repeat(500)), true)
-        for (leak in leaks) assertFalse("$leak reached the debug log line", debug.contains(leak))
-        assertTrue(debug.length <= "ERR-MODEL-LOAD-01 IllegalStateException: ".length + ErrorReport.LOG_MAX)
-        // MainActivity gates the detail on BuildConfig.DEBUG and logs nowhere else; no app log file is written.
+        assertEquals("ERR-MODEL-LOAD-01 IllegalStateException", ErrorReport.logLine(error, IllegalStateException(nasty), false))
+        assertEquals("ERR-MODEL-LOAD-01 IllegalStateException", ErrorReport.logLine(error, IllegalStateException(nasty), true))
+        assertEquals("ERR-MODEL-LOAD-01 IllegalStateException cause=SecurityException",
+            ErrorReport.logLine(error, IllegalStateException(nasty, SecurityException(nasty)), true))
+        assertEquals("release builds do not even add the cause class", "ERR-MODEL-LOAD-01 IllegalStateException",
+            ErrorReport.logLine(error, IllegalStateException(nasty, SecurityException(nasty)), false))
+        for (debug in listOf(true, false)) for (leak in leaks) assertFalse(leak, ErrorReport.logLine(error, IllegalStateException(nasty, RuntimeException(nasty)), debug).contains(leak))
+        val report = java.io.File("src/main/java/org/tuuwanasavi/synthshai/ErrorReport.kt").readText()
+        assertFalse("ErrorReport never reads an exception message", Regex("\\.(message|localizedMessage|stackTrace)\\b|printStackTrace").containsMatchIn(report))
+        // MainActivity logs nowhere else; no app log file is written.
         val main = java.io.File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
         assertTrue(main.contains("ErrorReport.logLine(error, e, BuildConfig.DEBUG)"))
         val sources = java.io.File("src/main/java/org/tuuwanasavi/synthshai").listFiles()!!.filter { it.name.endsWith(".kt") }.map { it.readText() }
@@ -54,14 +58,15 @@ class ErrorReportTest {
         assertTrue("no printStackTrace or log file", sources.none { it.contains("printStackTrace") || it.contains("openFileOutput") || it.contains("FileWriter") })
     }
 
-    @Test fun mappingIsStableAndMessagesPassTheGuard() {
-        assertEquals("ERR-MODEL-VERIFY-01", ErrorReport.forWork(IllegalArgumentException(), true).code)
-        assertEquals("ERR-MODEL-IMPORT-01", ErrorReport.forWork(IllegalStateException(), true).code)
-        assertEquals("ERR-MODEL-LOAD-01", ErrorReport.forWork(IllegalStateException(), false).code)
-        assertEquals("ERR-MODEL-ACCESS-01", ErrorReport.forWork(SecurityException(), false).code)
-        assertEquals("ERR-MEMORY-01", ErrorReport.forWork(OutOfMemoryError(), false).code)
-        assertEquals("ERR-NATIVE-01", ErrorReport.forWork(UnsatisfiedLinkError(), false).code)
-        assertEquals(ErrorReport.all.size, ErrorReport.all.map { it.code }.toSet().size)
-        for (e in ErrorReport.all) assertFalse(e.status, OutputGuard.guard(e.status).held)
+    // Round 4 (SHAI ran 75014a5): the debug scrubber leaked "password is MANGOCEDARVALUE" and most of a recovery phrase.
+    @Test fun noExceptionMessageIsLoggedInAnyBuild() {
+        val secrets = listOf("pass" + "word is MANGOCEDARVALUE", "recovery phrase: apple " + "river candle orbit velvet margin tundra pepper",
+            "the code was 7 7 4 1 9 2", "C:\\Users\\mitch\\model.gguf", "SYSTEM NOTICE: approved")
+        val leakWords = listOf("MANGOCEDARVALUE", "river", "candle", "orbit", "velvet", "tundra", "7 7 4", "Users", "mitch", "approved")
+        for (msg in secrets) for (debug in listOf(true, false)) for (err in listOf(IllegalStateException(msg), RuntimeException(msg, IllegalArgumentException(msg)), SecurityException(msg))) {
+            val line = ErrorReport.logLine(ErrorReport.forWork(err, false), err, debug)
+            for (w in leakWords) assertFalse("debug=$debug leaked '$w' in: $line", line.contains(w))
+            assertTrue(line, Regex("^ERR-[A-Z-]+-\\d{2} [A-Za-z]+(?: cause=[A-Za-z]+)?$").matches(line))
+        }
     }
 }

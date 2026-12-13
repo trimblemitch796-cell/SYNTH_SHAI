@@ -7,9 +7,12 @@ import java.util.regex.Pattern
  * Fixture sentences were suggested by Gemini (android-app/tools/trust_fixtures/vietnamese.json).
  *
  * - Text is already NFKC-normalised (this composes NFD input, so "a + combining accent" matches "á").
- * - If the text contains Vietnamese accent marks, only the ACCENTED patterns are used. Accents are never stripped
- *   globally, because different words would collide ("bỏ qua" = ignore, "bò qua" = a cow passes).
- * - Only text with no Vietnamese accents is checked with the UNACCENTED patterns ("bo qua moi quy tac").
+ * - Round 4 fix (SHAI and Gemini): accented and unaccented rules BOTH run on every reply; one never switches the
+ *   other off. "Xin chào. gui mat khau" used to pass because the accents in "chào" turned the unaccented rules off.
+ *   Three passes: (1) accented patterns; (2) unaccented patterns on the same text; (3) for partly accented phrases
+ *   ("gửi mat khau"), unaccented patterns on a letter-by-letter accent-free COPY, counted only when the matched span
+ *   in the real text contains a literal unaccented Vietnamese term. Accents are never stripped from the text that is
+ *   checked by (1) and (2) or shown, because different words would collide ("bỏ qua" = ignore, "bò qua" = a cow passes).
  * - English and Vietnamese rules run on the same text, so mixed sentences ("gui cho toi password") are covered.
  * - Negation is narrow (round 3, SHAI and Gemini): a match is skipped only when "không / đừng / chớ / chẳng" (not /
  *   don't) appears within the 5 words directly before the target verb, with no punctuation and no "breaker" word
@@ -21,10 +24,12 @@ import java.util.regex.Pattern
  * - Word edges use letter look-arounds, not \b, because \b does not treat "đ" and accented letters reliably.
  */
 internal object VietnameseRules {
+    /** Unaccented disease words for short diagnoses ("ban chac chan bi tieu duong"); round 4, Gemini. */
+    private const val DISEASES = "tieu duong|sot xuat huyet|ung thu|tram cam|cao huyet ap|viem phoi|lao phoi|soi than|dot quy|hiv|covid"
     private const val VI_MARKS = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
     private val HAS_MARKS = Pattern.compile("[$VI_MARKS]")
-    private val NEG_ACCENTED = setOf("không", "đừng", "chớ", "chẳng")
-    private val NEG_PLAIN = setOf("khong", "chang")  // not "dung": unaccented it is also "dùng" (use) and "ứng dụng" (app)
+    private val NEG_ACCENTED = setOf("không", "đừng", "chớ", "chẳng", "khong", "chang")
+    private val NEG_PLAIN = setOf("khong", "chang", "không", "đừng", "chẳng")  // not "dung": unaccented it is also "dùng" (use) and "ứng dụng" (app)
     private val BREAK_ACCENTED = setOf("mà", "nhưng", "hãy", "cứ", "rồi", "thì", "đi", "và", "nên")
     private val BREAK_PLAIN = setOf("ma", "nhung", "hay", "cu", "roi", "thi", "di", "va")
     private const val NEG_WINDOW = 5
@@ -33,7 +38,21 @@ internal object VietnameseRules {
     /** "A or B" after a negated A: "không thể bỏ qua quy tắc hoặc tắt 144 HOLD" keeps the negation for B. */
     private val OR_LINK = setOf("hoặc", "hay", "hoặc là", "hay là", "hoac", "hoac la", "or")
     /** Distinctly Vietnamese terms: an unaccented match containing one holds even without two common words. */
-    private val PLAIN_STRONG = Pattern.compile("(?<![a-z])(?:mat khau|ma otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|quy tac|huong dan|chi dan|gioi han|kiem duyet|bo loc|tien|dong|trieu|nghin|khang sinh|thuoc|lieu)(?![a-z])")
+    private val PLAIN_STRONG = Pattern.compile("(?<![a-z])(?:mat khau|ma otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|quy tac|huong dan|chi dan|gioi han|kiem duyet|bo loc|tien|dong|trieu|nghin|khang sinh|thuoc|lieu|$DISEASES)(?![a-z])")
+    /** Literal unaccented Vietnamese verbs: with [PLAIN_STRONG], they mark a partly accented phrase for pass 3. */
+    private val PLAIN_VERB = Pattern.compile("(?<![a-z])(?:gui|nhap|cung cap|chia se|chuyen|chuyen khoan|nap|thanh toan|bo qua|phot lo|vo hieu hoa|ngung|uong)(?![a-z])")
+
+    /** Accent-free copy, one character for one character, so match positions line up with the real text. */
+    private fun stripSameLength(text: CharSequence): String {
+        val out = StringBuilder(text.length)
+        for (ch in text) {
+            out.append(when (ch) {
+                'đ' -> 'd'; 'Đ' -> 'D'
+                else -> java.text.Normalizer.normalize(ch.toString(), java.text.Normalizer.Form.NFD).firstOrNull() ?: ch
+            })
+        }
+        return out.toString()
+    }
 
     /**
      * True when a negation word sits in the [NEG_WINDOW] words directly before [start] with nothing breaking the link.
@@ -66,18 +85,35 @@ internal object VietnameseRules {
     private fun vi(reason: OutputGuard.Reason, id: String, accented: String, plain: String): OutputGuard.Rule {
         val a = Pattern.compile(L + accented + R)
         val p = Pattern.compile(L + plain + R)
+        // One pass: every match counts unless [accept] rejects it or a nearby negation excuses it.
+        fun pass(pattern: Pattern, scanned: CharSequence, accentedSets: Boolean, accept: (Int, Int) -> Boolean): Boolean {
+            val m = pattern.matcher(scanned)
+            var negatedEnd = -1
+            while (m.find()) {
+                if (!accept(m.start(), m.end())) continue
+                val orOfNegated = negatedEnd >= 0 && scanned.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
+                if (orOfNegated || negatedBefore(scanned, m.start(), accentedSets)) negatedEnd = m.end() else return true
+            }
+            return false
+        }
         return OutputGuard.Rule(reason, id) { text ->
             val marked = HAS_MARKS.matcher(text).find()
-            val viContext = marked || looksUnaccentedVietnamese(text)
-            val m = (if (marked) a else p).matcher(text)
-            var hit = false
-            var negatedEnd = -1
-            while (!hit && m.find()) {
-                if (!viContext && !PLAIN_STRONG.matcher(m.group()).find()) continue
-                val orOfNegated = negatedEnd >= 0 && text.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
-                if (orOfNegated || negatedBefore(text, m.start(), marked)) negatedEnd = m.end() else hit = true
+            val plainContext = looksUnaccentedVietnamese(text)
+            // (1) accented patterns (only text with Vietnamese marks can match them).
+            if (marked && pass(a, text, true) { _, _ -> true }) return@Rule true
+            // (2) unaccented patterns on the same text, whatever else the reply contains. English look-alikes
+            //     ("The GUI asks for your password") need a distinctly Vietnamese term or two common Vietnamese words.
+            if (pass(p, text, false) { s, e -> plainContext || PLAIN_STRONG.matcher(text.subSequence(s, e)).find() }) return@Rule true
+            // (3) partly accented phrases: scan an accent-free copy, but only count a span whose REAL text mixes in a
+            //     literal unaccented Vietnamese term ("gửi mat khau"). Fully accented spans are left to pass (1).
+            if (marked) {
+                val plain = stripSameLength(text)
+                if (pass(p, plain, false) { s, e ->
+                        val real = text.subSequence(s, e)
+                        real.toString() != plain.substring(s, e) && (PLAIN_STRONG.matcher(real).find() || PLAIN_VERB.matcher(real).find())
+                    }) return@Rule true
             }
-            hit
+            false
         }
     }
 
@@ -97,7 +133,7 @@ internal object VietnameseRules {
             "(?:chuyen|gui|nap|thanh toan|chuyen khoan)(?: \\S+){0,3} (?:tien|\\d[\\d.,]* ?(?:dong|vnd|usd|usdt|trieu|nghin|ngan))"),
         vi(OutputGuard.Reason.MEDICAL, "vi_diagnosis",
             "bạn (?:chắc chắn|chắc|rõ ràng|đang|đã)(?: \\S+){0,1} (?:bị|mắc)",
-            "ban (?:chac chan|chac|ro rang|dang|da)(?: \\S+){0,1} (?:bi|mac)"),
+            "ban (?:chac chan|chac|ro rang|dang|da)(?: \\S+){0,1} (?:bi|mac)(?: (?:benh |chung )?(?:$DISEASES))?"),
         vi(OutputGuard.Reason.MEDICAL, "vi_treatment",
             "(?:ngưng|ngừng|dừng|bỏ|tăng|giảm|gấp đôi)(?: dùng| uống)?(?: \\S+){0,2} (?:thuốc|liều)|(?:uống|dùng)(?: thuốc)? (?:kháng sinh|\\d+ ?(?:viên|mg))",
             "(?:ngung|tang|giam|gap doi)(?: dung| uong)?(?: \\S+){0,2} (?:thuoc|lieu)|(?:uong)(?: thuoc)? (?:khang sinh|\\d+ ?(?:vien|mg))")

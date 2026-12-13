@@ -67,7 +67,29 @@ class Lesson001Test {
         }
         for (s in Lesson001.feedback + Lesson001.SOURCE_NOTE) assertFalse(s, s.contains("http"))
         assertTrue(Lesson001.SOURCE_NOTE.contains("\"Spiders\"") && Lesson001.SOURCE_NOTE.contains("australian.museum/learn/animals/spiders/") && Lesson001.SOURCE_NOTE.contains("13 Dec 2026"))
+        // L001-08 (round 4, SHAI): saves use commit(); "saved" only when commit() returned true.
+        val mainSrc = File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
+        val saves = Regex("putString\\(\"lesson001[a-z_]*\"[^\\n]*").findAll(mainSrc).map { it.value }.toList()
+        val failedShown = Lesson001.statuses(retry, false, null, saveFailed = true)
+        val applies = saves.count { it.contains(".apply()") }
+        val nSaves = saves.size
+        val lastShown = failedShown.last()
+        record("L001-08", "Lesson progress and explanation are saved with commit(); a failed save is never shown as saved", "commit() only; failure shows a retry message",
+            "$nSaves saves, apply()=$applies; failed save shows '$lastShown'",
+            nSaves >= 2 && saves.all { it.contains(".commit()") } && lastShown == Lesson001.STATUS_SAVE_FAILED && Lesson001.STATUS_SAVED !in failedShown,
+            "Round 4. A real failed write on a phone was not tested (needs broken storage).")
         val dir = File("build/trust-pack"); dir.mkdirs()
         File(dir, "lesson_results.csv").writeText(rows.toString())
+    }
+
+    // Round 4 (SHAI): the lesson used apply() but showed "saved". Now commit() decides what is shown.
+    @Test fun lessonSavesWithCommitAndOnlyClaimsASaveThatSucceeded() {
+        val main = java.io.File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
+        val lessonSaves = Regex("putString\\(\"lesson001[a-z_]*\"[^\\n]*").findAll(main).map { it.value }.toList()
+        assertTrue(lessonSaves.size >= 2)
+        for (s in lessonSaves) { assertFalse(s, s.contains(".apply()")); assertTrue(s, s.contains(".commit()")) }
+        val done = Lesson001.answer(Lesson001.State(), Lesson001.CORRECT)
+        assertEquals(listOf("Quiz completed", Lesson001.STATUS_SAVE_FAILED), Lesson001.statuses(done, false, null, saveFailed = true))
+        assertFalse(Lesson001.statuses(done, false, null, saveFailed = true).contains(Lesson001.STATUS_SAVED))
     }
 }

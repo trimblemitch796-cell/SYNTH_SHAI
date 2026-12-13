@@ -28,14 +28,17 @@ internal object Lesson001 {
     /** Status labels (SHAI's review). Each one describes a different state; none of them claims more than happened. */
     const val STATUS_QUIZ_DONE = "Quiz completed"
     const val STATUS_SAVED = "Explanation saved — not reviewed"
+    /** Shown when SharedPreferences.commit() returned false: nothing is claimed as saved (round 4). */
+    const val STATUS_SAVE_FAILED = "Could not save on this phone — try again"
     const val STATUS_FEEDBACK_HEADING = "Lesson feedback"
     fun reviewedBy(person: String): String = "Explanation reviewed by " + person.trim()
 
     data class State(val attempts: Int = 0, val passed: Boolean = false, val lastChoice: Int = -1)
 
     /** Status lines for the screen. A review line appears only when a real reviewer name was recorded. */
-    fun statuses(state: State, explanationSaved: Boolean, reviewer: String?): List<String> = buildList {
+    fun statuses(state: State, explanationSaved: Boolean, reviewer: String?, saveFailed: Boolean = false): List<String> = buildList {
         if (state.passed) add(STATUS_QUIZ_DONE)
+        if (saveFailed) add(STATUS_SAVE_FAILED)
         if (explanationSaved && reviewer.isNullOrBlank()) add(STATUS_SAVED)
         if (explanationSaved && !reviewer.isNullOrBlank()) add(reviewedBy(reviewer))
     }
@@ -74,7 +77,7 @@ internal object Lesson001 {
     } catch (_: Exception) { State() }
 
     /** All lesson text except the quoted example claim. Every item must pass OutputGuard (no certification claims). */
-    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, SOURCE_NOTE, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_FEEDBACK_HEADING) + options + feedback
+    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, SOURCE_NOTE, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_SAVE_FAILED, STATUS_FEEDBACK_HEADING) + options + feedback
 
     /** A lesson whose own text makes a certification/verification claim is rejected (L001-06). */
     fun validate(texts: List<String>): Boolean = texts.all { !OutputGuard.guard(it).held }

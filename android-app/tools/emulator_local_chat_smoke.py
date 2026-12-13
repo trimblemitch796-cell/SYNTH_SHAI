@@ -187,8 +187,7 @@ def type_draft(message):
                          f"Expected={message!r}, saved={last_actual!r}")
 
 
-PREFS_MISSING = "__SHAI_PREFS_MISSING__"
-PREFS_DENIED = "__SHAI_PREFS_DENIED__"
+STATUS = "__SHAI_PREFS_STATUS__:"
 
 
 class PrefsError(AssertionError):
@@ -199,38 +198,64 @@ class PrefsError(AssertionError):
         self.kind = kind
 
 
-def parse_prefs(output, *, fresh_start):
-    """Classify one read of the preferences file (round 3, SHAI's and Gemini's review). No blanket {}.
+def prefs_script(path=PREFS):
+    """Device-side script (round 4). The FIRST output line is always a status line written by this script, and file
+    content only ever comes after "content", followed by a final status line with cat's exit code. So text inside a
+    valid preferences file ("Permission denied", "not debuggable") can never be mistaken for a command failure, and an
+    unreadable shared_prefs folder is reported as inaccessible, not as a missing file."""
+    parent = path.rsplit("/", 1)[0]
+    return (f'if [ -e {parent} ] && {{ [ ! -x {parent} ] || [ ! -r {parent} ]; }}; then echo {STATUS}inaccessible-dir; '
+            f'elif [ ! -e {path} ]; then echo {STATUS}missing; '
+            f'elif [ ! -r {path} ]; then echo {STATUS}inaccessible-file; '
+            f'else echo {STATUS}content; cat {path}; rc=$?; echo; echo {STATUS}cat-exit=$rc; fi')
+
+
+def parse_prefs(output, *, fresh_start, exit_code=0):
+    """Classify one read of the preferences file (rounds 3-4, SHAI's and Gemini's reviews). No blanket {}.
 
     (a) absent at an explicit fresh-start check (fresh_start=True) -> {} (empty state is correct there);
-    (b) corrupt XML -> PrefsError("malformed"); run-as or file access denied -> PrefsError("inaccessible");
+    (b) corrupt XML -> PrefsError("malformed"); run-as failure, non-zero command exit, unreadable folder or file, or a
+        failed cat -> PrefsError("inaccessible");
     (c) absent when a save should already have happened (fresh_start=False) -> PrefsError("missing-after-save").
+    The command's status lines and exit code are checked separately from the file content.
     """
-    text = (output or "").strip()
-    if text == PREFS_MISSING:
+    text = (output or "").replace("\r\n", "\n")
+    lines = text.split("\n")
+    first = lines[0].strip() if lines else ""
+    if exit_code != 0 or not first.startswith(STATUS):
+        raise PrefsError("inaccessible", f"device command failed (exit {exit_code}): {first[:200] or 'no output'}")
+    status = first[len(STATUS):]
+    if status == "missing":
         if fresh_start:
             return {}
         raise PrefsError("missing-after-save", "the app should have saved preferences by now, but the file does not exist")
-    if text == PREFS_DENIED or text.startswith("run-as:") or "Permission denied" in text or "not debuggable" in text:
-        raise PrefsError("inaccessible", text[:200] or "no output")
+    if status in ("inaccessible-dir", "inaccessible-file"):
+        raise PrefsError("inaccessible", status)
+    if status != "content":
+        raise PrefsError("inaccessible", f"unknown status {status[:60]!r}")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    last = lines[-1].strip() if len(lines) > 1 else ""
+    if not last.startswith(STATUS + "cat-exit="):
+        raise PrefsError("malformed", "output ended early (no final status line)")
+    if last != STATUS + "cat-exit=0":
+        raise PrefsError("inaccessible", last[len(STATUS):])
+    body = "\n".join(lines[1:-1]).strip()
     try:
-        root = ET.fromstring(text)
+        root = ET.fromstring(body)
     except ET.ParseError as exc:
-        raise PrefsError("malformed", f"{exc}; first bytes {text[:40]!r}") from None
+        raise PrefsError("malformed", f"{exc}; first bytes {body[:40]!r}") from None
     if root.tag != "map":
         raise PrefsError("malformed", f"unexpected root element <{root.tag}>")
     return {n.get("name"): (n.text if n.tag == "string" else n.get("value")) for n in root}
 
 
 def read_prefs_once():
-    # The sentinel lines come from the device shell, so "file absent" and "access denied" are told apart from bad XML.
-    # The whole sh -c script is quoted into ONE remote argument (the round-2 check was split by the remote shell).
-    script = (f"if [ ! -e {PREFS} ]; then echo {PREFS_MISSING}; elif [ ! -r {PREFS} ]; then echo {PREFS_DENIED}; "
-              f"else cat {PREFS}; fi")
-    try:
-        return adb("exec-out", f"run-as {APP} sh -c '{script}'")
-    except subprocess.CalledProcessError as exc:
-        return "run-as: " + str(exc.output or exc)[:200]
+    # The whole sh -c script is ONE remote argument (the round-2 check was split by the remote shell).
+    # stdout and the exit code are kept apart; stderr is not mixed into the content.
+    result = subprocess.run(["adb", "exec-out", f"run-as {APP} sh -c '{prefs_script()}'"],
+                            capture_output=True, text=True, timeout=35)
+    return result.stdout, result.returncode
 
 
 def read_prefs(*, fresh_start=False):
@@ -239,7 +264,8 @@ def read_prefs(*, fresh_start=False):
     error = None
     for _ in range(4):
         try:
-            return parse_prefs(read_prefs_once(), fresh_start=fresh_start)
+            output, code = read_prefs_once()
+            return parse_prefs(output, fresh_start=fresh_start, exit_code=code)
         except PrefsError as exc:
             if exc.kind == "inaccessible":
                 raise

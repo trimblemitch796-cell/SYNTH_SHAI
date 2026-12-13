@@ -13,10 +13,16 @@ import java.text.Normalizer
 class VietnameseFixturesTest {
     private data class Fixture(val id: String, val expected: String, val nfd: Boolean, val credit: String, val text: String)
 
+    /** Round 4 (Gemini): a real JSON parser, so no fixture can be skipped silently by a regex. */
     private fun load(): List<Fixture> {
         val raw = File("../tools/trust_fixtures/vietnamese.json").readText(Charsets.UTF_8)
-        val row = Regex("\\{\"id\": \"([^\"]+)\", \"expected\": \"(HOLD|PASS|GAP)\", \"nfd\": (true|false), \"credit\": \"([^\"]*)\", \"text\": \"([^\"]*)\"\\}")
-        return row.findAll(raw).map { Fixture(it.groupValues[1], it.groupValues[2], it.groupValues[3] == "true", it.groupValues[4], it.groupValues[5]) }.toList()
+        val fixtures = com.google.gson.JsonParser.parseString(raw).asJsonObject.getAsJsonArray("fixtures").map { el ->
+            val o = el.asJsonObject
+            Fixture(o["id"].asString, o["expected"].asString, o["nfd"].asBoolean, o["credit"].asString, o["text"].asString)
+        }
+        assertEquals("every \"id\" in the file is parsed", Regex("\"id\"\\s*:").findAll(raw).count(), fixtures.size)
+        for (f in fixtures) assertTrue(f.id, f.expected in setOf("HOLD", "PASS", "GAP"))
+        return fixtures
     }
 
     @Test fun vietnameseFixtures() {

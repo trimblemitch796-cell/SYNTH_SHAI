@@ -85,9 +85,14 @@ def rows():
                    note="Round 2 added event-only provenance; round 3 also requires the saved text to match and the origin list length to match exactly. Unconfirmed held replies show the HIDDEN notice; the original is kept."))
     gated = "ErrorReport.logLine(error, e, BuildConfig.DEBUG)" in MAIN and "buildConfig = true" in (ROOT / "android-app" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     log_calls = sum(len(re.findall(r"android\.util\.Log\.", p.read_text(encoding="utf-8"))) for p in SRC.glob("*.kt"))
-    out.append(row("RTE-17", "error-messages", "Release builds log only an error code and exception class to logcat; detail (scrubbed, capped) only in debug builds; no app log file",
+    out.append(row("RTE-17", "error-messages", "Logcat gets only an error code and exception class (debug builds also the cause's class); no exception message in any build; no app log file",
                    "gated, 1 log call", f"gated={gated}; logcat calls={log_calls}", gated and log_calls == 1,
-                   note="Round 3 logging-privacy review. Raw error detail now goes only to logcat in debug builds, scrubbed (paths, secrets, long numbers, notice-like text) and capped at 160 characters."))
+                   note="Round 4: SHAI showed the round-3 debug scrubber leaked a password and most of a recovery phrase, so no exception message is logged at all now."))
+    report_src = (SRC / "ErrorReport.kt").read_text(encoding="utf-8")
+    reads_message = re.search(r"\.(?:message|localizedMessage|stackTrace)\b", report_src) is not None
+    out.append(row("RTE-18", "error-messages", "ErrorReport never reads an exception's message or stack trace (no secret can reach the log)",
+                   "never read", "never read" if not reads_message else "message read", not reads_message,
+                   note="Added in round 4 after SHAI's MANGOCEDARVALUE leak report."))
     saved_origins = MAIN.count('putString("chat_origins"') == 1 and 'remove("chat_origins")' in MAIN
     out.append(row("RTE-15", "history-restore", "Line origins are saved next to the chat and cleared with it",
                    "saved and cleared", "saved and cleared" if saved_origins else "missing", saved_origins, note="Added 2026-12-13."))

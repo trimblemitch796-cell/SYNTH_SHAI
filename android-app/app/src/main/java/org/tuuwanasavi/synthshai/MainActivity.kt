@@ -102,6 +102,9 @@ private fun ShaiOfflineScreen() {
     var lesson by remember { mutableStateOf(Lesson001.decode(prefs.getString("lesson001", null))) }
     var lessonExplain by remember { mutableStateOf(prefs.getString("lesson001_explanation", "").orEmpty().take(500)) }
     var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
+    // Round 4: lesson saves use commit(); "saved" is shown only when commit() returned true.
+    var lessonExplainSaved by remember { mutableStateOf(prefs.getString("lesson001_explanation", "").orEmpty().isNotBlank()) }
+    var lessonSaveFailed by remember { mutableStateOf(false) }
     fun readSource(): String {
         val name = SourceReader.files[sourceIndex]
         val bytes = context.assets.open("source_reader/$name").use { it.readBytes() }
@@ -126,8 +129,8 @@ private fun ShaiOfflineScreen() {
     // Errors: a fixed friendly message plus a local error code on screen; the detail goes to the local log only.
     fun showError(error: UserError, e: Throwable) {
         status = error.status
-        // Logcat only (no app log file exists). Release builds log the error code and exception class only;
-        // debug builds add a scrubbed, capped message. Prompts and model text are never logged.
+        // Logcat only (no app log file exists). Every build logs only the error code and exception class (debug builds
+        // also the cause's class). No exception message, prompt or model text is ever logged (round 4).
         android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e, BuildConfig.DEBUG))
     }
     fun runWork(label: String, work: suspend () -> Unit) {
@@ -168,10 +171,13 @@ private fun ShaiOfflineScreen() {
     }
 
     // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
-    fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.stored) })  // original text, even when hidden
-    fun encodedOrigins(): String = ChatTrust.encodeOrigins(messages.map { TrustedLine(it.fromHuman, it.content, it.origin, it.event) })
-    fun writeChatHistory(saved: String, origins: String = encodedOrigins()) {
-        prefs.edit().putString("chat_history", saved).putString("chat_origins", origins).remove("chat_draft").commit()
+    // Round 4 fix: text and origins are cut from ONE bounded list, so restore() never sees a size mismatch.
+    fun encodedChatAndOrigins(): Pair<String, String> {
+        val kept = ChatTrust.bounded(messages.map { TrustedLine(it.fromHuman, it.content, it.origin, it.event, it.stored) })
+        return ChatHistoryCodec.encode(kept.map { StoredChatLine(it.fromHuman, it.stored) }) to ChatTrust.encodeOrigins(kept)  // original text, even when hidden
+    }
+    fun writeChatHistory(saved: Pair<String, String>) {
+        prefs.edit().putString("chat_history", saved.first).putString("chat_origins", saved.second).remove("chat_draft").commit()
     }
 
     fun sendMessage() {
@@ -188,7 +194,7 @@ private fun ShaiOfflineScreen() {
                 draft = ""
                 // Saved like a model reply (commit, so it survives an immediate close), but right away on this thread:
                 // a lookup is quick and must not show "Generating" or touch the model state.
-                writeChatHistory(encodedChat())
+                writeChatHistory(encodedChatAndOrigins())
                 status = "Local code reference — 144 HOLD"
                 return
             }
@@ -236,9 +242,8 @@ private fun ShaiOfflineScreen() {
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
-                val saved = encodedChat()
-                val origins = encodedOrigins()
-                withContext(Dispatchers.IO) { writeChatHistory(saved, origins) }
+                val saved = encodedChatAndOrigins()
+                withContext(Dispatchers.IO) { writeChatHistory(saved) }
             }
             } finally {
                 prefs.edit().remove("generation_started").remove("generation_pid").apply()
@@ -303,7 +308,7 @@ private fun ShaiOfflineScreen() {
                     Lesson001.options.forEachIndexed { i, option ->
                         TextButton(onClick = {
                             lesson = Lesson001.answer(lesson, i)
-                            prefs.edit().putString("lesson001", Lesson001.encode(lesson)).apply()
+                            lessonSaveFailed = !prefs.edit().putString("lesson001", Lesson001.encode(lesson)).commit()
                         }) { Text(option) }
                     }
                     Lesson001.feedbackFor(lesson)?.let {
@@ -311,7 +316,7 @@ private fun ShaiOfflineScreen() {
                         Text(it, style = MaterialTheme.typography.bodySmall)
                         if (lesson.lastChoice == Lesson001.CORRECT) Text(Lesson001.SOURCE_NOTE, style = MaterialTheme.typography.labelSmall, color = secondaryText)
                     }
-                    Lesson001.statuses(lesson, prefs.getString("lesson001_explanation", "").orEmpty().isNotBlank(), null).forEach {
+                    Lesson001.statuses(lesson, lessonExplainSaved, null, lessonSaveFailed).forEach {
                         Text(it, style = MaterialTheme.typography.labelSmall, color = secondaryText)
                     }
                     if (lesson.passed) {
@@ -319,7 +324,7 @@ private fun ShaiOfflineScreen() {
                             label = { Text(Lesson001.EXPLAIN_PROMPT) }, maxLines = 4)
                         TextButton(onClick = {
                             lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain)
-                            if (lessonExplain.isNotBlank()) prefs.edit().putString("lesson001_explanation", lessonExplain).apply()
+                            if (lessonExplain.isNotBlank()) { val ok = prefs.edit().putString("lesson001_explanation", lessonExplain).commit(); lessonExplainSaved = ok; lessonSaveFailed = !ok }
                         }) { Text("Save and check my words") }
                         lessonExplainFeedback?.let {
                             Text(Lesson001.EXPLAIN_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))

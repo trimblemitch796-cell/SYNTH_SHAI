@@ -2,8 +2,7 @@ package org.tuuwanasavi.synthshai
 
 /**
  * Turns an exception into a fixed, friendly status message plus a local error code. The exception's own text is never
- * shown on screen. MainActivity writes one line to logcat (no file, no network): release builds log only the code and
- * the exception class; debug builds add a scrubbed message capped at [LOG_MAX] characters.
+ * shown on screen. MainActivity writes one line to logcat (no file, no network): error code and exception class only.
  * Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
  */
 internal data class UserError(val code: String, val message: String) {
@@ -34,25 +33,14 @@ internal object ErrorReport {
 
     fun forSource(@Suppress("UNUSED_PARAMETER") e: Throwable): UserError = byCode("ERR-SOURCE-01")
 
-    const val LOG_MAX = 160
-
-    private val SCRUB = listOf(
-        Regex("(?i)content://\\S+") to "<uri>",
-        Regex("(?:[A-Za-z]:)?[/\\\\][^\\s:]+") to "<path>",
-        Regex("(?i)(password|passcode|passwd|otp|pin|token|secret|key|seed|phrase|mật khẩu|mat khau)\\s*[:=]?\\s*\\S+") to "$1 <redacted>",
-        Regex("\\b\\d{4,}\\b") to "<number>",
-        Regex("(?i)144 HOLD|SYSTEM NOTICE|444000|SHAI verified") to "<notice-like>"
-    )
-
-    /** Removes paths, URIs, secret-looking values, long numbers and notice-like text, then caps the length. */
-    fun scrub(text: String): String = SCRUB.fold(text) { t, (re, to) -> re.replace(t, to) }.replace(Regex("\\s+"), " ").take(LOG_MAX)
-
     /**
-     * One line for logcat. Never shown on screen. [debug] is BuildConfig.DEBUG: release builds get the code and the
-     * exception class only; debug builds also get the scrubbed message. Prompts and model text are never passed here.
+     * One line for logcat. Never shown on screen. Round 4 fix (SHAI found the debug scrubber leaked secrets): NO exception
+     * message is logged in ANY build. Only explicitly chosen safe fields: the error code, the exception class and, in
+     * debug builds, the class of its cause. Prompts and model text are never passed here.
      */
     fun logLine(error: UserError, e: Throwable, debug: Boolean): String {
         val base = error.code + " " + e.javaClass.simpleName
-        return if (debug) base + ": " + scrub(e.message ?: "") else base
+        val cause = e.cause?.javaClass?.simpleName
+        return if (debug && cause != null) "$base cause=$cause" else base
     }
 }

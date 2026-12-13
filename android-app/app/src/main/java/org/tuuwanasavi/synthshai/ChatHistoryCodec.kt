@@ -13,16 +13,24 @@ internal object ChatHistoryCodec {
     private const val maxLines = 40
     private const val maxChars = 24000
     private const val maxLineChars = 4096
-    fun encode(lines: List<StoredChatLine>): String {
+    /**
+     * How many of the newest lines are kept: whole exchanges, at most [maxLines] lines and [maxChars] characters, stopping
+     * at the first over-long line. ChatTrust.bounded() uses the same count so saved text and saved origins always match.
+     */
+    fun retainedCount(lines: List<StoredChatLine>): Int {
         require(lines.size % 2 == 0 && lines.withIndex().all { (i, line) -> line.fromHuman == (i % 2 == 0) })
-        val saved = ArrayList<StoredChatLine>()
+        var kept = 0
         var chars = 0
         for (i in lines.size - 2 downTo 0 step 2) {
-            val pair = listOf(lines[i], lines[i + 1])
-            val size = pair.sumOf { it.content.length }
-            if (saved.size + 2 > maxLines || chars + size > maxChars || pair.any { it.content.length > maxLineChars }) break
-            saved.addAll(0, pair); chars += size
+            val size = lines[i].content.length + lines[i + 1].content.length
+            if (kept + 2 > maxLines || chars + size > maxChars || lines[i].content.length > maxLineChars || lines[i + 1].content.length > maxLineChars) break
+            kept += 2; chars += size
         }
+        return kept
+    }
+
+    fun encode(lines: List<StoredChatLine>): String {
+        val saved = lines.takeLast(retainedCount(lines))
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             out.writeInt(1); out.writeInt(saved.size)

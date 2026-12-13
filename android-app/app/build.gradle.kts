@@ -58,6 +58,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")
     testImplementation("junit:junit:4.13.2")
+    // Real JSON parsing for the shared Vietnamese fixtures (round 4, Gemini); test-only, already in the offline Gradle cache.
+    testImplementation("com.google.code.gson:gson:2.10.1")
 }
 
 // Bundle exact source inputs at build time; never include private device files.
