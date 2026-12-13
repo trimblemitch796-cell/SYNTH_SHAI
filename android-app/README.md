@@ -1,25 +1,26 @@
 # SYNTH_SHAI Android: experimental offline local chat
 
-**Current source: 0.3.4-screen-state (versionCode 10), reviewed 16 November 2026.**
-This describes the source merged in [PR #115](https://github.com/trimblemitch796-cell/SYNTH_SHAI/pull/115), not a production release or independent safety certification.
+**Current source: 0.3.6-output-guard (versionCode 12), research build at 144 HOLD.**
+It builds on 0.3.4 ([PR #115](https://github.com/trimblemitch796-cell/SYNTH_SHAI/pull/115), local chat), 0.3.5 (read-only source reader, [PR #121](https://github.com/trimblemitch796-cell/SYNTH_SHAI/pull/121)) and 0.3.6 (generated-output guard, [PR #134](https://github.com/trimblemitch796-cell/SYNTH_SHAI/pull/134)). It is not a production release or independent safety certification, and it has **not been tried on a physical phone since the output guard was added**.
 
 The Kotlin/Jetpack Compose app generates text on the device using a separately supplied **Qwen2.5-0.5B-Instruct Q4_K_M GGUF** and the native local engine. It is no longer only the scripted V0.2.3 demonstration. The APK does not contain the model. SHAI is the app/companion identity; the pretrained model supplies the underlying text-generation capability.
 
 ## What is implemented, and what is not
 
 - Local text generation with a small recent-conversation prompt, model verification, a private model copy, and Stop/Clear chat controls.
+- An optional, off-by-default **Read my code** mode (0.3.5): you pick one short section of the app's own bundled source and the model explains it. It is read-only; the model cannot edit or run anything. See [SOURCE_READER_035.md](SOURCE_READER_035.md).
 - No INTERNET, camera or microphone permissions in the app manifest; no backend, account integration, or external action executor in this chat path.
-- **Generated-output guard (new, on this branch).** Every generated reply now passes through [OutputGuard.kt](app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt) before it is shown or saved. If the reply is empty, over 4,000 characters, matches a deny rule (network/URLs, secret requests, harm, actuation or approval-bypass claims, shell/script content, prompt-injection markers, payment/scam requests, risky medical advice), takes too long to check, or the guard itself errors, the chat shows a `144 HOLD` notice instead and the raw text is neither displayed nor stored. It is a **deterministic keyword/pattern guard, not full content safety**: it will miss paraphrases, other languages and subtle harm, and it will sometimes hold harmless replies. See [OUTPUT_GUARD_036.md](OUTPUT_GUARD_036.md) for the rules and limits. The guard has not been run on a physical phone.
+- **Generated-output guard (0.3.6).** Every generated reply, including Read my code answers, passes through [OutputGuard.kt](app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt) before it is shown or saved. If the reply is empty, over 4,000 characters, matches a deny rule (network/URLs, secret requests, harm, actuation or approval-bypass claims, shell/script content, prompt-injection markers, payment/scam requests, risky medical advice), takes too long to check, or the guard itself errors, the chat shows a `144 HOLD` notice instead and the raw text is neither displayed nor stored. It is a **deterministic keyword/pattern guard, not full content safety**: it will miss paraphrases, other languages (including Vietnamese) and spaced-out letters, and it will sometimes hold harmless replies. It checks only the model's reply, not what you type. See [OUTPUT_GUARD_036.md](OUTPUT_GUARD_036.md) for the rules and limits. The guard has not been run on a physical phone, and passing it is not a safety certification.
 - The `144 HOLD` header text is still a displayed project/research-status label. The old `OfflineReplies` scripted action matcher is not on the generation path, so words such as `444000`, `deploy`, or `merge` in the *user's* message are **not** checked; only the generated reply is.
 - The app cannot execute those external actions, but that does not make generated advice safe or accurate. Output can contain errors, invented identity claims, inappropriate content, or repetition. Independent oversight, full safeguarding and SYNTH_SHAI V5 OS isolation are **not established** by this build.
 - Conversation context is not model training. The app does not fine-tune the model or establish permanent learning, consciousness or autonomous real-world capabilities.
 
 ## Phone setup and model import
 
-The default build targets **ARM64 Android 8.0/API 26 or newer**. The launcher label is **SHAI Load Diagnostics** and the application ID is `org.tuuwanasavi.synthshai.localchat.diagnostics`.
+The default build targets **ARM64 Android 8.0/API 26 or newer**. The launcher label is **SHAI Load Diagnostics** and the application ID is `org.tuuwanasavi.synthshai.localchat.sourcereader`. It installs as a separate app from earlier builds (such as the older `...localchat.diagnostics` one), so it has its own private model copy and chat data; select the model again.
 
-1. Install a trusted APK for the intended commit and compatible device. Downloading a GGUF alone does not install or start an app.
-2. In the app, choose **Select GGUF** and select the downloaded model, not an APK or chat export.
+1. Install a trusted APK for the intended commit and compatible device. Downloading a GGUF alone does not install or start an app. The APK does **not** contain the model.
+2. In the app, choose **Select GGUF** and select the downloaded Qwen2.5-0.5B-Instruct Q4_K_M file (exactly the file size and SHA-256 below), not an APK or chat export.
 3. Wait for **Preparing private model copy…**, then **Model ready**. Send a short message and wait for generation.
 4. For an offline check, disable network connectivity, including Wi-Fi if it remains enabled in airplane mode, and repeat a short prompt.
 
