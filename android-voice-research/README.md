@@ -1,5 +1,11 @@
 # SYNTH_SHAI Android: experimental offline local chat
 
+> **This folder is the voice research build (0.9.1-output-guard, package `org.tuuwanasavi.synthshai.localchat.reviewedqwen09`).** It is a research prototype at 144 HOLD, not a release.
+> - It **does declare the `RECORD_AUDIO` (microphone) permission**, used for on-device speech recognition and a 5-second microphone check. It has **no INTERNET and no camera permission**.
+> - Every Qwen reply passes the on-device output guard before it is shown or spoken. A held reply is shown as a fixed 144 HOLD notice and is never spoken. See [VOICE_OUTPUT_GUARD.md](VOICE_OUTPUT_GUARD.md) for what that does and does not cover (it is a pattern guard, not full safety).
+> - Voice input (the transcript) is checked only by the human who reviews it; the guard does not check user input.
+> - The sections below were copied from the text-chat build (0.3.4) and from older demos; they describe those builds, not this one. For this build see [REVIEWED_QWEN_09.md](REVIEWED_QWEN_09.md).
+
 **Current source: 0.3.4-screen-state (versionCode 10), reviewed 16 November 2026.**
 This describes the source merged in [PR #115](https://github.com/trimblemitch796-cell/SYNTH_SHAI/pull/115), not a production release or independent safety certification.
 
@@ -8,7 +14,7 @@ The Kotlin/Jetpack Compose app generates text on the device using a separately s
 ## What is implemented, and what is not
 
 - Local text generation with a small recent-conversation prompt, model verification, a private model copy, and Stop/Clear chat controls.
-- No INTERNET, camera or microphone permissions in the app manifest; no backend, account integration, or external action executor in this chat path.
+- No INTERNET or camera permission in the app manifest; no backend, account integration, or external action executor in this chat path. (The text-chat build described here has no microphone permission either, but the voice research build in this folder declares `RECORD_AUDIO`; see the note at the top.)
 - **`144 HOLD` is a displayed project/research-status label, not a generated-output filter.** The current `MainActivity` calls `LocalEngine.generate` directly. The old `OfflineReplies` scripted action matcher is not on this generation path. Do not expect `444000`, `deploy`, or `merge` to reliably produce a HOLD reply.
 - The app cannot execute those external actions, but that does not make generated advice safe or accurate. Output can contain errors, invented identity claims, inappropriate content, or repetition. Independent oversight, full safeguarding and SYNTH_SHAI V5 OS isolation are **not established** by this build.
 - Conversation context is not model training. The app does not fine-tune the model or establish permanent learning, consciousness or autonomous real-world capabilities.
@@ -63,7 +69,7 @@ The original demonstration notes below describe the earlier fixed-response imple
 
 **Research-only Android UI. `144 HOLD` remains unchanged.**
 
-This is an installable Kotlin/Jetpack Compose Android demo, **not an AI model or a hosted AI service**. It has no INTERNET, camera or microphone permission; no backend, credentials, payment or robotics interface; no background jobs or account access. Chat text stays in session memory only. The app does not enforce or validate SYNTH_SHAI V5 operating-system isolation.
+This is an installable Kotlin/Jetpack Compose Android demo, **not an AI model or a hosted AI service**. It had no INTERNET, camera or microphone permission (this describes the V0.2.3 demo only; the current voice build declares `RECORD_AUDIO`); no backend, credentials, payment or robotics interface; no background jobs or account access. Chat text stays in session memory only. The app does not enforce or validate SYNTH_SHAI V5 operating-system isolation.
 
 #### V0.2 changes
 
