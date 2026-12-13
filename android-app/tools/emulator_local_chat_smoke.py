@@ -386,12 +386,18 @@ LESSON_CLOSE = "Close"
 LESSON_EXPLANATION = "I would check evidence first"
 # Debug-build-only save barrier (Lesson001TestHooks.kt): started with LESSON_BARRIER_EXTRA, the app holds each lesson save
 # BEFORE its unchanged commit() until this script creates LESSON_RELEASE_FILE in app-private storage with run-as; the app
-# deletes the file (one file releases one save). The hold auto-releases after LESSON_BARRIER_MAX_MS (app cap 60000) only
-# if the script never releases it, so slow UI dumps cannot race the pending checks. Release builds have no barrier, and
-# normal launches without the extra never wait.
+# releases a save only after its own delete of that file succeeds (one file releases at most one save). The hold
+# auto-releases after LESSON_BARRIER_MAX_MS (app cap 60000, monotonic clock). That watchdog can still end a hold first if
+# this script is slower than the cap; release_lesson_save() then fails visibly because the token is left untaken.
+# Each held save also bumps LESSON_STARTS_FILE (reset to 0 on each barrier launch): the count of saves the app started.
+# Release builds have no barrier, and normal launches without the extra never wait.
 LESSON_BARRIER_EXTRA = "shai_test_lesson_save_barrier_ms"
 LESSON_BARRIER_MAX_MS = 60000
 LESSON_RELEASE_FILE = "files/shai_test_lesson_save_release"
+LESSON_STARTS_FILE = "files/shai_test_lesson_save_starts"
+# How long the script waits after a negative tap before it re-reads the start count (the app records a start as soon as
+# its click handler launches the save, well within this window). A later, slower start would not be seen.
+LESSON_NEGATIVE_TAP_WAIT_S = 1.0
 
 
 def lesson_progress(value):
@@ -479,6 +485,20 @@ def lesson_release_pending():
     if out not in ("present", "absent"):
         raise AssertionError(f"Could not read the lesson release token with run-as: {out!r}")
     return out == "present"
+
+
+def lesson_save_starts():
+    """How many lesson saves the app started since this barrier launch (LESSON_STARTS_FILE; run-as, debug builds only)."""
+    out = adb("shell", f"run-as {APP} sh -c 'if [ -f {LESSON_STARTS_FILE} ]; then cat {LESSON_STARTS_FILE}; else echo absent; fi'")
+    if not re.fullmatch(r"\d+", out or ""):
+        raise AssertionError(f"Could not read the lesson save start count with run-as: {out!r}")
+    return int(out)
+
+
+def expect_save_starts(expected, description):
+    got = lesson_save_starts()
+    if got != expected:
+        raise AssertionError(f"{description}: the app started {got} lesson save(s) since the barrier launch, expected {expected}")
 
 
 def release_lesson_save(description, seconds=15):
@@ -578,28 +598,73 @@ def tap_lesson_control(text, description, towards_end=True, swipes=6):
     raise AssertionError(f"Lesson 001 could not reach enabled, fully visible control {text!r} after at most {swipes} swipes")
 
 
-def tap_answer_and_check_lock(choice, probe_choice, expected_saved):
-    """Tap one answer, then prove the save is pending: Saving… shown, all answers disabled, nothing written yet, and a tap
-    on another answer during the pending save changes nothing. Then wait for the save and check what was stored."""
-    tap(control(dialog_root(hierarchy()), LESSON_OPTIONS[choice]))
+def tap_disabled_lesson_control(text, description, root=None, towards_end=True, swipes=6):
+    """NEGATIVE tap, a separate opt-in from tap_lesson_control (which still only taps enabled, clickable, fully visible
+    controls). The target must be DISABLED and fully visible inside the dialog and every scroll viewport in ONE snapshot,
+    and the tap goes to that same snapshot's coordinates. clickable=true is not required: a disabled control may report
+    clickable=false. An enabled, absent or unreachable target fails without a tap. Returns the snapshot that was used."""
+    for attempt in range(swipes + 1):
+        root = hierarchy() if root is None else root
+        dialog = dialog_root(root)
+        if dialog is None:
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        node = control(dialog, text) if has_text(dialog, text) else None
+        if node is not None and node.get("enabled") == "true":
+            raise AssertionError(f"Lesson 001 control {text!r} is enabled; this negative tap needs it disabled")
+        if node is not None and node.get("enabled") == "false" and lesson_control_fully_visible(dialog, node):
+            tap(node)
+            print("UI PASS:", description, flush=True)
+            return root
+        if attempt == swipes or not scroll_lesson(towards_end, lesson_view(root)):
+            break
+        root = None
+    raise AssertionError(f"Lesson 001 could not reach disabled, fully visible control {text!r} for a negative tap "
+                         f"after at most {swipes} swipes")
+
+
+def pending_answers_on_screen(root):
+    """One snapshot: the answers are locked with Saving… (answers_locked) AND 'Saving…' and all three answer controls
+    have positive bounds fully inside the dialog and every scroll viewport (on screen together, not just in the tree)."""
+    dialog = dialog_root(root)
+    if dialog is None or not answers_locked(lesson_view(root)):
+        return False
+    saving = [n for n in dialog.iter("node") if n.get("package") == APP and label(n) == LESSON_SAVING]
+    if not any(lesson_control_fully_visible(dialog, n) for n in saving):
+        return False
+    return all(lesson_control_fully_visible(dialog, control(dialog, o)) for o in LESSON_OPTIONS)
+
+
+def tap_answer_and_check_lock(choice, probe_choice, expected_saved, starts_before):
+    """Tap one answer, then check the save is pending: Saving… and all three disabled answers on screen together, the app
+    started exactly one save, nothing written yet; a tap delivered to another (disabled, visible) answer during the
+    pending save starts no save and changes nothing. Then release the save and check what was stored."""
+    tap_lesson_control(LESSON_OPTIONS[choice], f"answer {choice} enabled, fully visible and tapped", towards_end=False)
     first_root = hierarchy()
     first = lesson_view(first_root)
-    if not answers_locked(first):
-        raise AssertionError("Answer buttons were not seen locked with 'Saving…' right after the tap "
+    if not pending_answers_on_screen(first_root):
+        raise AssertionError("Answer buttons were not seen locked with 'Saving…' on screen right after the tap "
                              f"(debug save barrier held): options={first.get('options')}, saving={first.get('saving')}")
-    print(f"UI PASS: answer {choice} tapped; 'Saving…' shown and all answer buttons disabled while the save is pending", flush=True)
-    # Same dump as the check above (no second dump), so the tap lands as early in the pending save as possible.
-    tap(control(dialog_root(first_root), LESSON_OPTIONS[probe_choice]))
+    expect_save_starts(starts_before + 1, f"answer {choice} tap")
+    print(f"UI PASS: answer {choice} tapped; 'Saving…' and all three disabled answer buttons on screen together; "
+          "the app started exactly one save", flush=True)
+    # Same snapshot as the check above, so the tap lands as early in the pending save as possible.
+    tap_disabled_lesson_control(LESSON_OPTIONS[probe_choice],
+                                f"tap delivered to the disabled, fully visible answer {probe_choice} (same snapshot as the check)",
+                                root=first_root, swipes=0)
+    time.sleep(LESSON_NEGATIVE_TAP_WAIT_S)
     still = read_prefs().get("lesson001")
-    after = lesson_view(hierarchy())
-    if not answers_locked(after):
+    after_root = hierarchy()
+    if not pending_answers_on_screen(after_root):
         raise AssertionError("The save finished before the tap on a locked answer could be checked, although the test had not "
                              "released it: the debug save barrier did not hold (or hit its cap)")
     assert lesson_progress(still) == lesson_progress(expected_saved[1]), \
         f"Progress was written while 'Saving…' was still shown: {still!r}"
-    print("UI PASS: tapping a locked answer during the pending save did nothing; nothing new was written while 'Saving…' was shown", flush=True)
+    expect_save_starts(starts_before + 1, "tap on a locked answer during the pending save")
+    print("UI PASS: the locked-answer tap started no second save (start count unchanged after "
+          f"{LESSON_NEGATIVE_TAP_WAIT_S:g} s); nothing new was written while 'Saving…' was shown", flush=True)
     release_lesson_save(f"answer {choice} save")
     root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again")
+    expect_save_starts(starts_before + 1, f"after the answer {choice} save finished")
     saved = read_prefs().get("lesson001")
     assert lesson_progress(saved) == lesson_progress(expected_saved[0]), \
         f"Stored progress {saved!r} differs from the answer on screen (expected {expected_saved[0]!r}); the locked tap leaked through"
@@ -630,11 +695,12 @@ def lesson001_steps(saved_lookup):
     assert "lesson001" not in read_prefs() and "lesson001_explanation" not in read_prefs(), "Lesson progress existed before the lesson ran"
     # 1. Open with no model; each save is held open by the debug-only barrier until this script releases it.
     launch_lesson_app(hold_saves=True)
+    expect_save_starts(0, "fresh barrier launch")
     view = open_lesson("Lesson 001 opened with no model")
     assert answers_open(view) and not view["wrong"] and not view["right"], f"Lesson did not start fresh: {view['options']}"
     print("UI PASS: Lesson 001 starts fresh: three answer buttons enabled, no feedback", flush=True)
     # 2. Wrong answer: buttons lock during the save, a tap on the correct answer meanwhile is ignored, then Try again.
-    view = tap_answer_and_check_lock(0, 1, ("1,0,0", None))
+    view = tap_answer_and_check_lock(0, 1, ("1,0,0", None), 0)
     assert view["wrong"] and not view["right"], "Wrong answer did not show the 'Try again' feedback"
     print("UI PASS: wrong answer shows 'Not quite ... Try again.'", flush=True)
     view = scroll_lesson_to(towards_end=True)
@@ -643,7 +709,7 @@ def lesson001_steps(saved_lookup):
     view = scroll_lesson_to(towards_end=False)
     assert all(s is True for s in view["options"]), f"Answer buttons not back on screen: {view['options']}"
     # 3. Correct answer: lock again, then Correct. feedback, Quiz completed, explanation box unlocked.
-    view = tap_answer_and_check_lock(1, 2, ("2,1,1", "1,0,0"))
+    view = tap_answer_and_check_lock(1, 2, ("2,1,1", "1,0,0"), 1)
     assert view["right"], "Correct answer did not show the 'Correct.' feedback"
     find_in_lesson(lambda v: v["quiz_done"] and v["field"] is not None, "correct answer: 'Quiz completed' and the explanation box unlocked")
     # 4. Restart (normal launch, no barrier): progress is restored from storage.
@@ -655,6 +721,7 @@ def lesson001_steps(saved_lookup):
     find_in_lesson(lambda v: v["quiz_done"] and v["field"] == "", "progress restored after restart: 'Quiz completed', empty explanation box")
     # 5. Explanation: Save is disabled while pending, then 'saved — not reviewed'; restored after another restart.
     launch_lesson_app(hold_saves=True)
+    expect_save_starts(0, "fresh barrier launch for the explanation step")
     open_lesson("Lesson 001 reopened for the explanation step")
     type_lesson_explanation(LESSON_EXPLANATION)
     tap_lesson_control(LESSON_SAVE_BUTTON, "'Save and check my words' enabled, fully visible and tapped")
@@ -662,18 +729,27 @@ def lesson001_steps(saved_lookup):
     if not (view["saving"] and view["save_button"] is False):
         raise AssertionError(f"Explanation save not seen pending: saving={view['saving']}, save button={view['save_button']}")
     assert "lesson001_explanation" not in read_prefs(), "Explanation written while 'Saving…' was still shown"
-    print("UI PASS: explanation save pending: 'Saving…' shown, Save disabled, nothing written yet", flush=True)
-    # While the barrier holds the save, a second Save tap must be rejected (no second save, nothing written, still pending).
-    tap(control(dialog_root(hierarchy()), LESSON_SAVE_BUTTON))
+    expect_save_starts(1, "explanation Save tap")
+    print("UI PASS: explanation save pending: 'Saving…' shown, Save disabled, the app started exactly one save, "
+          "nothing written yet", flush=True)
+    # While the barrier holds the save, a second Save tap delivered to the disabled, fully visible Save must start no
+    # second save (start count unchanged), write nothing and leave the save pending.
+    tap_disabled_lesson_control(LESSON_SAVE_BUTTON,
+                                "second Save tap delivered to the disabled, fully visible Save (same snapshot as the check)")
+    time.sleep(LESSON_NEGATIVE_TAP_WAIT_S)
     again = lesson_view(hierarchy())
-    if not (again.get("open") and again["saving"] and again["save_button"] is False) or "lesson001_explanation" in read_prefs():
+    starts = lesson_save_starts()
+    if (not (again.get("open") and again["saving"] and again["save_button"] is False)
+            or "lesson001_explanation" in read_prefs() or starts != 1):
         raise AssertionError("A second Save tap during the held explanation save was not rejected: "
-                             f"saving={again.get('saving')}, save button={again.get('save_button')}")
-    print("UI PASS: a second Save tap during the held save was rejected; still 'Saving…', nothing written", flush=True)
+                             f"saving={again.get('saving')}, save button={again.get('save_button')}, save starts={starts}")
+    print("UI PASS: the second Save tap started no second save (start count still 1 after "
+          f"{LESSON_NEGATIVE_TAP_WAIT_S:g} s); still 'Saving…', nothing written", flush=True)
     release_lesson_save("explanation save")
     wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"])(lesson_view(r)),
             "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
     assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Stored explanation differs from the typed text"
+    expect_save_starts(1, "after the explanation save finished")
     launch_lesson_app(0)
     open_lesson("Lesson 001 reopened after a second restart")
     find_in_lesson(lambda v: v["field"] == LESSON_EXPLANATION and v["explanation_saved"],

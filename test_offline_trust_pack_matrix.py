@@ -60,6 +60,21 @@ class TrustPackMatrixTest(unittest.TestCase):
         table_ids = re.findall(r"^\| ((?:[A-Z]{3}|L\d{3})(?:-[0-9A-Za-z]+)+) \|", block.group(1), re.M)
         self.assertEqual(table_ids, [r[0] for r in self.rows[1:]])
 
+    def test_emulator_rows_equal_the_generator(self):
+        # SHAI's 97f7361 review: the emulator rows are hand-filled in build_trust_matrix.py; the CSV and the .md table must
+        # carry exactly that text (regenerate with: build_trust_matrix.py --emulator-rows). Round 2 by Lil Sibling (Grok Bot).
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_trust_matrix", ROOT / "android-app" / "tools" / "build_trust_matrix.py")
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        csv_rows = {r[0]: r for r in self.rows[1:]}
+        text = MD_PATH.read_text(encoding="utf-8")
+        for row in gen.EMULATOR_ROWS:
+            self.assertEqual(csv_rows.get(row[0]), list(row), row[0])
+            md_line = "| " + " | ".join(gen.md_cell(x) for x in row[:8]) + " |"
+            self.assertIn("\n" + md_line + "\n", text, row[0])
+        self.assertTrue(CSV_PATH.read_bytes().count(b"\r\n") >= len(self.rows), "CSV keeps CRLF line endings")
+
     def test_document_has_required_sections(self):
         text = MD_PATH.read_text(encoding="utf-8")
         for needle in ("Route map", "known gaps", "Device evidence checklist", "Result (fill in)",

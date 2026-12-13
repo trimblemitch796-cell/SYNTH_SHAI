@@ -5,13 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-/** EMU-06 save-barrier tests (no emulator needed). Written and tested by Pluto (Grok Bot) for Mitch. */
+/**
+ * EMU-06 save-barrier tests (no emulator needed). Written and tested by Pluto (Grok Bot) for Mitch.
+ * Round 2 (SHAI's review of 97f7361; her BarrierProbe cases kept as regressions) by Lil Sibling (Grok Bot) for Mitch.
+ * JVM tests always inject a clock: android.os.SystemClock is not available off-device.
+ */
 class Lesson001TestHooksTest {
     private val main = File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
     private val script = File("../tools/emulator_local_chat_smoke.py")
 
     private fun tempDir(): File = Files.createTempDirectory("emu06-barrier").toFile().also { it.deleteOnExit() }
+    private val hooksSrc = File("src/main/java/org/tuuwanasavi/synthshai/Lesson001TestHooks.kt").readText()
+    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 
     @Test fun noBarrierUnlessAPositiveWaitIsRequestedAndNeverAboveTheCap() {
         for (requested in listOf(null, -5L, 0L)) assertEquals("requested=$requested", 0L, Lesson001TestHooks.barrierMaxMs(requested))
@@ -20,15 +30,16 @@ class Lesson001TestHooksTest {
         assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.barrierMaxMs(Long.MAX_VALUE))
         val dir = tempDir()
         for (requested in listOf(null, -1L, 0L)) assertNull(Lesson001TestHooks.saveBarrier(requested, dir))
-        assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.saveBarrier(Long.MAX_VALUE, dir)!!.maxWaitMs)
+        assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.saveBarrier(Long.MAX_VALUE, dir) { 0L }!!.maxWaitMs)
     }
 
     @Test fun aNewBarrierRemovesAStaleReleaseToken() {
         val dir = tempDir()
         val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME).apply { writeText("") }
-        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir)!!
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { 0L }!!
         assertFalse("a token left by an earlier run must not release the first save", token.exists())
-        assertNull("held: no token yet", barrier.check(System.currentTimeMillis()))
+        assertFalse(barrier.staleCleanupFailed)
+        assertNull("held: no token yet", barrier.check(0L))
     }
 
     @Test fun holdsUntilTheTestReleasesAndOneTokenReleasesExactlyOneSave() {
@@ -65,13 +76,130 @@ class Lesson001TestHooksTest {
     @Test fun awaitReturnsWhenTheTokenAppearsAndOtherwiseAtTheCap() {
         val dir = tempDir()
         val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME)
-        val released = Lesson001SaveBarrier(token, 10_000L)
+        val released = Lesson001SaveBarrier(token, 10_000L, null, ::monotonicMs)
         val writer = Thread { Thread.sleep(150); token.writeText("") }.apply { start() }
-        val started = System.currentTimeMillis()
+        val started = monotonicMs()
         assertEquals(BarrierOutcome.RELEASED, runBlocking { released.await() })
         writer.join()
-        assertTrue("released by the token, long before the cap", System.currentTimeMillis() - started < 5_000L)
-        assertEquals(BarrierOutcome.TIMED_OUT, runBlocking { Lesson001SaveBarrier(token, 250L).await() })
+        assertTrue("released by the token, long before the cap", monotonicMs() - started < 5_000L)
+        assertEquals(BarrierOutcome.TIMED_OUT, runBlocking { Lesson001SaveBarrier(token, 250L, null, ::monotonicMs).await() })
+    }
+
+    // ---- Round 2 (SHAI B1): one token releases at most one waiter.
+    @Test fun oneTokenReleasesAtMostOneWaiterEvenWhenBothSeeIt() {
+        val root = tempDir()
+        val token = File(root, Lesson001TestHooks.RELEASE_FILE_NAME).apply { writeText("") }
+        val bothSawToken = CountDownLatch(2)
+        val deletes = Collections.synchronizedList(mutableListOf<Boolean>())
+        // SHAI's probe schedule: both waiters see the token before either deletes it.
+        val coordinated = object : File(token.path) {
+            override fun isFile(): Boolean {
+                val present = super.isFile()
+                if (present) {
+                    bothSawToken.countDown()
+                    check(bothSawToken.await(3, TimeUnit.SECONDS)) { "second checker never arrived" }
+                }
+                return present
+            }
+            override fun exists(): Boolean = isFile()
+            override fun delete(): Boolean = super.delete().also { deletes.add(it) }
+        }
+        val barrier = Lesson001SaveBarrier(coordinated, 60_000L, null) { 0L }
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val a = pool.submit<BarrierOutcome?> { barrier.check(0L) }
+            val b = pool.submit<BarrierOutcome?> { barrier.check(0L) }
+            val outcomes = listOf(a.get(5, TimeUnit.SECONDS), b.get(5, TimeUnit.SECONDS))
+            assertEquals("exactly one waiter released: $outcomes", 1, outcomes.count { it == BarrierOutcome.RELEASED })
+            assertEquals("the other keeps holding: $outcomes", 1, outcomes.count { it == null })
+            assertEquals(listOf(true), deletes.filter { it })
+            assertFalse(token.exists())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun manySequentialWaitersNeedOneTokenEach() {
+        val token = File(tempDir(), Lesson001TestHooks.RELEASE_FILE_NAME)
+        val barrier = Lesson001SaveBarrier(token, 60_000L, null) { 0L }
+        repeat(3) {
+            token.writeText("")
+            assertEquals(BarrierOutcome.RELEASED, barrier.check(0L))
+            assertNull("no token left for a second save", barrier.check(0L))
+        }
+    }
+
+    // ---- Round 2 (SHAI B2): a token that cannot be consumed never releases a save.
+    @Test fun anUndeletableTokenNeverReleasesASave() {
+        val dir = tempDir()
+        val blocked = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME).apply { mkdir() }
+        File(blocked, "keep").writeText("synthetic fixture")
+        var now = 0L
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { now }!!
+        assertTrue("stale cleanup failure is reported, not ignored", barrier.staleCleanupFailed)
+        assertFalse(barrier.clearStaleRelease())
+        assertTrue(blocked.exists())
+        assertNull("a nonempty directory is not a release", barrier.check(0L))
+        assertNull("still not a release on the next look", barrier.check(0L))
+        now = 60_000L
+        assertEquals("only the watchdog ends it", BarrierOutcome.TIMED_OUT, barrier.check(0L))
+        // An empty directory is not a release either (only a regular file is a token).
+        blocked.deleteRecursively(); blocked.mkdir()
+        assertNull(Lesson001SaveBarrier(blocked, 60_000L, null) { 0L }.check(0L))
+    }
+
+    @Test fun aFileWhoseDeleteFailsIsNotARelease() {
+        val token = object : File(tempDir(), Lesson001TestHooks.RELEASE_FILE_NAME) {
+            override fun isFile(): Boolean = true
+            override fun exists(): Boolean = true
+            override fun delete(): Boolean = false
+        }
+        val barrier = Lesson001SaveBarrier(token, 60_000L, null) { 0L }
+        assertFalse(barrier.clearStaleRelease())
+        assertTrue(barrier.staleCleanupFailed)
+        assertNull(barrier.check(0L))
+        assertNull(barrier.check(0L))
+    }
+
+    // ---- Round 2 (SHAI B3): the watchdog uses a monotonic clock, so wall-clock jumps do not move it.
+    @Test fun wallClockJumpsDoNotChangeTheWatchdog() {
+        var wall = 1_000_000L
+        var elapsed = 5_000L
+        val token = File(tempDir(), Lesson001TestHooks.RELEASE_FILE_NAME)
+        val barrier = Lesson001SaveBarrier(token, 60_000L, null) { elapsed }
+        val started = elapsed
+        wall += 3_600_000L          // forward jump of one hour
+        elapsed += 1L
+        assertNull("a forward wall-clock jump does not time out a fresh save (wall=$wall)", barrier.check(started))
+        wall -= 7_200_000L          // backward jump of two hours
+        elapsed = started + 65_000L
+        assertEquals("a backward wall-clock jump does not keep it held past the cap (wall=$wall)",
+            BarrierOutcome.TIMED_OUT, barrier.check(started))
+    }
+
+    @Test fun productionClockIsElapsedRealtimeNotWallClock() {
+        val code = hooksSrc.lines().filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("/**") }.joinToString("\n")
+        assertFalse("no wall clock in the barrier", code.contains("currentTimeMillis"))
+        assertEquals("barrier and factory default to elapsedRealtime", 2, Regex("clock: \\(\\) -> Long = SystemClock::elapsedRealtime").findAll(code).count())
+        assertFalse("no claim that slow dumps can never race", hooksSrc.contains("can never see the save finish"))
+    }
+
+    // ---- Round 2 (SHAI UI point 3): an observable count of accepted saves.
+    @Test fun everyHeldSaveIsCountedAndPublishedForTheTest() {
+        val dir = tempDir()
+        File(dir, Lesson001TestHooks.STARTS_FILE_NAME).writeText("7")
+        val barrier = Lesson001TestHooks.saveBarrier(60_000L, dir) { 0L }!!
+        val starts = File(dir, Lesson001TestHooks.STARTS_FILE_NAME)
+        assertEquals("reset for this launch", "0", starts.readText())
+        val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME)
+        token.writeText("")
+        assertEquals(BarrierOutcome.RELEASED, runBlocking { barrier.await() })
+        assertEquals("1", starts.readText())
+        barrier.close()
+        assertEquals(BarrierOutcome.CLOSED, runBlocking { barrier.await() })
+        assertEquals("a closed barrier still counts every save that started", "2", starts.readText())
+        assertEquals(2, barrier.startCount())
+        assertFalse("no temp file left", File(dir, Lesson001TestHooks.STARTS_FILE_NAME + ".tmp").exists())
     }
 
     @Test fun barrierIsDebugOnlyAndHoldsBeforeEachUnchangedWrite() {
@@ -101,6 +229,7 @@ class Lesson001TestHooksTest {
         assertNotNull(ms)
         assertTrue("script wait $ms within the app's cap", ms!! in 1..Lesson001TestHooks.MAX_SAVE_BARRIER_MS)
         assertFalse("the old delay extra is gone from the script", src.contains("shai_test_lesson_save_delay_ms"))
+        assertEquals("files/" + Lesson001TestHooks.STARTS_FILE_NAME, Regex("LESSON_STARTS_FILE = \"([^\"]+)\"").find(src)?.groupValues?.get(1))
     }
 
     @Test fun emulatorScriptTextsMatchTheLesson() {

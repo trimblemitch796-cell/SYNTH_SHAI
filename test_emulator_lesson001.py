@@ -39,6 +39,7 @@ class FakeLessonApp:
         self.barrier = False
         self.token = False              # files/shai_test_lesson_save_release exists
         self.releases = 0               # saves released by the test's token
+        self.starts = 0                 # files/shai_test_lesson_save_starts: saves started since the barrier launch
         self.lines = []
         self.start()
 
@@ -47,6 +48,7 @@ class FakeLessonApp:
         self.barrier = barrier and self.honour_barrier
         if self.barrier:
             self.token = False          # Lesson001TestHooks.saveBarrier removes a stale token
+            self.starts = 0             # ... and resets the start count
         self.open = False
         self.pending = None             # (kind, value, dumps left)
         self.keyboard = False
@@ -64,6 +66,7 @@ class FakeLessonApp:
 
     def begin(self, kind, value):
         if self.barrier:
+            self.starts += 1            # Lesson001SaveBarrier.await records each started save
             if self.write_early:
                 self.commit(kind, value)
             self.pending = (kind, value, 0)
@@ -158,6 +161,8 @@ class FakeLessonApp:
             return "Status: ok"
         if len(a) == 2 and a[0] == "shell" and a[1].startswith(f"run-as {APP} sh -c '"):
             cmd = a[1]
+            if smoke.LESSON_STARTS_FILE in cmd:
+                return str(self.starts)
             assert smoke.LESSON_RELEASE_FILE in cmd, cmd
             if ": > " in cmd:
                 self.token = True
@@ -250,8 +255,8 @@ class FakeRunTest(unittest.TestCase):
         app = self.run_with(FakeLessonApp())
         lines = [l for l in self.output.splitlines() if l.strip()]
         self.assertTrue(all(l.startswith("UI PASS") for l in lines), lines)
-        for needle in ("Lesson 001 opened with no model", "all answer buttons disabled while the save is pending",
-                       "tapping a locked answer during the pending save did nothing", "stored progress is exactly 1,0,0",
+        for needle in ("Lesson 001 opened with no model", "all three disabled answer buttons on screen together",
+                       "the locked-answer tap started no second save", "stored progress is exactly 1,0,0",
                        "wrong answer shows", "explanation box stays hidden after a wrong answer", "stored progress is exactly 2,1,1",
                        "explanation box unlocked", "Lesson 001 reopened after an app restart", "progress restored after restart",
                        "explanation save pending", "explanation saved:", "explanation and its saved state restored after restart",
@@ -287,7 +292,7 @@ class FakeRunTest(unittest.TestCase):
                 return super().adb(*args, timeout=timeout)
 
         out = self.assert_stops(CapHitBeforeRelease(), "did not take the release token for the answer 0 save")
-        self.assertIn("tapping a locked answer during the pending save did nothing", out)
+        self.assertIn("the locked-answer tap started no second save", out)
 
     def test_an_app_that_never_takes_the_release_token_stops_the_smoke(self):
         self.assert_stops(FakeLessonApp(takes_token=False), "did not take the release token")
@@ -299,7 +304,8 @@ class FakeRunTest(unittest.TestCase):
         app = self.run_with(FakeLessonApp())
         self.assertEqual(app.releases, 3, "two answer saves and one explanation save")
         self.assertFalse(app.token, "no release token left behind")
-        self.assertIn("UI PASS: a second Save tap during the held save was rejected", self.output)
+        self.assertIn("UI PASS: the second Save tap started no second save", self.output)
+        self.assertEqual(app.starts, 1, "one explanation save started since the last barrier launch")
 
     def test_a_second_save_tap_that_is_accepted_stops_the_smoke(self):
         class SecondSaveWins(FakeLessonApp):
@@ -357,6 +363,138 @@ class FakeRunTest(unittest.TestCase):
     def test_lost_input_characters_stop_the_smoke(self):
         out = self.assert_stops(FakeLessonApp(drop_chars=1), "emulator input lost characters")
         self.assertIn("progress restored after restart", out)
+
+
+class _FakeRunBase(unittest.TestCase):
+    setUp, tearDown = FakeRunTest.setUp, FakeRunTest.tearDown
+    run_with, assert_stops = FakeRunTest.run_with, FakeRunTest.assert_stops
+
+
+class ShaiProbeRegressionTest(_FakeRunBase):
+    """SHAI's review of 97f7361 (probes_script/probe_claims.py): three fake-app variants that the 97f7361 script passed with
+    all 34 UI PASS lines. Each must now stop the smoke. Synthetic geometry and handler behaviour, not Android evidence.
+    Round 2 by Lil Sibling (Grok Bot) for Mitch, from SHAI's probes."""
+
+    def test_clipped_second_save_is_not_tapped_and_stops_the_smoke(self):
+        class ClippedSecondSave(FakeLessonApp):
+            def __init__(self):
+                self.missed_second_taps = []
+                super().__init__()
+
+            def render(self):
+                root = super().render()
+                if self.pending and self.pending[0] == "explanation":
+                    smoke.control(smoke.dialog_root(root), smoke.LESSON_SAVE_BUTTON).set("bounds", "[50,1800][1030,1890]")
+                return root
+
+            def adb(self, *args, timeout=35):
+                if self.pending and self.pending[0] == "explanation" and args[:3] == ("shell", "input", "tap"):
+                    if int(args[4]) >= 1700:
+                        self.missed_second_taps.append(list(map(int, args[3:5])))
+                        return ""
+                return super().adb(*args, timeout=timeout)
+
+        app = ClippedSecondSave()
+        out = self.assert_stops(app, "could not reach disabled, fully visible control")
+        self.assertEqual(app.missed_second_taps, [], "no tap is sent to a clipped target")
+        self.assertNotIn("second Save tap started no second save", out)
+
+    def test_pending_answers_and_saving_off_screen_stop_the_smoke(self):
+        class InvisibleAnswers(FakeLessonApp):
+            def render(self):
+                root = super().render()
+                if self.pending and self.pending[0] == "progress":
+                    dialog = smoke.dialog_root(root)
+                    for text in smoke.LESSON_OPTIONS:
+                        smoke.control(dialog, text).set("bounds", "[50,2000][1030,2090]")
+                    for node in dialog.iter("node"):
+                        if smoke.label(node) == smoke.LESSON_SAVING:
+                            node.set("bounds", "[0,0][0,0]")
+                    assert smoke.answers_locked(smoke.lesson_view(root)), "the old tree-only check would still pass"
+                return root
+
+        out = self.assert_stops(InvisibleAnswers(), "not seen locked with 'Saving…' on screen")
+        self.assertNotIn("locked-answer tap", out)
+
+    def test_saving_visible_but_one_answer_off_screen_stops_the_smoke(self):
+        class OneAnswerOffScreen(FakeLessonApp):
+            def render(self):
+                root = super().render()
+                if self.pending and self.pending[0] == "progress":
+                    smoke.control(smoke.dialog_root(root), smoke.LESSON_OPTIONS[2]).set("bounds", "[50,1650][1030,1760]")
+                return root
+
+        self.assert_stops(OneAnswerOffScreen(), "not seen locked with 'Saving…' on screen")
+
+    def test_a_second_save_accepted_with_the_same_content_stops_the_smoke(self):
+        class AcceptedSameContentSecondSave(FakeLessonApp):
+            def __init__(self):
+                self.accepted_second_saves = 0
+                super().__init__()
+
+            def adb(self, *args, timeout=35):
+                if self.pending and self.pending[0] == "explanation" and args[:3] == ("shell", "input", "tap"):
+                    _, action = self.targets.get(int(args[4]) // 100, (False, None))
+                    if action and action[0] == "save":
+                        # Broken handler: accepts a second save of the same text; still pending, nothing written yet.
+                        self.accepted_second_saves += 1
+                        self.act(action)
+                        return ""
+                return super().adb(*args, timeout=timeout)
+
+        app = AcceptedSameContentSecondSave()
+        out = self.assert_stops(app, "save starts=2")
+        self.assertEqual(app.accepted_second_saves, 1)
+        self.assertNotIn("second Save tap started no second save", out)
+
+    def test_an_answer_tap_that_starts_two_saves_stops_the_smoke(self):
+        class DoubleStart(FakeLessonApp):
+            def begin(self, kind, value):
+                super().begin(kind, value)
+                if kind == "progress" and self.barrier:
+                    self.starts += 1   # a second save launched for one tap
+
+        self.assert_stops(DoubleStart(), "answer 0 tap: the app started 2 lesson save(s)")
+
+    def test_a_locked_answer_tap_that_starts_a_save_stops_the_smoke(self):
+        class LockedTapStarts(FakeLessonApp):
+            def adb(self, *args, timeout=35):
+                if self.pending and self.pending[0] == "progress" and args[:3] == ("shell", "input", "tap"):
+                    self.starts += 1   # handler launched a save despite the disabled button
+                    return ""
+                return super().adb(*args, timeout=timeout)
+
+        self.assert_stops(LockedTapStarts(), "tap on a locked answer during the pending save: the app started 2")
+
+    def test_negative_tap_helper_refuses_an_enabled_target_and_does_not_need_clickable(self):
+        app = FakeLessonApp()
+        smoke.adb, smoke.hierarchy, smoke.time = app.adb, app.render, _Clock()
+        app.open = True
+        taps = []
+        saved_tap = smoke.tap
+        smoke.tap = lambda node: taps.append(node.get("bounds"))
+        try:
+            with self.assertRaises(AssertionError) as ctx:
+                smoke.tap_disabled_lesson_control(smoke.LESSON_OPTIONS[0], "enabled target")
+            self.assertIn("is enabled; this negative tap needs it disabled", str(ctx.exception))
+            root = app.render()
+            node = smoke.control(smoke.dialog_root(root), smoke.LESSON_OPTIONS[0])
+            node.set("enabled", "false")
+            node.set("clickable", "false")
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()):
+                used = smoke.tap_disabled_lesson_control(smoke.LESSON_OPTIONS[0], "disabled, not clickable", root=root, swipes=0)
+            self.assertIs(used, root, "taps the snapshot it checked")
+            self.assertEqual(taps, [node.get("bounds")])
+        finally:
+            smoke.tap = saved_tap
+
+    def test_enabled_tap_helper_is_unchanged_and_still_refuses_disabled_targets(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        body = source[source.index("def tap_lesson_control("):source.index("def tap_answer_and_check_lock(")]
+        enabled_helper = body[:body.index("def tap_disabled_lesson_control(")]
+        self.assertIn('node.get("enabled") == "true" and node.get("clickable") == "true"', enabled_helper)
+        self.assertNotIn("allow_disabled", source)
 
 
 def kotlin_const(name):
