@@ -24,21 +24,29 @@ LOOKUP = [(True, "333"), (False, "DEFINE ... 144 HOLD")]
 
 
 class FakeLessonApp:
-    """Scripted model of the app's Lesson 001 dialog as MainActivity.kt builds it. A save started with a delay stays
-    pending for pending_dumps UI dumps, then commits. Flags model broken apps the smoke must catch."""
+    """Scripted model of the app's Lesson 001 dialog as MainActivity.kt builds it. Started with the barrier extra, a save
+    stays pending (for any number of UI dumps) until the release token appears in app-private storage; the app then
+    deletes the token and commits on the next dump. Flags model broken apps the smoke must catch:
+    auto_release_after=N ends a held save by itself after N dumps (cap hit), takes_token=False never takes the token."""
 
-    def __init__(self, pending_dumps=3, buttons_lock=True, honour_delay=True, write_early=False, drop_chars=0):
-        self.pending_dumps, self.buttons_lock, self.honour_delay = pending_dumps, buttons_lock, honour_delay
+    def __init__(self, buttons_lock=True, honour_barrier=True, auto_release_after=None, takes_token=True,
+                 write_early=False, drop_chars=0):
+        self.buttons_lock, self.honour_barrier = buttons_lock, honour_barrier
+        self.auto_release_after, self.takes_token = auto_release_after, takes_token
         self.write_early, self.drop_chars = write_early, drop_chars
         self.saved_progress = None      # "a,p,c" as Lesson001.encode
         self.saved_expl = None
-        self.delay = 0
+        self.barrier = False
+        self.token = False              # files/shai_test_lesson_save_release exists
+        self.releases = 0               # saves released by the test's token
         self.lines = []
         self.start()
 
     # --- app lifecycle
-    def start(self, delay=0):
-        self.delay = delay if self.honour_delay else 0
+    def start(self, barrier=False):
+        self.barrier = barrier and self.honour_barrier
+        if self.barrier:
+            self.token = False          # Lesson001TestHooks.saveBarrier removes a stale token
         self.open = False
         self.pending = None             # (kind, value, dumps left)
         self.keyboard = False
@@ -55,10 +63,10 @@ class FakeLessonApp:
             self.saved_expl = value
 
     def begin(self, kind, value):
-        if self.delay:
+        if self.barrier:
             if self.write_early:
                 self.commit(kind, value)
-            self.pending = (kind, value, self.pending_dumps)
+            self.pending = (kind, value, 0)
         else:
             self.commit(kind, value)
 
@@ -69,6 +77,21 @@ class FakeLessonApp:
         if self.saved_expl is not None:
             out["lesson001_explanation"] = self.saved_expl
         return out
+
+    def poll(self, dumped=False):
+        """One look by a held save at the barrier (Lesson001SaveBarrier.check). A UI dump also counts towards auto-release."""
+        if not self.pending:
+            return
+        kind, value, dumps = self.pending
+        released = self.token and self.takes_token
+        if released:
+            self.token, self.releases = False, self.releases + 1
+        if released or (dumped and self.auto_release_after is not None and dumps >= self.auto_release_after):
+            self.pending = None
+            if not self.write_early:
+                self.commit(kind, value)
+        elif dumped:
+            self.pending = (kind, value, dumps + 1)
 
     # --- screen
     def statuses(self):
@@ -82,14 +105,7 @@ class FakeLessonApp:
         return s
 
     def render(self):
-        if self.pending:
-            kind, value, left = self.pending
-            if left <= 0:
-                self.pending = None
-                if not self.write_early:
-                    self.commit(kind, value)
-            else:
-                self.pending = (kind, value, left - 1)
+        self.poll(dumped=True)
         self.targets = {}
         hier = ET.Element("hierarchy")
         rows = [0]
@@ -134,11 +150,23 @@ class FakeLessonApp:
             self.start()
             return ""
         if a[:3] == ["shell", "am", "start"]:
-            delay = int(a[a.index("--el") + 2]) if "--el" in a else 0
             if "--el" in a:
-                assert a[a.index("--el") + 1] == smoke.LESSON_DELAY_EXTRA
-            self.start(delay)
+                assert a[a.index("--el") + 1] == smoke.LESSON_BARRIER_EXTRA
+                assert int(a[a.index("--el") + 2]) == smoke.LESSON_BARRIER_MAX_MS
+            self.start("--el" in a)
             return "Status: ok"
+        if len(a) == 2 and a[0] == "shell" and a[1].startswith(f"run-as {APP} sh -c '"):
+            cmd = a[1]
+            assert smoke.LESSON_RELEASE_FILE in cmd, cmd
+            if ": > " in cmd:
+                self.token = True
+                return ""
+            if "rm -f " in cmd:
+                self.token = False
+                return ""
+            if "if [ -e " in cmd:
+                self.poll()  # the real app polls on its own (every 100 ms), not only when the UI is dumped
+                return "present" if self.token else "absent"
         if a[:3] == ["shell", "input", "tap"]:
             row = int(a[4]) // 100
             enabled, action = self.targets.get(row, (False, None))
@@ -242,14 +270,85 @@ class FakeRunTest(unittest.TestCase):
         self.assertIn("UI PASS: Lesson 001 opened with no model", out)
         self.assertNotIn("stored progress", out, "must stop at the first failure")
 
-    def test_a_save_too_fast_to_observe_stops_the_smoke(self):
-        self.assert_stops(FakeLessonApp(pending_dumps=0), "not seen locked")
+    def test_a_barrier_that_does_not_hold_stops_the_smoke(self):
+        self.assert_stops(FakeLessonApp(auto_release_after=0), "not seen locked")
 
     def test_pending_that_ends_before_the_locked_tap_is_checked_stops_the_smoke(self):
-        self.assert_stops(FakeLessonApp(pending_dumps=1), "save finished before the tap on a locked answer could be checked")
+        self.assert_stops(FakeLessonApp(auto_release_after=1), "save finished before the tap on a locked answer could be checked")
 
-    def test_release_like_app_ignoring_the_delay_stops_the_smoke(self):
-        self.assert_stops(FakeLessonApp(honour_delay=False), "not seen locked")
+    def test_a_save_that_ended_before_the_release_stops_the_smoke(self):
+        # Held through the locked-answer checks, then ends by itself (cap) just before the test releases it: the token stays.
+        class CapHitBeforeRelease(FakeLessonApp):
+            def adb(self, *args, timeout=35):
+                if len(args) == 2 and ": > " in args[1] and self.pending:
+                    self.pending = None
+                    self.commit("progress", "1,0,0")
+                return super().adb(*args, timeout=timeout)
+
+        out = self.assert_stops(CapHitBeforeRelease(), "did not take the release token for the answer 0 save")
+        self.assertIn("tapping a locked answer during the pending save did nothing", out)
+
+    def test_an_app_that_never_takes_the_release_token_stops_the_smoke(self):
+        self.assert_stops(FakeLessonApp(takes_token=False), "did not take the release token")
+
+    def test_release_like_app_ignoring_the_barrier_stops_the_smoke(self):
+        self.assert_stops(FakeLessonApp(honour_barrier=False), "not seen locked")
+
+    def test_the_test_releases_each_held_save_exactly_once(self):
+        app = self.run_with(FakeLessonApp())
+        self.assertEqual(app.releases, 3, "two answer saves and one explanation save")
+        self.assertFalse(app.token, "no release token left behind")
+        self.assertIn("UI PASS: a second Save tap during the held save was rejected", self.output)
+
+    def test_a_second_save_tap_that_is_accepted_stops_the_smoke(self):
+        class SecondSaveWins(FakeLessonApp):
+            def act(self, action):
+                if action[0] == "save" and self.pending is not None:
+                    self.pending = None
+                    self.commit("explanation", self.field)  # a second save that skips the barrier
+                    return
+                super().act(action)
+
+        app = SecondSaveWins()
+        app.buttons_lock = True
+        smoke_tap = smoke.tap
+        try:
+            # Let taps reach the handler even on a disabled Save, as a broken app would.
+            def tap(node):
+                row = int(re.findall(r"-?\d+", node.get("bounds"))[1]) // 100
+                enabled, action = app.targets.get(row, (False, None))
+                if action and action[0] == "save":
+                    app.act(action)
+                    return
+                smoke_tap(node)
+            smoke.tap = tap
+            self.assert_stops(app, "second Save tap during the held explanation save was not rejected")
+        finally:
+            smoke.tap = smoke_tap
+
+    def test_cleanup_releases_any_held_save_and_removes_the_token(self):
+        app = FakeLessonApp()
+        clock = _Clock()
+        clock.sleep = lambda _s: app.poll()  # the real app polls the token while the script sleeps
+        smoke.adb, smoke.time = app.adb, clock
+        app.start(True)
+        app.open, app.state = True, [1, False, 0]
+        app.begin("progress", "1,0,0")
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            smoke.end_lesson_save_hold()
+        self.assertIsNone(app.pending, "the held save was released")
+        self.assertEqual(app.saved_progress, "1,0,0")
+        self.assertEqual(app.releases, 1)
+        self.assertFalse(app.token, "no token left to release a later save")
+
+        def broken(*_a, **_k):
+            raise smoke.subprocess.CalledProcessError(1, "adb")
+        smoke.adb = broken
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            smoke.end_lesson_save_hold()  # must not raise over the original failure
+        self.assertIn("cleanup skipped", out.getvalue())
 
     def test_saving_shown_after_the_write_already_happened_stops_the_smoke(self):
         self.assert_stops(FakeLessonApp(write_early=True), "Progress was written while 'Saving…' was still shown")
@@ -285,11 +384,21 @@ class StaticTest(unittest.TestCase):
         for button in (smoke.LESSON_BUTTON, smoke.LESSON_SAVE_BUTTON, smoke.LESSON_CLOSE):
             self.assertIn('Text("%s")' % button, main)
 
-    def test_delay_extra_matches_the_app_and_its_limit(self):
+    def test_barrier_extra_token_and_cap_match_the_app(self):
         hooks = HOOKS_KT.read_text(encoding="utf-8")
-        self.assertIn('const val EXTRA_SAVE_DELAY_MS = "%s"' % smoke.LESSON_DELAY_EXTRA, hooks)
-        limit = int(re.search(r"MAX_SAVE_DELAY_MS = ([\d_]+)L", hooks).group(1).replace("_", ""))
-        self.assertTrue(0 < smoke.LESSON_SAVE_DELAY_MS <= limit)
+        self.assertIn('const val EXTRA_SAVE_BARRIER_MS = "%s"' % smoke.LESSON_BARRIER_EXTRA, hooks)
+        self.assertIn('const val RELEASE_FILE_NAME = "%s"' % smoke.LESSON_RELEASE_FILE.removeprefix("files/"), hooks)
+        self.assertTrue(smoke.LESSON_RELEASE_FILE.startswith("files/"), "the app looks in Context.filesDir")
+        limit = int(re.search(r"MAX_SAVE_BARRIER_MS = ([\d_]+)L", hooks).group(1).replace("_", ""))
+        self.assertTrue(0 < smoke.LESSON_BARRIER_MAX_MS <= limit)
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("shai_test_lesson_save_delay_ms", source)
+        self.assertNotIn("LESSON_SAVE_DELAY_MS", source)
+
+    def test_main_always_cleans_up_the_barrier(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        body = source[source.index("def main():"):]
+        self.assertRegex(body, r"try:\n\s+lesson001_steps\(saved_lookup\)\n\s+finally:\n\s+end_lesson_save_hold\(\)")
 
     def test_lesson_progress_parsing(self):
         self.assertIsNone(smoke.lesson_progress(None))

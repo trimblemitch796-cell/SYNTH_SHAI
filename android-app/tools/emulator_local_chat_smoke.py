@@ -384,10 +384,14 @@ LESSON_EXPLAIN_LABEL = "Automatic feedback — checks for words and may miss you
 LESSON_SAVE_BUTTON = "Save and check my words"
 LESSON_CLOSE = "Close"
 LESSON_EXPLANATION = "I would check evidence first"
-# Debug-build-only hook (Lesson001TestHooks.kt): each lesson save waits this long BEFORE its unchanged commit(), so the
-# pending state can be seen. A release build ignores it. Must stay within MAX_SAVE_DELAY_MS (10000).
-LESSON_DELAY_EXTRA = "shai_test_lesson_save_delay_ms"
-LESSON_SAVE_DELAY_MS = 10000
+# Debug-build-only save barrier (Lesson001TestHooks.kt): started with LESSON_BARRIER_EXTRA, the app holds each lesson save
+# BEFORE its unchanged commit() until this script creates LESSON_RELEASE_FILE in app-private storage with run-as; the app
+# deletes the file (one file releases one save). The hold auto-releases after LESSON_BARRIER_MAX_MS (app cap 60000) only
+# if the script never releases it, so slow UI dumps cannot race the pending checks. Release builds have no barrier, and
+# normal launches without the extra never wait.
+LESSON_BARRIER_EXTRA = "shai_test_lesson_save_barrier_ms"
+LESSON_BARRIER_MAX_MS = 60000
+LESSON_RELEASE_FILE = "files/shai_test_lesson_save_release"
 
 
 def lesson_progress(value):
@@ -460,13 +464,45 @@ def answers_open(view):
     return view.get("open", False) and not view["saving"] and all(s is True for s in view["options"])
 
 
-def launch_lesson_app(delay_ms=0):
+def launch_lesson_app(hold_saves=False):
     adb("shell", "am", "force-stop", APP)
-    if delay_ms:
-        result = adb("shell", "am", "start", "-W", "-n", ACTIVITY, "--el", LESSON_DELAY_EXTRA, str(delay_ms))
+    if hold_saves:
+        result = adb("shell", "am", "start", "-W", "-n", ACTIVITY, "--el", LESSON_BARRIER_EXTRA, str(LESSON_BARRIER_MAX_MS))
         assert "Error" not in result, result
-        return wait_ui(lambda r: has_text(r, "SYNTH_SHAI"), f"activity opened with the debug-only lesson save delay ({delay_ms} ms)")
+        return wait_ui(lambda r: has_text(r, "SYNTH_SHAI"), "activity opened with the debug-only lesson save barrier")
     return launch()
+
+
+def lesson_release_pending():
+    """True while the release token exists in app-private storage (run-as; debug builds only)."""
+    out = adb("shell", f"run-as {APP} sh -c 'if [ -e {LESSON_RELEASE_FILE} ]; then echo present; else echo absent; fi'")
+    if out not in ("present", "absent"):
+        raise AssertionError(f"Could not read the lesson release token with run-as: {out!r}")
+    return out == "present"
+
+
+def release_lesson_save(description, seconds=15):
+    """Release the ONE held lesson save, then prove the app took the token. The app deletes the token only while it is
+    still holding a save, so a token left behind means the save had already ended (auto-release cap) or never held."""
+    adb("shell", f"run-as {APP} sh -c 'mkdir -p files && : > {LESSON_RELEASE_FILE}'")
+    deadline = time.monotonic() + seconds
+    while lesson_release_pending():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"The app did not take the release token for the {description} within {seconds} s: the held save "
+                                 "had already ended (auto-release cap hit?) or the debug save barrier is not running")
+        time.sleep(0.2)
+    print(f"UI PASS: {description} released by the test (the app took the release token)", flush=True)
+
+
+def end_lesson_save_hold():
+    """Cleanup on every exit of the lesson steps (pass or fail): release any save still held, then remove the token so it
+    cannot release a later save. Best effort: never hides the original failure."""
+    try:
+        adb("shell", f"run-as {APP} sh -c 'mkdir -p files && : > {LESSON_RELEASE_FILE}'")
+        time.sleep(0.5)
+        adb("shell", f"run-as {APP} sh -c 'rm -f {LESSON_RELEASE_FILE}'")
+    except Exception as exc:  # noqa: BLE001 - cleanup only
+        print(f"NOTE: lesson save barrier cleanup skipped: {exc}", flush=True)
 
 
 def open_lesson(description):
@@ -511,19 +547,20 @@ def tap_answer_and_check_lock(choice, probe_choice, expected_saved):
     first = lesson_view(first_root)
     if not answers_locked(first):
         raise AssertionError("Answer buttons were not seen locked with 'Saving…' right after the tap "
-                             f"(save delay {LESSON_SAVE_DELAY_MS} ms): options={first.get('options')}, saving={first.get('saving')}")
+                             f"(debug save barrier held): options={first.get('options')}, saving={first.get('saving')}")
     print(f"UI PASS: answer {choice} tapped; 'Saving…' shown and all answer buttons disabled while the save is pending", flush=True)
     # Same dump as the check above (no second dump), so the tap lands as early in the pending save as possible.
     tap(control(dialog_root(first_root), LESSON_OPTIONS[probe_choice]))
     still = read_prefs().get("lesson001")
     after = lesson_view(hierarchy())
     if not answers_locked(after):
-        raise AssertionError("The save finished before the tap on a locked answer could be checked; raise LESSON_SAVE_DELAY_MS "
-                             "(the app caps it at 10000 ms) or speed up the emulator")
+        raise AssertionError("The save finished before the tap on a locked answer could be checked, although the test had not "
+                             "released it: the debug save barrier did not hold (or hit its cap)")
     assert lesson_progress(still) == lesson_progress(expected_saved[1]), \
         f"Progress was written while 'Saving…' was still shown: {still!r}"
     print("UI PASS: tapping a locked answer during the pending save did nothing; nothing new was written while 'Saving…' was shown", flush=True)
-    root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again", seconds=LESSON_SAVE_DELAY_MS / 1000 + 20)
+    release_lesson_save(f"answer {choice} save")
+    root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again")
     saved = read_prefs().get("lesson001")
     assert lesson_progress(saved) == lesson_progress(expected_saved[0]), \
         f"Stored progress {saved!r} differs from the answer on screen (expected {expected_saved[0]!r}); the locked tap leaked through"
@@ -552,8 +589,8 @@ def lesson001_steps(saved_lookup):
     """EMU-06. Runs with NO model, after the lookup restore checks and BEFORE the model fixture overwrites the preferences.
     Each step prints "UI PASS" or stops the whole smoke with an AssertionError (non-zero exit)."""
     assert "lesson001" not in read_prefs() and "lesson001_explanation" not in read_prefs(), "Lesson progress existed before the lesson ran"
-    # 1. Open with no model; a pending save is made visible by the debug-only delay.
-    launch_lesson_app(LESSON_SAVE_DELAY_MS)
+    # 1. Open with no model; each save is held open by the debug-only barrier until this script releases it.
+    launch_lesson_app(hold_saves=True)
     view = open_lesson("Lesson 001 opened with no model")
     assert answers_open(view) and not view["wrong"] and not view["right"], f"Lesson did not start fresh: {view['options']}"
     print("UI PASS: Lesson 001 starts fresh: three answer buttons enabled, no feedback", flush=True)
@@ -570,7 +607,7 @@ def lesson001_steps(saved_lookup):
     view = tap_answer_and_check_lock(1, 2, ("2,1,1", "1,0,0"))
     assert view["right"], "Correct answer did not show the 'Correct.' feedback"
     find_in_lesson(lambda v: v["quiz_done"] and v["field"] is not None, "correct answer: 'Quiz completed' and the explanation box unlocked")
-    # 4. Restart (normal launch, no delay): progress is restored from storage.
+    # 4. Restart (normal launch, no barrier): progress is restored from storage.
     launch_lesson_app(0)
     view = open_lesson("Lesson 001 reopened after an app restart")
     assert answers_open(view), f"Answer buttons not enabled after restart: {view['options']}"
@@ -578,7 +615,7 @@ def lesson001_steps(saved_lookup):
     assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Saved progress changed during restart"
     find_in_lesson(lambda v: v["quiz_done"] and v["field"] == "", "progress restored after restart: 'Quiz completed', empty explanation box")
     # 5. Explanation: Save is disabled while pending, then 'saved — not reviewed'; restored after another restart.
-    launch_lesson_app(LESSON_SAVE_DELAY_MS)
+    launch_lesson_app(hold_saves=True)
     open_lesson("Lesson 001 reopened for the explanation step")
     type_lesson_explanation(LESSON_EXPLANATION)
     view = find_in_lesson(lambda v: v["save_button"] is True, "'Save and check my words' enabled")
@@ -588,9 +625,16 @@ def lesson001_steps(saved_lookup):
         raise AssertionError(f"Explanation save not seen pending: saving={view['saving']}, save button={view['save_button']}")
     assert "lesson001_explanation" not in read_prefs(), "Explanation written while 'Saving…' was still shown"
     print("UI PASS: explanation save pending: 'Saving…' shown, Save disabled, nothing written yet", flush=True)
+    # While the barrier holds the save, a second Save tap must be rejected (no second save, nothing written, still pending).
+    tap(control(dialog_root(hierarchy()), LESSON_SAVE_BUTTON))
+    again = lesson_view(hierarchy())
+    if not (again.get("open") and again["saving"] and again["save_button"] is False) or "lesson001_explanation" in read_prefs():
+        raise AssertionError("A second Save tap during the held explanation save was not rejected: "
+                             f"saving={again.get('saving')}, save button={again.get('save_button')}")
+    print("UI PASS: a second Save tap during the held save was rejected; still 'Saving…', nothing written", flush=True)
+    release_lesson_save("explanation save")
     wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"])(lesson_view(r)),
-            "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown",
-            seconds=LESSON_SAVE_DELAY_MS / 1000 + 20)
+            "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
     assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Stored explanation differs from the typed text"
     launch_lesson_app(0)
     open_lesson("Lesson 001 reopened after a second restart")
@@ -686,7 +730,10 @@ def main():
     assert not any(label(n).startswith("SHAI · AI-generated") for n in nodes(restored)), "Restored lookup shown as AI text"
     print("UI PASS: code lookup restored after restart as a SYSTEM NOTICE (events v2|U;R)", flush=True)
     # EMU-06 (Pluto): Lesson 001 with no model, BEFORE the model fixture below overwrites the preferences.
-    lesson001_steps(saved_lookup)
+    try:
+        lesson001_steps(saved_lookup)
+    finally:
+        end_lesson_save_hold()  # never leave a held save (or a stray release token) behind, pass or fail
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]
