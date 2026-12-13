@@ -615,10 +615,39 @@ def lesson_control_fully_visible(dialog, node):
     return True
 
 
-def tap_lesson_control(text, description, towards_end=True, swipes=6):
-    """Scroll a lesson control fully into view, then tap the same checked snapshot. Never tap a clipped target."""
-    for attempt in range(swipes + 1):
+# Settle check (Muskegon, ported from local commit e6f928b; PR #139 did not include it). A UI dump taken while the lesson
+# is still scrolling or re-laying out can show a control at a position it will not have a moment later, so a tap computed
+# from it lands elsewhere. Wait until two consecutive dumps agree on every lesson node's label, bounds, enabled and
+# clickable values, and only then choose and tap from that settled snapshot. A layout that never settles fails WITHOUT a tap.
+LESSON_SETTLE_READS = 6
+LESSON_SETTLE_PAUSE_S = 0.3
+
+
+def settle_signature(root):
+    dialog = dialog_root(root)
+    return None if dialog is None else tuple((label(n), n.get("bounds", ""), n.get("enabled", ""), n.get("clickable", ""))
+                                             for n in dialog.iter("node"))
+
+
+def settled_lesson_hierarchy(first=None, reads=LESSON_SETTLE_READS):
+    """A UI dump equal to the one before it (see the settle check above); raises after reads more dumps without a match."""
+    root = first if first is not None else hierarchy()
+    before = settle_signature(root)
+    for _ in range(reads):
+        time.sleep(LESSON_SETTLE_PAUSE_S)
         root = hierarchy()
+        now = settle_signature(root)
+        if now == before:
+            return root
+        before = now
+    raise AssertionError(f"Lesson 001 layout never settled after {reads} more UI dumps; nothing tapped")
+
+
+def tap_lesson_control(text, description, towards_end=True, swipes=6):
+    """Scroll a lesson control fully into view, then tap the same checked snapshot, which is taken only after the layout
+    has settled (two matching dumps). Never tap a clipped target."""
+    for attempt in range(swipes + 1):
+        root = settled_lesson_hierarchy()
         dialog = dialog_root(root)
         if dialog is None:
             raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
@@ -639,7 +668,9 @@ def tap_disabled_lesson_control(text, description, root=None, towards_end=True, 
     and the tap goes to that same snapshot's coordinates. clickable=true is not required: a disabled control may report
     clickable=false. An enabled, absent or unreachable target fails without a tap. Returns the snapshot that was used."""
     for attempt in range(swipes + 1):
-        root = hierarchy() if root is None else root
+        # A snapshot handed in by the caller is used as it is (the check and the tap must share one snapshot); a snapshot
+        # this helper takes itself is settled first.
+        root = settled_lesson_hierarchy() if root is None else root
         dialog = dialog_root(root)
         if dialog is None:
             raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
