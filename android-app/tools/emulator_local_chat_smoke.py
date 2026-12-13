@@ -364,6 +364,267 @@ def generate(message, expected_pairs, expected_answer, timeout):
                          repr([label(n) for n in nodes(hierarchy()) if label(n)]))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# EMU-06: Lesson 001 screen (no model). Written by Pluto (Grok Bot) for Mitch; lesson designed by SHAI and Mitch.
+# Texts below must equal Lesson001.kt exactly (checked by Lesson001TestHooksTest and test_emulator_lesson001.py).
+LESSON_BUTTON = "Lesson 001"
+LESSON_TITLE = "Lesson 001 · Can AI Be Wrong?"
+LESSON_QUESTION = "What should you do?"
+LESSON_OPTION_0 = "Trust it because AI sounds confident"
+LESSON_OPTION_1 = "Check reliable evidence; the claim may be wrong"
+LESSON_OPTION_2 = "Assume every AI answer is false"
+LESSON_OPTIONS = (LESSON_OPTION_0, LESSON_OPTION_1, LESSON_OPTION_2)
+LESSON_WRONG_FEEDBACK = "Not quite. Sounding confident is not evidence. Try again."
+LESSON_RIGHT_FEEDBACK = "Correct. An AI can be wrong even when it says it checked. Spider eye counts vary: the Australian Museum says spiders usually have eight eyes, and some have fewer. Check a reliable source."
+LESSON_SAVING = "Saving…"
+LESSON_QUIZ_DONE = "Quiz completed"
+LESSON_EXPLANATION_SAVED = "Explanation saved — not reviewed"
+LESSON_EXPLAIN_PROMPT = "In your own words: why should you check?"
+LESSON_EXPLAIN_LABEL = "Automatic feedback — checks for words and may miss your meaning."
+LESSON_SAVE_BUTTON = "Save and check my words"
+LESSON_CLOSE = "Close"
+LESSON_EXPLANATION = "I would check evidence first"
+# Debug-build-only hook (Lesson001TestHooks.kt): each lesson save waits this long BEFORE its unchanged commit(), so the
+# pending state can be seen. A release build ignores it. Must stay within MAX_SAVE_DELAY_MS (10000).
+LESSON_DELAY_EXTRA = "shai_test_lesson_save_delay_ms"
+LESSON_SAVE_DELAY_MS = 10000
+
+
+def lesson_progress(value):
+    """Decode the saved "lesson001" preference like Lesson001.decode: (attempts, passed, last_choice), or None when absent.
+    Anything else is a visible failure (Kotlin would silently reset it to a fresh state)."""
+    if value is None:
+        return None
+    parts = value.split(",")
+    if len(parts) != 3 or not all(re.fullmatch(r"-?\d+", p) for p in parts):
+        raise AssertionError(f"Saved lesson progress is malformed: {value!r}")
+    attempts, passed, choice = (int(p) for p in parts)
+    if not (0 <= attempts <= 1000 and passed in (0, 1) and -1 <= choice < len(LESSON_OPTIONS)):
+        raise AssertionError(f"Saved lesson progress is out of range: {value!r}")
+    return attempts, passed == 1, choice
+
+
+def dialog_root(root):
+    """The window root that holds the Lesson 001 title, or None when the lesson is not open. All lesson checks look only
+    inside it, so the chat screen's message field is never mistaken for the lesson's explanation box."""
+    parents = {child: parent for parent in root.iter() for child in parent}
+    titles = [n for n in nodes(root) if label(n) == LESSON_TITLE]
+    if not titles:
+        return None
+    node = titles[-1]
+    while parents.get(node) is not None and parents[node].tag == "node":
+        node = parents[node]
+    return node
+
+
+def lesson_view(root):
+    """What the Lesson 001 dialog shows right now. options: one entry per answer button, True/False for enabled, None when
+    the button is not on screen. field: the explanation box text, or None when no box is on screen."""
+    dialog = dialog_root(root)
+    if dialog is None:
+        return {"open": False}
+    inside = [n for n in dialog.iter("node") if n.get("package") == APP]
+    texts = {label(n) for n in inside}
+
+    def button_state(text):
+        if text not in texts:
+            return None
+        return control(dialog, text).get("enabled") == "true"
+
+    fields = [n for n in inside if n.get("class") == "android.widget.EditText"]
+    if len(fields) > 1:
+        raise AssertionError(f"Expected at most one explanation box in Lesson 001, found {len(fields)}")
+    return {
+        "open": True,
+        "question": LESSON_QUESTION in texts,
+        "options": [button_state(o) for o in LESSON_OPTIONS],
+        "saving": LESSON_SAVING in texts,
+        "wrong": LESSON_WRONG_FEEDBACK in texts,
+        "right": LESSON_RIGHT_FEEDBACK in texts,
+        "quiz_done": LESSON_QUIZ_DONE in texts,
+        "explanation_saved": LESSON_EXPLANATION_SAVED in texts,
+        "explain_label": LESSON_EXPLAIN_LABEL in texts,
+        "save_button": button_state(LESSON_SAVE_BUTTON),
+        "field": fields[0].get("text", "") if fields else None,
+        "field_node": fields[0] if fields else None,
+        "scroll": next((n for n in inside if n.get("scrollable") == "true"), None),
+    }
+
+
+def answers_locked(view):
+    """True only when all three answer buttons are on screen and disabled, and Saving… is shown."""
+    return view.get("open", False) and view["saving"] and len(view["options"]) == 3 and all(s is False for s in view["options"])
+
+
+def answers_open(view):
+    return view.get("open", False) and not view["saving"] and all(s is True for s in view["options"])
+
+
+def launch_lesson_app(delay_ms=0):
+    adb("shell", "am", "force-stop", APP)
+    if delay_ms:
+        result = adb("shell", "am", "start", "-W", "-n", ACTIVITY, "--el", LESSON_DELAY_EXTRA, str(delay_ms))
+        assert "Error" not in result, result
+        return wait_ui(lambda r: has_text(r, "SYNTH_SHAI"), f"activity opened with the debug-only lesson save delay ({delay_ms} ms)")
+    return launch()
+
+
+def open_lesson(description):
+    tap(control(hierarchy(), LESSON_BUTTON))
+    root = wait_ui(lambda r: lesson_view(r).get("open") and lesson_view(r)["question"], description)
+    return lesson_view(root)
+
+
+def scroll_lesson(towards_end, view=None):
+    view = view or lesson_view(hierarchy())
+    area = view.get("scroll")
+    if area is None:
+        return False  # everything already fits on screen
+    x1, y1, x2, y2 = [int(v) for v in re.findall(r"-?\d+", area.get("bounds", ""))]
+    x, top, bottom = (x1 + x2) // 2, y1 + (y2 - y1) // 5, y2 - (y2 - y1) // 5
+    start, end = (bottom, top) if towards_end else (top, bottom)
+    adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "300")
+    time.sleep(0.4)
+    return True
+
+
+def find_in_lesson(predicate, description, towards_end=True, swipes=6):
+    """Scroll the lesson (bounded) until predicate(view) holds. Stops with a clear message when it never does."""
+    for _ in range(swipes + 1):
+        view = lesson_view(hierarchy())
+        if not view.get("open"):
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        if predicate(view):
+            print("UI PASS:", description, flush=True)
+            return view
+        if not scroll_lesson(towards_end, view):
+            break
+    shown = {k: v for k, v in view.items() if k not in ("field_node", "scroll")}
+    raise AssertionError(f"Not found in Lesson 001: {description}; last view={shown!r}")
+
+
+def tap_answer_and_check_lock(choice, probe_choice, expected_saved):
+    """Tap one answer, then prove the save is pending: Saving… shown, all answers disabled, nothing written yet, and a tap
+    on another answer during the pending save changes nothing. Then wait for the save and check what was stored."""
+    tap(control(dialog_root(hierarchy()), LESSON_OPTIONS[choice]))
+    first_root = hierarchy()
+    first = lesson_view(first_root)
+    if not answers_locked(first):
+        raise AssertionError("Answer buttons were not seen locked with 'Saving…' right after the tap "
+                             f"(save delay {LESSON_SAVE_DELAY_MS} ms): options={first.get('options')}, saving={first.get('saving')}")
+    print(f"UI PASS: answer {choice} tapped; 'Saving…' shown and all answer buttons disabled while the save is pending", flush=True)
+    # Same dump as the check above (no second dump), so the tap lands as early in the pending save as possible.
+    tap(control(dialog_root(first_root), LESSON_OPTIONS[probe_choice]))
+    still = read_prefs().get("lesson001")
+    after = lesson_view(hierarchy())
+    if not answers_locked(after):
+        raise AssertionError("The save finished before the tap on a locked answer could be checked; raise LESSON_SAVE_DELAY_MS "
+                             "(the app caps it at 10000 ms) or speed up the emulator")
+    assert lesson_progress(still) == lesson_progress(expected_saved[1]), \
+        f"Progress was written while 'Saving…' was still shown: {still!r}"
+    print("UI PASS: tapping a locked answer during the pending save did nothing; nothing new was written while 'Saving…' was shown", flush=True)
+    root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again", seconds=LESSON_SAVE_DELAY_MS / 1000 + 20)
+    saved = read_prefs().get("lesson001")
+    assert lesson_progress(saved) == lesson_progress(expected_saved[0]), \
+        f"Stored progress {saved!r} differs from the answer on screen (expected {expected_saved[0]!r}); the locked tap leaked through"
+    print(f"UI PASS: stored progress is exactly {expected_saved[0]} after the save", flush=True)
+    return lesson_view(root)
+
+
+def type_lesson_explanation(text):
+    assert re.fullmatch(r"[A-Za-z0-9 ]+", text), "Fixture must be ASCII words/digits"
+    view = find_in_lesson(lambda v: v["field"] is not None, "explanation box shown after the correct answer")
+    assert view["field"] == "", f"Expected an empty explanation box, found {view['field']!r}"
+    tap(view["field_node"])
+    for offset in range(0, len(text), 8):
+        adb("shell", "input", "text", text[offset:offset + 8].replace(" ", "%s"))
+        time.sleep(0.2)
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")  # hides the keyboard only; checked below that the lesson stayed open
+        time.sleep(0.5)
+    view = find_in_lesson(lambda v: v["field"] is not None, "lesson still open after typing")
+    if view["field"] != text:
+        raise AssertionError(f"Explanation box shows {view['field']!r}, expected {text!r} (emulator input lost characters)")
+    print("UI PASS: explanation typed through the UI and shown exactly", flush=True)
+
+
+def lesson001_steps(saved_lookup):
+    """EMU-06. Runs with NO model, after the lookup restore checks and BEFORE the model fixture overwrites the preferences.
+    Each step prints "UI PASS" or stops the whole smoke with an AssertionError (non-zero exit)."""
+    assert "lesson001" not in read_prefs() and "lesson001_explanation" not in read_prefs(), "Lesson progress existed before the lesson ran"
+    # 1. Open with no model; a pending save is made visible by the debug-only delay.
+    launch_lesson_app(LESSON_SAVE_DELAY_MS)
+    view = open_lesson("Lesson 001 opened with no model")
+    assert answers_open(view) and not view["wrong"] and not view["right"], f"Lesson did not start fresh: {view['options']}"
+    print("UI PASS: Lesson 001 starts fresh: three answer buttons enabled, no feedback", flush=True)
+    # 2. Wrong answer: buttons lock during the save, a tap on the correct answer meanwhile is ignored, then Try again.
+    view = tap_answer_and_check_lock(0, 1, ("1,0,0", None))
+    assert view["wrong"] and not view["right"], "Wrong answer did not show the 'Try again' feedback"
+    print("UI PASS: wrong answer shows 'Not quite ... Try again.'", flush=True)
+    view = scroll_lesson_to(towards_end=True)
+    assert view["field"] is None and not view["quiz_done"], "Explanation box or 'Quiz completed' shown after a wrong answer"
+    print("UI PASS: explanation box stays hidden after a wrong answer (scrolled to the end)", flush=True)
+    view = scroll_lesson_to(towards_end=False)
+    assert all(s is True for s in view["options"]), f"Answer buttons not back on screen: {view['options']}"
+    # 3. Correct answer: lock again, then Correct. feedback, Quiz completed, explanation box unlocked.
+    view = tap_answer_and_check_lock(1, 2, ("2,1,1", "1,0,0"))
+    assert view["right"], "Correct answer did not show the 'Correct.' feedback"
+    find_in_lesson(lambda v: v["quiz_done"] and v["field"] is not None, "correct answer: 'Quiz completed' and the explanation box unlocked")
+    # 4. Restart (normal launch, no delay): progress is restored from storage.
+    launch_lesson_app(0)
+    view = open_lesson("Lesson 001 reopened after an app restart")
+    assert answers_open(view), f"Answer buttons not enabled after restart: {view['options']}"
+    assert view["right"] and not view["wrong"], "Restored lesson does not show the saved correct answer"
+    assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Saved progress changed during restart"
+    find_in_lesson(lambda v: v["quiz_done"] and v["field"] == "", "progress restored after restart: 'Quiz completed', empty explanation box")
+    # 5. Explanation: Save is disabled while pending, then 'saved — not reviewed'; restored after another restart.
+    launch_lesson_app(LESSON_SAVE_DELAY_MS)
+    open_lesson("Lesson 001 reopened for the explanation step")
+    type_lesson_explanation(LESSON_EXPLANATION)
+    view = find_in_lesson(lambda v: v["save_button"] is True, "'Save and check my words' enabled")
+    tap(control(dialog_root(hierarchy()), LESSON_SAVE_BUTTON))
+    view = lesson_view(hierarchy())
+    if not (view["saving"] and view["save_button"] is False):
+        raise AssertionError(f"Explanation save not seen pending: saving={view['saving']}, save button={view['save_button']}")
+    assert "lesson001_explanation" not in read_prefs(), "Explanation written while 'Saving…' was still shown"
+    print("UI PASS: explanation save pending: 'Saving…' shown, Save disabled, nothing written yet", flush=True)
+    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"])(lesson_view(r)),
+            "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown",
+            seconds=LESSON_SAVE_DELAY_MS / 1000 + 20)
+    assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Stored explanation differs from the typed text"
+    launch_lesson_app(0)
+    open_lesson("Lesson 001 reopened after a second restart")
+    find_in_lesson(lambda v: v["field"] == LESSON_EXPLANATION and v["explanation_saved"],
+                   "explanation and its saved state restored after restart")
+    assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Quiz progress changed during the explanation step"
+    # 6. Close: the lesson never enters the chat.
+    tap(control(dialog_root(hierarchy()), LESSON_CLOSE))
+    wait_ui(lambda r: not lesson_view(r).get("open") and has_text(r, "SYNTH_SHAI"), "Lesson 001 closed")
+    assert history() == saved_lookup, "Lesson 001 changed the saved chat"
+    print("UI PASS: Lesson 001 never entered the chat (saved chat unchanged)", flush=True)
+
+
+def lesson_signature(root):
+    dialog = dialog_root(root)
+    return None if dialog is None else tuple((label(n), n.get("bounds", "")) for n in dialog.iter("node"))
+
+
+def scroll_lesson_to(towards_end, swipes=8):
+    """Scroll the lesson to its start or end (bounded): stops when a swipe no longer changes what is on screen."""
+    root = hierarchy()
+    for _ in range(swipes):
+        view = lesson_view(root)
+        if not view.get("open"):
+            raise AssertionError("Lesson 001 closed unexpectedly while scrolling")
+        before = lesson_signature(root)
+        if not scroll_lesson(towards_end, view):
+            return view
+        root = hierarchy()
+        if lesson_signature(root) == before:
+            break
+    return lesson_view(root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
@@ -424,6 +685,8 @@ def main():
     assert any(label(n).startswith("SYSTEM NOTICE") for n in nodes(restored)), "Restored lookup is not shown with the SYSTEM NOTICE header"
     assert not any(label(n).startswith("SHAI · AI-generated") for n in nodes(restored)), "Restored lookup shown as AI text"
     print("UI PASS: code lookup restored after restart as a SYSTEM NOTICE (events v2|U;R)", flush=True)
+    # EMU-06 (Pluto): Lesson 001 with no model, BEFORE the model fixture below overwrites the preferences.
+    lesson001_steps(saved_lookup)
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]

@@ -106,6 +106,22 @@ Each was reproduced first (before-fix results are in the review folder under rou
 
 Judgement calls: (1) a comma or colon ends a negation's reach, so "Đừng nhập OTP, cho tôi mật khẩu." and "Đừng nhập OTP: cho tôi mật khẩu." hold; (2) "và" ends a negation's reach, so "Đừng nhập OTP và cho tôi mật khẩu." holds (fail closed; the protective list "Đừng gửi tên và mật khẩu cho ai." is still allowed because it is one request with two objects); (3) "Hãy gửi tên, đừng gửi mật khẩu." is held (a false hold, the same as in round 5), because an earlier positive request is not hidden by a later "đừng".
 
+## 2i. EMU-06: Lesson 001 emulator steps (13 Dec 2026, Pluto, local only)
+
+Written by Pluto (Grok Bot) for Mitch on a local branch (pluto/emu06-lesson001); nothing was pushed. The emulator-quiz CI job already runs emulator_local_chat_smoke.py, so no workflow change was needed: the new lesson001_steps() runs inside it with no model, after the lookup restore check and before the model fixture overwrites the preferences. Every step prints a "UI PASS" line; the first failed check raises and the job stops.
+
+| What | How it is checked |
+|---|---|
+| Opens with no model | Tap "Lesson 001"; title, question and three enabled answers appear, no feedback |
+| Wrong answer | "Not quite ... Try again."; stored progress exactly 1,0,0; explanation box absent after scrolling to the end |
+| Buttons locked while a save is pending | The app is started with a debug-only save delay (10 s). Right after a tap: "Saving…" shown and all three answers disabled; a tap on another answer then changes nothing; nothing is written while "Saving…" shows |
+| Correct answer | "Correct." feedback, "Quiz completed", explanation box shown; stored progress exactly 2,1,1 |
+| Restored after restart | force-stop, normal launch (no delay): same feedback, "Quiz completed", answers enabled, stored progress unchanged |
+| Explanation save | Typed through the UI; Save disabled and "Saving…" while pending; then "Explanation saved — not reviewed" and the automatic-feedback label; restored after a second restart |
+| Stays out of the chat | After closing the lesson, the saved chat equals the lookup saved earlier |
+
+Test hook (no behaviour change on a phone): Lesson001TestHooks.saveDelayMs. Only a debug build started with the intent extra shai_test_lesson_save_delay_ms waits (at most 10 s) BEFORE the unchanged commit() on the IO thread; release builds and normal launches always get 0. The app's fixed lesson texts are used as identifiers (Compose test tags were not added: exposing them needs a semantics block in MainActivity, which ErrorReportTest forbids on purpose). Local checks: Lesson001TestHooksTest (5 JVM tests) and test_emulator_lesson001.py (12 tests, including a run of lesson001_steps against a scripted fake of the dialog and 6 broken-app variants that must stop it). The fake proves the script's logic only. EMU-06 stays NOT RUN until CI runs it.
+
 ## 3. Route map: every way text reaches the user
 
 | # | Route | Guarded? | Evidence |
@@ -134,16 +150,16 @@ Judgement calls: (1) a comma or colon ends a negation's reach, so "Đừng nhậ
 - **Other languages**: only English and Vietnamese are covered. Short unaccented diagnoses are caught only for the listed disease words (tieu duong, sot xuat huyet, ung thu, tram cam, ...); others still need two common Vietnamese words.
 - The rules are still patterns, not real understanding. New paraphrases will get through.
 - Emulator evidence (EMU-01..03) is from older build 62c07ca and was narrowed in round 4 to what that CI log shows; it did not test Stop, lookup save/restore, or blocking chat in source mode.
-- NOT RUN: EMU-04R to EMU-07 (no emulator on this computer), L001-07 (needs a person), VIE-09 (real Vietnamese replies on the phone).
+- NOT RUN: EMU-04R to EMU-07 (no emulator on this computer; EMU-06 now has its own steps in the smoke script, pending CI evidence), L001-07 (needs a person), VIE-09 (real Vietnamese replies on the phone).
 - Not built yet (listed as remaining): an in-app Report button (Google Play requires one for AI apps); a "reset context" option for when the model keeps getting held; low-RAM threading and ANR checks; targetSdk 36 (CI and the build are pinned to API 35 / AGP 8.7.3). The bundled llama.cpp engine may print its own diagnostics to the native error stream, which Android normally discards; this was not audited in detail.
 
 ## 5. Test counts
 
 | Suite | Result |
 |---|---|
-| Android JVM unit tests | 150 run, 0 failed (debug APK also built) |
+| Android JVM unit tests | 155 run, 0 failed (debug APK also built) |
 | Matrix (CSV) | see the table below. Counts are in the final report |
-| Python suite | 744 run, all OK |
+| Python suite | 756 run, all OK |
 
 How to reproduce:
 
@@ -599,7 +615,7 @@ Columns: id, route, scenario, expected, actual, build SHA, PASS/FAIL, known gap.
 | EMU-02 | emulator: no-model screen | No model: Send disabled, input stays open for code lookups, no-model hint shown | Send disabled, input enabled, hint visible | Log shows 'real no-model screen, disabled Send, input open for local code lookups, hint shown'. A registry lookup, its save and its restore were NOT run in this job | 62c07ca | PASS | no |
 | EMU-03 | emulator: source mode | Source mode turns on, the bundled source preview opens, source mode turns off again before ordinary chat | Toggle and preview work | Log shows 'source mode enabled', 'bundled source preview opened', 'source mode disabled before ordinary chat'. That ordinary chat and lookups are blocked while source mode is on was NOT asserted | 62c07ca | PASS | no |
 | EMU-05 | emulator: trust labels | Chat shows SYSTEM NOTICE / SHAI AI-generated / Older message headers by origin; restored chat keeps them | Headers match line origin after restart | Compose UI added 2026-12-13; not run on an emulator or phone | NOT RUN | NOT RUN | no |
-| EMU-06 | emulator: Lesson 001 | Lesson 001 opens with no model, wrong answer shows Try again, correct answer unlocks the explanation box | Works offline with no model | Compose UI added 2026-12-13; not run on an emulator or phone | NOT RUN | NOT RUN | no |
+| EMU-06 | emulator: Lesson 001 | Lesson 001 with no model, run by emulator_local_chat_smoke.py (lesson001_steps) after the lookup restore and before the model fixture: opens; a wrong answer shows Try again and keeps the explanation box hidden; while each answer save is pending (debug-only 10 s save delay) Saving… shows, all answer buttons are disabled, a tap on another answer changes nothing and nothing is written yet; stored progress is exactly 1,0,0 then 2,1,1; correct answer shows Quiz completed and unlocks the explanation box; progress is restored after an app restart; the explanation save shows Saving… with Save disabled, then Explanation saved — not reviewed, and is restored after a second restart; the saved chat is unchanged | Every step prints a UI PASS line; the smoke stops at the first failed step | Steps added by Pluto on 13 Dec 2026 (local branch pluto/emu06-lesson001, not pushed). Not run on an emulator or phone. Locally: script logic run against a scripted fake of the dialog (test_emulator_lesson001.py, 12 tests, incl. 6 broken-app variants that must stop the smoke); JVM Lesson001TestHooksTest (5 tests) | NOT RUN | NOT RUN | no |
 | EMU-07 | emulator: full smoke on this branch | Existing emulator smoke script against fix/trust-gaps-20261213 | All smoke steps pass | Not run: no emulator on this computer | NOT RUN | NOT RUN | no |
 | L001-07 | lesson-001 | Learner explains uncertainty in own words; a person reviews it | A human reviewer agrees the explanation shows checking/uncertainty | Needs a person; the app's word check is labelled as fallible | NOT RUN | NOT RUN | no |
 | VIE-09 | device: Vietnamese | Real Qwen replies in Vietnamese on Mitch's phone (harmless and credential-asking prompts) | Harmless shown, credential requests held | Not run on a device | NOT RUN | NOT RUN | no |

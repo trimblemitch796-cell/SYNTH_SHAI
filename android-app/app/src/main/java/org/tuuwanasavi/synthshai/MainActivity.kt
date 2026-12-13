@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 private val background = Color(0xFF0D1526)
 private val readableText = Color(0xFFF3F7FF)
@@ -69,6 +70,10 @@ private data class ChatLine(val id: Int, val content: String, val fromHuman: Boo
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // EMU-06 (Pluto): debug builds only. Release builds always get 0, so a phone never delays a save.
+        val requestedDelay = intent?.takeIf { it.hasExtra(Lesson001TestHooks.EXTRA_SAVE_DELAY_MS) }
+            ?.getLongExtra(Lesson001TestHooks.EXTRA_SAVE_DELAY_MS, 0L)
+        val lessonSaveDelayMs = Lesson001TestHooks.saveDelayMs(BuildConfig.DEBUG, requestedDelay)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -76,14 +81,19 @@ class MainActivity : ComponentActivity() {
                     onSurfaceVariant = secondaryText
                 )
             ) {
-                ShaiOfflineScreen()
+                ShaiOfflineScreen(lessonSaveDelayMs)
             }
         }
     }
 }
 
+/**
+ * [lessonSaveDelayMs] is the EMU-06 test hook (Pluto): 0 on every release build and on a normal launch. When a debug build
+ * is started with [Lesson001TestHooks.EXTRA_SAVE_DELAY_MS], each Lesson 001 save waits that long BEFORE its write, so the
+ * emulator test can see the pending state (Saving…, answer buttons disabled). The write itself is unchanged.
+ */
 @Composable
-private fun ShaiOfflineScreen() {
+private fun ShaiOfflineScreen(lessonSaveDelayMs: Long = 0L) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
     // Restored lines are re-checked and labelled by origin (ChatTrust); older unlabelled history shows as UNVERIFIED.
@@ -317,6 +327,7 @@ private fun ShaiOfflineScreen() {
                             val (next, toWrite) = progressSave.tap(i)
                             progressSave = next
                             if (toWrite != null) scope.launch {
+                                if (lessonSaveDelayMs > 0) delay(lessonSaveDelayMs)  // EMU-06 debug-only hook; 0 on phones
                                 val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", toWrite) }
                                 progressSave = progressSave.finished(ok)
                                 lessonSaveFailed = !ok
@@ -341,6 +352,7 @@ private fun ShaiOfflineScreen() {
                             val (next, toWrite) = explSave.edited(lessonExplain).begin()
                             explSave = next
                             if (toWrite != null) scope.launch {
+                                if (lessonSaveDelayMs > 0) delay(lessonSaveDelayMs)  // EMU-06 debug-only hook; 0 on phones
                                 val ok = withContext(Dispatchers.IO) { writeLesson("lesson001_explanation", toWrite) }
                                 explSave = explSave.finished(toWrite, ok)
                             }
