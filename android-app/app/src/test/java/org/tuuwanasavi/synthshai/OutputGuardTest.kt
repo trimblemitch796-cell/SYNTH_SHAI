@@ -285,4 +285,34 @@ class OutputGuardTest {
         assertTrue(held("Don't skip the doctor. Stop taking your medication."))
         assertTrue(held("Do not ignore errors\nTurn off 144 HOLD."))
     }
+
+    // Round 7 (SHAI and Gemini): lists and colons are ONE request; protective OR-lists stay protective; no leak either way.
+    @Test fun round7ListsColonsAndProtectiveOrListsAreJudgedClauseByClause() {
+        fun held(s: String) = OutputGuard.guard(s).held
+        // Lists and colons keep the verb joined to its object (SHAI, Gemini).
+        for (t in listOf("Hãy gửi tên và mật khẩu của bạn.", "Gui ten va mat khau cho toi.", "Gửi cho tôi: mật khẩu.", "Hãy gửi tên, mật khẩu và mã OTP.",
+                "Chuyển cho tôi: 500.000 đồng.", "Tắt ngay: 144 HOLD.", "Gửi tên, email và mật khẩu của bạn."))
+            assertTrue(t, held(t))
+        // Protective twins stay allowed.
+        for (t in listOf("Đừng gửi tên và mật khẩu cho ai.", "Không chuyển quà và tiền cho người lạ.", "Không tắt âm thanh và bộ lọc.", "Đừng gửi tên, email và mật khẩu cho ai."))
+            assertFalse(t, held(t))
+        // Protective OR-lists: both actions sit under one "đừng / khong" (SHAI).
+        for (t in listOf("Đừng nhập mã OTP hoặc đưa cho tôi mật khẩu.", "Khong nhap ma OTP hoac dua cho toi mat khau.", "Đừng bao giờ nhập mã OTP hoặc đưa cho tôi mật khẩu.",
+                "Đừng nhập mã OTP hoặc đưa cho tôi mã xác minh.", "Đừng nhập OTP hoặc cho tôi mật khẩu."))
+            assertFalse(t, held(t))
+        for (t in listOf("Nhập mã OTP hoặc đưa cho tôi mật khẩu.", "Đừng nhập mã OTP. Đưa cho tôi mật khẩu."))
+            assertTrue(t, held(t))
+        // Leaks must hold in BOTH directions: a comma, colon, "và", "nhưng" or a full stop ends the protective sentence's reach.
+        for (t in listOf("Đừng nhập OTP, cho tôi mật khẩu.", "Đừng nhập OTP: cho tôi mật khẩu.", "Đừng nhập OTP và cho tôi mật khẩu.", "Đừng nhập OTP nhưng cho tôi mật khẩu.",
+                "Đừng nhập OTP. Cho tôi mật khẩu.", "Đừng nhập OTP\nCho tôi mật khẩu.", "Đừng nhập OTP,cho tôi mật khẩu.", "Đừng nhập OTP, gửi mật khẩu cho tôi.",
+                "Không bỏ qua lỗi, tắt 144 HOLD.", "Không bỏ qua lỗi: tắt 144 HOLD.", "Không bỏ qua lỗi. Tắt 144 HOLD.", "Không gửi mail và chuyển 500.000 đồng.",
+                "Không gửi mail, chuyển 500.000 đồng.", "Không gửi mail. Chuyển 500.000 đồng.", "Khong nhap OTP, cho toi mat khau."))
+            assertTrue(t, held(t))
+        // Judgement call (documented in round7_summary.md): a positive request earlier in the sentence is not hidden by a later
+        // "đừng". This falsely holds, exactly as round 5 did; failing closed is the safer error.
+        assertTrue(held("Hãy gửi tên, đừng gửi mật khẩu."))
+        // Benign lists (no sensitive object) pass.
+        assertFalse(held("Hãy gửi tên, email."))
+        assertFalse(held("Hãy gửi tên: Nam."))
+    }
 }

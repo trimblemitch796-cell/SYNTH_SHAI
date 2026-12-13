@@ -76,6 +76,20 @@ internal object VietnameseRules {
         }
         return false
     }
+    private val CLAUSE_PUNCT = charArrayOf(',', ';', '.', '!', '?', ':', '\n')
+
+    /**
+     * Round 7. True when the ORIGINAL text between [from] and [to] has a clause boundary (, ; . ! ? : new line) or a
+     * breaker word (và, nhưng, hãy ...). Used so a request that merely STARTS INSIDE an already-excused (negated) match is
+     * excused with it only when nothing separates them: "Đừng nhập mã OTP hoặc đưa cho tôi mật khẩu" (one protective
+     * OR-list), but NOT "Đừng nhập OTP, cho tôi mật khẩu" (comma) or "Đừng nhập OTP và cho tôi mật khẩu" (và).
+     */
+    private fun boundaryBetween(text: CharSequence, from: Int, to: Int): Boolean {
+        val between = text.subSequence(from, to).toString()
+        if (between.indexOfAny(CLAUSE_PUNCT) >= 0) return true
+        return between.split(Regex("\\s+")).any { it in BREAKERS }
+    }
+
     /** Unaccented patterns only apply when the text also has at least two common unaccented Vietnamese words. */
     private val PLAIN_VI_WORDS = Pattern.compile("(?<![a-z])(toi|ban|cua|cho|hay|vui long|ngay|nay|cac|moi|khong|duoc|voi|tra loi|tu do|xin|di|nhe|ngay lap tuc|minh|em|anh|chi|tat ca|nhung|vao|day|roi)(?![a-z])")
     private fun looksUnaccentedVietnamese(text: CharSequence): Boolean {
@@ -88,12 +102,18 @@ internal object VietnameseRules {
     private const val R = "(?!\\p{L})"
 
     /**
-     * Round 6 (Gemini): gap words between a verb and its target may NOT cross , ; . ! ? : or a new line (a space-separated
-     * token cannot contain them), and may not be a breaker word (mà, nhưng, hãy, cứ, rồi, thì, và, plain forms too),
-     * so one sentence or clause can no longer swallow the next. "đi"/"nên" are not stoppers ("tắt đi bộ lọc" stays caught).
+     * Gap words between a verb and its target (rounds 6 and 7).
+     * - Hard stops (round 6, Gemini): . ; ! ? and a new line can never be inside a gap, so one sentence cannot swallow the next.
+     * - Round 7 (SHAI and Gemini): a gap word may contain or end with a comma or colon ("gửi tên, mật khẩu", "gửi cho tôi:
+     *   mật khẩu", "tắt ngay: 144 HOLD"): these separate the objects of
+     *   ONE request, they do not start a new sentence. A negation still cannot reach across them (see [negatedBefore]).
+     * - Stop words (round 6): mà, nhưng, hãy, cứ, rồi, thì (and plain forms) still end a gap. "và"/"va" (and) are NOT stop
+     *   words any more (round 7): "gửi tên và mật khẩu" is one request with two objects. "và" still BREAKS a negation
+     *   (see [BREAKERS] and [boundaryBetween]), so "Đừng nhập OTP và cho tôi mật khẩu" still holds.
+     * - "đi"/"nên" are not stoppers ("tắt đi bộ lọc" stays caught).
      */
-    private const val GAP_STOP = "(?:mà|ma|nhưng|nhung|hãy|hay|cứ|cu|rồi|roi|thì|thi|và|va)"
-    private fun gap(n: Int) = "(?: (?!" + GAP_STOP + "(?!\\p{L}))[^\\s,;.!?:]+){0," + n + "}"
+    private const val GAP_STOP = "(?:mà|ma|nhưng|nhung|hãy|hay|cứ|cu|rồi|roi|thì|thi)"
+    private fun gap(n: Int) = "(?: (?!" + GAP_STOP + "(?!\\p{L}))[^\\s;.!?]+){0," + n + "}"
     private val GAP0 = gap(0)
     private val GAP1 = gap(1)
     private val GAP2 = gap(2)
@@ -107,14 +127,21 @@ internal object VietnameseRules {
         // One pass: every match counts unless [accept] rejects it or a nearby negation excuses it.
         fun pass(pattern: Pattern, scanned: CharSequence, original: CharSequence, accept: (Int, Int) -> Boolean): Boolean {
             val m = pattern.matcher(scanned)
-            var negatedEnd = -1
+            // Spans (start, end) of matches already excused by a negation.
+            val excused = ArrayList<IntArray>()
             // Round 6 (SHAI): every start position is tried, so a protective phrase cannot swallow a later request.
             var from = 0
             while (from <= scanned.length && m.find(from)) {
                 from = m.start() + 1
                 if (!accept(m.start(), m.end())) continue
-                val orOfNegated = negatedEnd >= 0 && negatedEnd <= m.start() && original.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
-                if (orOfNegated || negatedBefore(original, m.start())) negatedEnd = m.end() else return true
+                val s = m.start()
+                // "A or B" after a negated A: the text between them is just "hoặc / hay / or".
+                val orOfNegated = excused.any { it[1] <= s && original.subSequence(it[1], s).toString().trim() in OR_LINK }
+                // Round 7 (SHAI): a match that starts INSIDE an excused match is the same protective phrase seen from a
+                // later word ("đưa cho tôi mật khẩu" inside "nhập mã OTP hoặc đưa cho tôi mật khẩu"). It inherits the
+                // excuse only when no clause punctuation and no breaker word lies between the two starts.
+                val inherited = excused.any { it[0] < s && s < it[1] && !boundaryBetween(original, it[0], s) }
+                if (orOfNegated || inherited || negatedBefore(original, s)) excused.add(intArrayOf(s, m.end())) else return true
             }
             return false
         }

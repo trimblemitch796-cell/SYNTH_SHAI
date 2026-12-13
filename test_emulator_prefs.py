@@ -115,7 +115,7 @@ class _NoSleep:
 
 class DevicePrefsTest(unittest.TestCase):
     """Round 6 follow-up: the emulator-quiz CI run on 247373b (run 49078146385, job 150966820433) crashed in type_draft
-    before any scenario ran, because the app had not written its preferences file yet. read_prefs_once is replaced by a
+    at the first lookup typing step, because the app had not written its preferences file yet. read_prefs_once is replaced by a
     scripted device, so no emulator is needed."""
 
     def setUp(self):

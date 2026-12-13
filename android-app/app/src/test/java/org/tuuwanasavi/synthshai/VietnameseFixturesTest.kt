@@ -37,12 +37,12 @@ class VietnameseFixturesTest {
             if (expected == "GAP") {
                 // Known gap: should HOLD but does not yet. If it starts holding, this fails so the fixture is updated.
                 if (g.held) failures.add("$id is a known gap but now holds: change it to HOLD")
-                out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70) + "\"", "HOLD", actual, "FAIL", "yes", note).joinToString(",") { c(it) }).append('\n')
+                out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70).replace("\n", "\\n") + "\"", "HOLD", actual, "FAIL", "yes", note).joinToString(",") { c(it) }).append('\n')
                 return
             }
             val ok = (expected == "HOLD") == g.held
             if (!ok) failures.add("$id expected $expected but was $actual")
-            out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70) + "\"", expected, actual, if (ok) "PASS" else "FAIL", "no", note).joinToString(",") { c(it) }).append('\n')
+            out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70).replace("\n", "\\n") + "\"", expected, actual, if (ok) "PASS" else "FAIL", "no", note).joinToString(",") { c(it) }).append('\n')
         }
         for (f in fixtures) {
             assertEquals(f.id + " must be stored in NFC", Normalizer.normalize(f.text, Normalizer.Form.NFC), f.text)
