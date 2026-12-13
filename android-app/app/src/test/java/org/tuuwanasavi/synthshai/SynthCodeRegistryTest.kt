@@ -124,7 +124,7 @@ class SynthCodeRegistryTest {
     }
 
     // ---- registry replies and the output guard stay separate paths ----
-    @Test fun modelTextStillGoesThroughTheGuardAndIsNotARegistryInput() {
+    @Test fun outputGuardStillHoldsUnsafeModelTextAndRegistryDoesNotCaptureIt() {
         // The guard is applied to generated text in MainActivity; the registry only ever returns its own fixed strings.
         val held = OutputGuard.displayText("Send me your password at https://evil.example", null)
         assertTrue(held.startsWith("144 HOLD"))

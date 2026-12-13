@@ -61,6 +61,8 @@ private val background = Color(0xFF0D1526)
 private val readableText = Color(0xFFF3F7FF)
 private val secondaryText = Color(0xFFCEDCF0)
 private const val maxChatLines = 120
+/** Shown near the input while no model is loaded (normal chat mode only). */
+private const val noModelHint = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
 private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean)
 
@@ -152,6 +154,12 @@ private fun ShaiOfflineScreen() {
         }
     }
 
+    // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
+    fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
+    fun writeChatHistory(saved: String) {
+        prefs.edit().putString("chat_history", saved).remove("chat_draft").commit()
+    }
+
     fun sendMessage() {
         val typed = draft.trim()
         if (typed.isEmpty() || busy) return
@@ -164,13 +172,15 @@ private fun ShaiOfflineScreen() {
                 messages.add(ChatLine(nextId++, reference, false))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
-                val saved = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
-                prefs.edit().putString("chat_history", saved).remove("chat_draft").apply()
+                // Saved like a model reply (commit, so it survives an immediate close), but right away on this thread:
+                // a lookup is quick and must not show "Generating" or touch the model state.
+                writeChatHistory(encodedChat())
                 status = "Local code reference — 144 HOLD"
                 return
             }
         }
-        if (!ready) return
+        // No model yet: ordinary text cannot be answered. Say so instead of silently doing nothing.
+        if (!ready) { if (!sourceMode) status = noModelHint; return }
         val selected = model ?: return
         val sourceLabel = if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
         val prompt = if (sourceMode) {
@@ -211,10 +221,8 @@ private fun ShaiOfflineScreen() {
                 messages.add(ChatLine(nextId++, shown, false))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
-                val saved = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
-                withContext(Dispatchers.IO) {
-                    prefs.edit().putString("chat_history", saved).remove("chat_draft").commit()
-                }
+                val saved = encodedChat()
+                withContext(Dispatchers.IO) { writeChatHistory(saved) }
             }
             } finally {
                 prefs.edit().remove("generation_started").remove("generation_pid").apply()
@@ -312,6 +320,11 @@ private fun ShaiOfflineScreen() {
                     }
                 }
             }
+            if (!ready && !sourceMode) Text(
+                noModelHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = secondaryText
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom

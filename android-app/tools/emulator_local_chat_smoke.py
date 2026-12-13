@@ -28,6 +28,7 @@ PREFS = "shared_prefs/local_model.xml"
 FIRST = "Mira has a compass and a peach Which item can Mira eat Answer with one word"
 SECOND = "Which item could help her find north Answer with one word"
 DRAFT = "Unsent draft survives restart"
+NO_MODEL_HINT = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
 
 def adb(*args, timeout=35):
@@ -294,9 +295,11 @@ def main():
     # Send stays disabled until there is a model or a recognized code (checked above with an empty draft).
     assert field(root).get("enabled") == "true", "Input should stay enabled without a model for local code lookups"
     assert control(root, "Select GGUF").get("enabled") == "true", "Model picker unavailable"
-    print("UI PASS: real no-model screen, disabled Send, input open for local code lookups", flush=True)
+    assert has_text(root, NO_MODEL_HINT), "No-model code hint absent"
+    print("UI PASS: real no-model screen, disabled Send, input open for local code lookups, hint shown", flush=True)
     tap(control(root, "Read my code: OFF"))
     root = wait_ui(lambda r: has_text(r, "Read my code: ON"), "source mode enabled")
+    assert not has_text(root, NO_MODEL_HINT), "No-model hint shown in source mode"
     tap(control(root, "Choose section"))
     root = wait_ui(lambda r: has_text(r, "Use section"), "bundled source preview opened")
     assert any("package org.tuuwanasavi.synthshai" in label(n) for n in nodes(root)), "Actual source absent"
