@@ -539,6 +539,45 @@ def find_in_lesson(predicate, description, towards_end=True, swipes=6):
     raise AssertionError(f"Not found in Lesson 001: {description}; last view={shown!r}")
 
 
+def lesson_control_fully_visible(dialog, node):
+    """A clickable parent's bounds can extend outside its scroll viewport even when its label is visible."""
+    def bounds(item):
+        values = [int(v) for v in re.findall(r"-?\d+", item.get("bounds", ""))]
+        return values if len(values) == 4 and values[0] < values[2] and values[1] < values[3] else None
+
+    target = bounds(node)
+    if target is None:
+        return False
+    parents = {child: parent for parent in dialog.iter() for child in parent}
+    ancestor = parents.get(node)
+    while ancestor is not None:
+        if ancestor is dialog or ancestor.get("scrollable") == "true":
+            area = bounds(ancestor)
+            if area is None or not (area[0] <= target[0] and area[1] <= target[1]
+                                    and target[2] <= area[2] and target[3] <= area[3]):
+                return False
+        ancestor = parents.get(ancestor)
+    return True
+
+
+def tap_lesson_control(text, description, towards_end=True, swipes=6):
+    """Scroll a lesson control fully into view, then tap the same checked snapshot. Never tap a clipped target."""
+    for attempt in range(swipes + 1):
+        root = hierarchy()
+        dialog = dialog_root(root)
+        if dialog is None:
+            raise AssertionError(f"Lesson 001 closed unexpectedly while looking for: {description}")
+        node = control(dialog, text) if has_text(dialog, text) else None
+        if (node is not None and node.get("enabled") == "true" and node.get("clickable") == "true"
+                and lesson_control_fully_visible(dialog, node)):
+            tap(node)
+            print("UI PASS:", description, flush=True)
+            return
+        if attempt == swipes or not scroll_lesson(towards_end, lesson_view(root)):
+            break
+    raise AssertionError(f"Lesson 001 could not reach enabled, fully visible control {text!r} after at most {swipes} swipes")
+
+
 def tap_answer_and_check_lock(choice, probe_choice, expected_saved):
     """Tap one answer, then prove the save is pending: Saving… shown, all answers disabled, nothing written yet, and a tap
     on another answer during the pending save changes nothing. Then wait for the save and check what was stored."""
@@ -618,8 +657,7 @@ def lesson001_steps(saved_lookup):
     launch_lesson_app(hold_saves=True)
     open_lesson("Lesson 001 reopened for the explanation step")
     type_lesson_explanation(LESSON_EXPLANATION)
-    view = find_in_lesson(lambda v: v["save_button"] is True, "'Save and check my words' enabled")
-    tap(control(dialog_root(hierarchy()), LESSON_SAVE_BUTTON))
+    tap_lesson_control(LESSON_SAVE_BUTTON, "'Save and check my words' enabled, fully visible and tapped")
     view = lesson_view(hierarchy())
     if not (view["saving"] and view["save_button"] is False):
         raise AssertionError(f"Explanation save not seen pending: saving={view['saving']}, save button={view['save_button']}")

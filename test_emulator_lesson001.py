@@ -114,7 +114,8 @@ class FakeLessonApp:
             y = rows[0] = rows[0] + 1
             node = ET.SubElement(parent, "node", {"package": APP, "text": text, "class": cls,
                                                   "enabled": "true" if enabled else "false", "clickable": "true" if action else "false",
-                                                  "bounds": f"[0,{y * 100}][1000,{y * 100 + 90}]"})
+                                                  # Unclipped controls must fit the dialog's horizontal bounds.
+                                                  "bounds": f"[50,{y * 100}][1030,{y * 100 + 90}]"})
             if action:
                 self.targets[y] = (enabled, action)
             return node
