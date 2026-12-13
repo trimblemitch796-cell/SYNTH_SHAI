@@ -67,8 +67,19 @@ private const val noModelHint = "No model loaded yet. You can look up codes like
 private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin, val event: String, val stored: String = content)
 
 class MainActivity : ComponentActivity() {
+    // EMU-06 (Pluto): the debug-only Lesson 001 save barrier. Null (no barrier, zero delay) in release builds and on normal
+    // launches without the debug extra.
+    private var lessonSaveBarrier: Lesson001SaveBarrier? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG) {
+            // The extra is read and parsed only here; release builds never look at it.
+            val requested = intent?.takeIf { it.hasExtra(Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS) }
+                ?.getLongExtra(Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS, 0L)
+            lessonSaveBarrier = Lesson001TestHooks.saveBarrier(requested, filesDir)
+        }
+        val barrier = lessonSaveBarrier
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -76,14 +87,26 @@ class MainActivity : ComponentActivity() {
                     onSurfaceVariant = secondaryText
                 )
             ) {
-                ShaiOfflineScreen()
+                ShaiOfflineScreen(barrier)
             }
         }
     }
+
+    override fun onDestroy() {
+        lessonSaveBarrier?.close()  // EMU-06: never leave a held save behind
+        lessonSaveBarrier = null
+        super.onDestroy()
+    }
 }
 
+/**
+ * [lessonSaveBarrier] is the EMU-06 test hook (Pluto): null (no wait) in release builds and on normal launches without the
+ * debug extra. When a debug build is started with [Lesson001TestHooks.EXTRA_SAVE_BARRIER_MS], each Lesson 001 save is held
+ * BEFORE its write until the emulator test releases it (bounded by the barrier's cap), so the test can check the pending
+ * state (Saving…, controls disabled) at its own pace. The write itself is unchanged.
+ */
 @Composable
-private fun ShaiOfflineScreen() {
+private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
     // Restored lines are re-checked and labelled by origin (ChatTrust); older unlabelled history shows as UNVERIFIED.
@@ -317,6 +340,7 @@ private fun ShaiOfflineScreen() {
                             val (next, toWrite) = progressSave.tap(i)
                             progressSave = next
                             if (toWrite != null) scope.launch {
+                                lessonSaveBarrier?.let { withContext(Dispatchers.IO) { it.await() } }  // EMU-06 debug-only barrier; zero in release builds and on normal launches without the debug extra
                                 val ok = withContext(Dispatchers.IO) { writeLesson("lesson001", toWrite) }
                                 progressSave = progressSave.finished(ok)
                                 lessonSaveFailed = !ok
@@ -341,6 +365,7 @@ private fun ShaiOfflineScreen() {
                             val (next, toWrite) = explSave.edited(lessonExplain).begin()
                             explSave = next
                             if (toWrite != null) scope.launch {
+                                lessonSaveBarrier?.let { withContext(Dispatchers.IO) { it.await() } }  // EMU-06 debug-only barrier; zero in release builds and on normal launches without the debug extra
                                 val ok = withContext(Dispatchers.IO) { writeLesson("lesson001_explanation", toWrite) }
                                 explSave = explSave.finished(toWrite, ok)
                             }
