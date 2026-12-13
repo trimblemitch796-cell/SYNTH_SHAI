@@ -567,14 +567,18 @@ def find_in_lesson(predicate, description, towards_end=True, swipes=6):
 
 # Fix 4: the real CI layout (run 49103475159) reported Save at [183,1480][670,1606] inside a scroll viewport ending at y=1605:
 # a 1 px rounding overhang, with the label and the tap point well inside. Allow at most this many pixels per edge for the
-# CONTROL's bounds; the tap point and the control's own text must still be fully inside every viewport (no tolerance).
+# CONTROL's bounds (its own text included); the tap point and every text in or on the control must still be fully
+# inside every viewport (no tolerance). Fix 5 (SHAI): the checked node's own text is included too, and text and
+# content-desc are checked separately, so a standalone "Saving…" TextView gets no tolerance either.
 LESSON_VISIBLE_TOLERANCE_PX = 2
 
 
 def lesson_control_fully_visible(dialog, node):
     """True when the control can really be tapped: its bounds lie inside the dialog and every scroll viewport above it, give or
-    take LESSON_VISIBLE_TOLERANCE_PX per edge (layout rounding); its tap point (the centre, as tap() computes it) lies strictly
-    inside each of those areas; and every text inside it lies fully inside them. A clickable parent's bounds can extend far
+    take LESSON_VISIBLE_TOLERANCE_PX per edge (layout rounding is a hypothesis for the observed 1 px case); its tap point (the
+    centre, as tap() computes it) lies inside each of those areas (left <= x < right and top <= y < bottom); and every text in
+    or on it (the node itself and its descendants; text or content-desc, each checked separately after stripping) lies fully
+    inside them. A clickable parent's bounds can extend far
     outside its viewport even when its label is visible (the old 8 px-outside miss): such a control is still rejected."""
     def bounds(item):
         values = [int(v) for v in re.findall(r"-?\d+", item.get("bounds", ""))]
@@ -587,7 +591,7 @@ def lesson_control_fully_visible(dialog, node):
     centre = ((target[0] + target[2]) // 2, (target[1] + target[3]) // 2)
     texts = []
     for inner in node.iter("node"):
-        if inner is not node and (inner.get("text", "") or inner.get("content-desc", "")).strip():
+        if inner.get("text", "").strip() or inner.get("content-desc", "").strip():
             box = bounds(inner)
             if box is None:
                 return False
@@ -655,7 +659,8 @@ def tap_disabled_lesson_control(text, description, root=None, towards_end=True, 
 
 def pending_answers_on_screen(root):
     """One snapshot: the answers are locked with Saving… (answers_locked) AND 'Saving…' and all three answer controls
-    have positive bounds fully inside the dialog and every scroll viewport (on screen together, not just in the tree)."""
+    have positive bounds fully inside the dialog and every scroll viewport (on screen together, not just in the tree). A
+    standalone text such as "Saving…" gets no overhang tolerance (fix 5)."""
     dialog = dialog_root(root)
     if dialog is None or not answers_locked(lesson_view(root)):
         return False

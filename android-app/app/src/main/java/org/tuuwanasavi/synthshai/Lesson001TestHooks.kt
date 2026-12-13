@@ -18,8 +18,10 @@ import kotlinx.coroutines.delay
  *
  * Observable count: every held save records its start in files/[STARTS_FILE_NAME] (the number of lesson saves the app
  * accepted since this launch), so the test can check that a rejected tap started no second save. If the count cannot be
- * written, the old number is NEVER left behind: the count file is deleted and files/[STARTS_ERROR_FILE_NAME] is written
- * (and [Lesson001SaveBarrier.publishFailed] is set). The smoke treats a marker, a missing count or an invalid count as a
+ * written, the app tries not to leave the old number behind: it deletes the count file and writes
+ * files/[STARTS_ERROR_FILE_NAME] (and [Lesson001SaveBarrier.publishFailed] is set). Limitation: a storage failure could
+ * block the publication, the deletion and the marker creation together; the old number could then stay readable and the
+ * smoke would have no marker to catch it. The smoke treats a marker, a missing count or an invalid count as a
  * FAIL, never as "no new starts".
  *
  * Bounded: a held save auto-releases after the requested wait, capped at [MAX_SAVE_BARRIER_MS], measured on a monotonic

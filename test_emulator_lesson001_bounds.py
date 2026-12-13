@@ -262,5 +262,67 @@ class OnePixelOverhangTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class StandaloneTextTest(unittest.TestCase):
+    """Fix 5 (SHAI's review of f5e92bb): lesson_control_fully_visible skipped the checked node's OWN text, so a standalone
+    "Saving…" TextView, which pending_answers_on_screen() passes directly, got the 2 px tolerance. Its own text must now lie
+    fully inside every viewport. Geometry here is synthetic, built on the real CI layout of emu06_save_1px_overhang.xml
+    (viewport [183,336][897,1605]).
+    Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch."""
+
+    FIX = submitted.ROOT / "android-app/tools/trust_fixtures/emu06_save_1px_overhang.xml"
+
+    def build(self, text=None, desc=None, bounds=None, children=()):
+        root = ET.parse(self.FIX).getroot()
+        dialog = smoke.dialog_root(root)
+        scroll = smoke.lesson_view(root)["scroll"]
+        node = ET.SubElement(scroll, "node", {"package": smoke.APP, "class": "android.widget.TextView",
+                                              "text": text or "", "content-desc": desc or "", "bounds": bounds})
+        for child_text, child_bounds in children:
+            ET.SubElement(node, "node", {"package": smoke.APP, "class": "android.widget.TextView",
+                                         "text": child_text, "content-desc": "", "bounds": child_bounds})
+        return dialog, node
+
+    def test_saving_overhanging_one_or_two_pixels_fails_and_its_fully_visible_twin_passes(self):
+        for bottom in (1606, 1607):
+            dialog, node = self.build(text=smoke.LESSON_SAVING, bounds=f"[183,1550][897,{bottom}]")
+            self.assertFalse(smoke.lesson_control_fully_visible(dialog, node), f"Saving… bottom={bottom}")
+            dialog, twin = self.build(text=smoke.LESSON_SAVING, bounds="[183,1550][897,1605]")
+            self.assertTrue(smoke.lesson_control_fully_visible(dialog, twin), "fully visible twin")
+
+    def test_saving_overhanging_on_the_other_edges_also_fails(self):
+        for bounds in ("[182,1550][897,1600]", "[183,335][897,1600]", "[183,1550][898,1600]"):
+            dialog, node = self.build(text=smoke.LESSON_SAVING, bounds=bounds)
+            self.assertFalse(smoke.lesson_control_fully_visible(dialog, node), bounds)
+
+    def test_a_blank_text_does_not_mask_a_nonblank_content_desc(self):
+        for text in ("", " ", "\t"):
+            dialog, node = self.build(text=text, desc=smoke.LESSON_SAVING, bounds="[183,1550][897,1606]")
+            self.assertFalse(smoke.lesson_control_fully_visible(dialog, node), repr(text))
+            dialog, node = self.build(text=text, desc=smoke.LESSON_SAVING, bounds="[183,1550][897,1605]")
+            self.assertTrue(smoke.lesson_control_fully_visible(dialog, node), repr(text) + " twin")
+
+    def test_the_pending_answer_check_rejects_a_saving_label_that_overhangs(self):
+        app = submitted.FakeLessonApp()
+        app.open, app.state = True, [1, False, 0]
+        app.barrier = True
+        app.pending = ("progress", "1,0,0", 0)
+        root = app.render()
+        self.assertTrue(smoke.pending_answers_on_screen(root), "normal fake pending snapshot")
+        dialog = smoke.dialog_root(root)
+        saving = next(n for n in dialog.iter("node") if smoke.label(n) == smoke.LESSON_SAVING)
+        x1, y1, x2, y2 = rect(saving)
+        vp_bottom = rect(dialog)[3]   # the fake has no scroll view: the dialog is the area checked
+        saving.set("bounds", f"[{x1},{y1}][{x2},{max(y2, vp_bottom) + 1}]")
+        self.assertFalse(smoke.pending_answers_on_screen(root), "Saving… 1 px or more past the viewport")
+
+    def test_the_real_save_fixture_and_the_old_clipped_fixture_keep_their_results(self):
+        root = ET.parse(self.FIX).getroot()
+        self.assertTrue(smoke.lesson_control_fully_visible(smoke.dialog_root(root),
+                        smoke.control(smoke.dialog_root(root), smoke.LESSON_SAVE_BUTTON)), "1 px Save still visible")
+        root = ET.parse(FIXTURE).getroot()
+        self.assertFalse(smoke.lesson_control_fully_visible(smoke.dialog_root(root),
+                         smoke.control(smoke.dialog_root(root), smoke.LESSON_SAVE_BUTTON)), "old clipped Save still rejected")
+
+
 if __name__ == "__main__":
     unittest.main()
