@@ -154,8 +154,23 @@ private fun ShaiOfflineScreen() {
 
     fun sendMessage() {
         val typed = draft.trim()
-        if (typed.isEmpty() || busy || !ready) return
+        if (typed.isEmpty() || busy) return
         if (typed.length > 16384) { status = "Message is too long. Shorten it before generating."; return }
+        // Local reference commands never enter the model or action pipeline.
+        if (!sourceMode) {
+            val reference = SynthCodeRegistry.respond(typed)
+            if (reference != null) {
+                messages.add(ChatLine(nextId++, typed, true))
+                messages.add(ChatLine(nextId++, reference, false))
+                while (messages.size > maxChatLines) messages.removeAt(0)
+                draft = ""
+                val saved = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
+                prefs.edit().putString("chat_history", saved).remove("chat_draft").apply()
+                status = "Local code reference — 144 HOLD"
+                return
+            }
+        }
+        if (!ready) return
         val selected = model ?: return
         val sourceLabel = if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
         val prompt = if (sourceMode) {
@@ -172,7 +187,9 @@ private fun ShaiOfflineScreen() {
                 append(text.replace("<|", "< |")).append("<|im_end|>\n")
             }
             // Keep only complete recent exchanges. Native code enforces the token limit.
-            messages.takeLast(4).forEach { turn(if (it.fromHuman) "user" else "assistant", it.content) }
+            // Registry lookups are fixed reference text, not conversation: keep them out of the model's context.
+            SynthCodeRegistry.withoutReferenceExchanges(messages.map { StoredChatLine(it.fromHuman, it.content) })
+                .takeLast(4).forEach { turn(if (it.fromHuman) "user" else "assistant", it.content) }
             turn("user", typed)
             append("<|im_start|>assistant\n")
         }
@@ -301,7 +318,7 @@ private fun ShaiOfflineScreen() {
             ) {
                 OutlinedTextField(
                     value = draft,
-                    enabled = ready && !busy,
+                    enabled = !busy && (ready || !sourceMode),
                     onValueChange = { draft = it.take(1000); prefs.edit().putString("chat_draft", draft).apply() },
                     label = { Text("Message SHAI (offline)") },
                     modifier = Modifier.weight(1f),
@@ -319,7 +336,7 @@ private fun ShaiOfflineScreen() {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
-                    enabled = ready && !busy && draft.isNotBlank(),
+                    enabled = !busy && draft.isNotBlank() && (ready || (!sourceMode && SynthCodeRegistry.respond(draft) != null)),
                     onClick = { sendMessage() }
                 ) { Text("Send") }
             }

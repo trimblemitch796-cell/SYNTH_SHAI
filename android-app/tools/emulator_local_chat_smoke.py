@@ -290,9 +290,11 @@ def main():
     root = launch()
     assert has_text(root, "Select the Qwen2.5-0.5B-Instruct Q4_K_M file"), "No-model state absent"
     assert control(root, "Send").get("enabled") == "false", "Send enabled without a model"
-    assert field(root).get("enabled") == "false", "Input enabled without a model"
+    # SYNTH code lookups (/codes, 333 ...) are local and work before a model is ready, so the input stays enabled;
+    # Send stays disabled until there is a model or a recognized code (checked above with an empty draft).
+    assert field(root).get("enabled") == "true", "Input should stay enabled without a model for local code lookups"
     assert control(root, "Select GGUF").get("enabled") == "true", "Model picker unavailable"
-    print("UI PASS: real no-model screen and disabled Send/input", flush=True)
+    print("UI PASS: real no-model screen, disabled Send, input open for local code lookups", flush=True)
     tap(control(root, "Read my code: OFF"))
     root = wait_ui(lambda r: has_text(r, "Read my code: ON"), "source mode enabled")
     tap(control(root, "Choose section"))
