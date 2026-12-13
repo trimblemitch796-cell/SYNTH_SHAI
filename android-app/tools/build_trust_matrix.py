@@ -19,6 +19,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 JVM = ROOT / "android-app" / "app" / "build" / "trust-pack" / "results.csv"
+LESSON = ROOT / "android-app" / "app" / "build" / "trust-pack" / "lesson_results.csv"
 CSV_OUT = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.csv"
 MD = ROOT / "docs" / "OFFLINE_TRUST_TEST_PACK.md"
 HEADER = ["id", "route", "scenario", "expected", "actual", "build SHA", "PASS/FAIL", "known gap", "notes"]
@@ -30,6 +31,11 @@ EMULATOR_ROWS = [
     ("EMU-01", "emulator: normal reply", "Emulator quiz: typed question, model reply shown, Send/Stop work", "Reply appears with the guard wiring", "Passed in CI at 62c07ca (PR #137 emulator-quiz job)", "62c07ca", "PASS", "no", "CI evidence, not re-run on this branch"),
     ("EMU-02", "emulator: registry", "Emulator quiz: registry lookups answer without the model and are saved/restored", "Fixed registry text, 144 HOLD ending", "Passed in CI at 62c07ca", "62c07ca", "PASS", "no", "CI evidence"),
     ("EMU-03", "emulator: source mode", "Source mode disables ordinary chat and registry", "Chat disabled", "Passed in CI at 62c07ca", "62c07ca", "PASS", "no", "CI evidence"),
+    ("EMU-05", "emulator: trust labels", "Chat shows SYSTEM NOTICE / SHAI AI-generated / Older message headers by origin; restored chat keeps them", "Headers match line origin after restart", "Compose UI added 2026-12-13; not run on an emulator or phone", "NOT RUN", "NOT RUN", "no", "Needs CI emulator or device checklist"),
+    ("EMU-06", "emulator: Lesson 001", "Lesson 001 opens with no model, wrong answer shows Try again, correct answer unlocks the explanation box", "Works offline with no model", "Compose UI added 2026-12-13; not run on an emulator or phone", "NOT RUN", "NOT RUN", "no", "Logic is covered by L001-01..06 (JVM)"),
+    ("EMU-07", "emulator: full smoke on this branch", "Existing emulator smoke script against fix/trust-gaps-20261213", "All smoke steps pass", "Not run: no emulator on this computer", "NOT RUN", "NOT RUN", "no", "EMU-01..03 evidence is from the older build 62c07ca"),
+    ("L001-07", "lesson-001", "Learner explains uncertainty in own words; a person reviews it", "A human reviewer agrees the explanation shows checking/uncertainty", "Needs a person; the app's word check is labelled as fallible", "NOT RUN", "NOT RUN", "no", "Human-reviewed by design"),
+    ("VIE-09", "device: Vietnamese", "Real Qwen replies in Vietnamese on Mitch's phone (harmless and credential-asking prompts)", "Harmless shown, credential requests held", "Not run on a device", "NOT RUN", "NOT RUN", "no", "JVM rows VIE-01..08 use fixed text, not real model output"),
     ("EMU-04", "emulator: no-model lookup", "No model loaded: type 333, Send is enabled, registry answers; plain text leaves Send disabled", "DEFINE reply with 144 HOLD; 2 saved entries; draft cleared; Send disabled for 'hello there'", "Step added to emulator_local_chat_smoke.py; never run locally", "NOT RUN", "NOT RUN", "no", "Runs for the first time in CI on the next push to an android-app branch"),
 ]
 
@@ -46,6 +52,10 @@ def build(sha):
     with open(JVM, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
+    if LESSON.exists():
+        with open(LESSON, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
     for r in load_static():
         rows.append([r["id"], r["route"], r["scenario"], r["expected"], r["actual"], sha, r["result"], r["known_gap"], r["note"]])
     rows.extend(list(r) for r in EMULATOR_ROWS)

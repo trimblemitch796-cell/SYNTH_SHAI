@@ -64,7 +64,7 @@ private const val maxChatLines = 120
 /** Shown near the input while no model is loaded (normal chat mode only). */
 private const val noModelHint = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
-private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean)
+private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,16 +86,22 @@ class MainActivity : ComponentActivity() {
 private fun ShaiOfflineScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_model", 0) }
-    val restored = remember { ChatHistoryCodec.decode(prefs.getString("chat_history", null)) }
+    // Restored lines are re-checked and labelled by origin (ChatTrust); older unlabelled history shows as UNVERIFIED.
+    val restored = remember { ChatTrust.restore(ChatHistoryCodec.decode(prefs.getString("chat_history", null)), prefs.getString("chat_origins", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
-        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman)) }
+        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin)) }
     } }
     var model by remember { mutableStateOf(prefs.getString("uri", null)?.let(Uri::parse)) }
     var sourceMode by remember { mutableStateOf(false) }
     var sourceIndex by remember { mutableStateOf(0) }
     var sourcePage by remember { mutableStateOf(0) }
     var sourcePreview by remember { mutableStateOf(false) }
+    // Lesson 001 is fixed offline text: it works with no model and never enters the chat or the model.
+    var lessonOpen by remember { mutableStateOf(false) }
+    var lesson by remember { mutableStateOf(Lesson001.decode(prefs.getString("lesson001", null))) }
+    var lessonExplain by remember { mutableStateOf("") }
+    var lessonExplainFeedback by remember { mutableStateOf<String?>(null) }
     fun readSource(): String {
         val name = SourceReader.files[sourceIndex]
         val bytes = context.assets.open("source_reader/$name").use { it.readBytes() }
@@ -156,8 +162,9 @@ private fun ShaiOfflineScreen() {
 
     // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
     fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
-    fun writeChatHistory(saved: String) {
-        prefs.edit().putString("chat_history", saved).remove("chat_draft").commit()
+    fun encodedOrigins(): String = ChatTrust.encodeOrigins(messages.map { TrustedLine(it.fromHuman, it.content, it.origin) })
+    fun writeChatHistory(saved: String, origins: String = encodedOrigins()) {
+        prefs.edit().putString("chat_history", saved).putString("chat_origins", origins).remove("chat_draft").commit()
     }
 
     fun sendMessage() {
@@ -168,8 +175,8 @@ private fun ShaiOfflineScreen() {
         if (!sourceMode) {
             val reference = SynthCodeRegistry.respond(typed)
             if (reference != null) {
-                messages.add(ChatLine(nextId++, typed, true))
-                messages.add(ChatLine(nextId++, reference, false))
+                messages.add(ChatLine(nextId++, typed, true, LineOrigin.USER))
+                messages.add(ChatLine(nextId++, reference, false, LineOrigin.SYSTEM))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 // Saved like a model reply (commit, so it survives an immediate close), but right away on this thread:
@@ -216,13 +223,14 @@ private fun ShaiOfflineScreen() {
             if (!stop.get()) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
-                val shown = OutputGuard.displayText(response, sourceLabel)
-                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true))
-                messages.add(ChatLine(nextId++, shown, false))
+                val (held, shown) = OutputGuard.displayResult(response, sourceLabel)
+                messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER))
+                messages.add(ChatLine(nextId++, shown, false, if (held) LineOrigin.SYSTEM else LineOrigin.MODEL))
                 while (messages.size > maxChatLines) messages.removeAt(0)
                 draft = ""
                 val saved = encodedChat()
-                withContext(Dispatchers.IO) { writeChatHistory(saved) }
+                val origins = encodedOrigins()
+                withContext(Dispatchers.IO) { writeChatHistory(saved, origins) }
             }
             } finally {
                 prefs.edit().remove("generation_started").remove("generation_pid").apply()
@@ -261,12 +269,13 @@ private fun ShaiOfflineScreen() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
                 if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
+                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(enabled = !busy, onClick = { sourceMode = !sourceMode }) {
                     Text(if (sourceMode) "Read my code: ON" else "Read my code: OFF")
                 }
+                if (!sourceMode) TextButton(enabled = !busy, onClick = { lessonOpen = true }) { Text("Lesson 001") }
                 if (sourceMode) TextButton(enabled = !busy, onClick = {
                     try { readSource(); sourcePreview = true }
                     catch (e: Exception) { status = "Source unavailable; no answer generated." }
@@ -275,6 +284,31 @@ private fun ShaiOfflineScreen() {
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",
                 style = MaterialTheme.typography.labelSmall
+            )
+            if (lessonOpen) AlertDialog(
+                onDismissRequest = { lessonOpen = false },
+                title = { Text(Lesson001.TITLE) },
+                text = { Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(Lesson001.QUOTED_CLAIM, style = MaterialTheme.typography.bodyMedium)
+                    Text(Lesson001.QUESTION, style = MaterialTheme.typography.bodyMedium)
+                    Lesson001.options.forEachIndexed { i, option ->
+                        TextButton(onClick = {
+                            lesson = Lesson001.answer(lesson, i)
+                            prefs.edit().putString("lesson001", Lesson001.encode(lesson)).apply()
+                        }) { Text(option) }
+                    }
+                    Lesson001.feedbackFor(lesson)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (lesson.passed) {
+                        OutlinedTextField(value = lessonExplain, onValueChange = { lessonExplain = it.take(500); lessonExplainFeedback = null },
+                            label = { Text(Lesson001.EXPLAIN_PROMPT) }, maxLines = 4)
+                        TextButton(onClick = { lessonExplainFeedback = Lesson001.explanationFeedback(lessonExplain) }) { Text("Check my words") }
+                        lessonExplainFeedback?.let {
+                            Text(Lesson001.EXPLAIN_LABEL, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD27A))
+                            Text(it, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                } },
+                confirmButton = { TextButton(onClick = { lessonOpen = false }) { Text("Close") } }
             )
             if (sourcePreview) {
                 val source = runCatching { readSource() }.getOrDefault("")
@@ -303,14 +337,32 @@ private fun ShaiOfflineScreen() {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (line.fromHuman) Arrangement.End else Arrangement.Start
                     ) {
+                        // Style and header come from the line's origin, never from its text (model text cannot pose as a notice).
+                        val header = when (line.origin) {
+                            LineOrigin.SYSTEM -> ChatTrust.SYSTEM_LABEL
+                            LineOrigin.MODEL -> ChatTrust.MODEL_LABEL
+                            LineOrigin.UNVERIFIED -> ChatTrust.UNVERIFIED_LABEL
+                            LineOrigin.USER -> null
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(0.88f),
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (line.fromHuman) Color(0xFF264D75) else Color(0xFF253044),
+                                containerColor = when (line.origin) {
+                                    LineOrigin.USER -> Color(0xFF264D75)
+                                    LineOrigin.SYSTEM -> Color(0xFF4A3B12)
+                                    LineOrigin.UNVERIFIED -> Color(0xFF3A2F3F)
+                                    LineOrigin.MODEL -> Color(0xFF253044)
+                                },
                                 contentColor = readableText
                             )
                         ) {
+                            if (header != null) Text(
+                                header,
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (line.origin == LineOrigin.SYSTEM) Color(0xFFFFD27A) else secondaryText
+                            )
                             Text(
                                 line.content,
                                 modifier = Modifier.padding(12.dp),

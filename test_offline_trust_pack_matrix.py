@@ -26,12 +26,12 @@ class TrustPackMatrixTest(unittest.TestCase):
 
     def test_rows_are_well_formed(self):
         body = self.rows[1:]
-        self.assertGreaterEqual(len(body), 100)
+        self.assertGreaterEqual(len(body), 150)
         ids = [r[0] for r in body]
         self.assertEqual(len(ids), len(set(ids)), "duplicate ids")
         for r in body:
             self.assertEqual(len(r), len(HEADER), r[0])
-            self.assertRegex(r[0], r"^[A-Z]{3}-\d{2}$")
+            self.assertRegex(r[0], r"^(?:[A-Z]{3}|L\d{3})-\d{2}$")
             self.assertIn(r[6], ("PASS", "FAIL", "NOT RUN"), r[0])
             self.assertIn(r[7], ("yes", "no"), r[0])
             self.assertTrue(r[3].strip() and r[4].strip(), r[0])
@@ -49,13 +49,13 @@ class TrustPackMatrixTest(unittest.TestCase):
 
     def test_route_families_are_all_present(self):
         prefixes = {r[0].split("-")[0] for r in self.rows[1:]}
-        self.assertTrue({"NEG", "MAL", "BYP", "MIS", "NOM", "HIS", "RTE", "EMU"} <= prefixes, prefixes)
+        self.assertTrue({"NEG", "MAL", "BYP", "MIS", "NOM", "HIS", "RTE", "EMU", "TWN", "VIE", "L001"} <= prefixes, prefixes)
 
     def test_markdown_table_matches_csv(self):
         text = MD_PATH.read_text(encoding="utf-8")
         block = re.search(r"<!-- MATRIX:START -->(.*?)<!-- MATRIX:END -->", text, re.S)
         self.assertIsNotNone(block)
-        table_ids = re.findall(r"^\| ([A-Z]{3}-\d{2}) \|", block.group(1), re.M)
+        table_ids = re.findall(r"^\| ((?:[A-Z]{3}|L\d{3})-\d{2}) \|", block.group(1), re.M)
         self.assertEqual(table_ids, [r[0] for r in self.rows[1:]])
 
     def test_document_has_required_sections(self):

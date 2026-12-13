@@ -41,16 +41,18 @@ def rows():
 
     generate_calls = MAIN.count("LocalEngine.generate(")
     response_uses = len(re.findall(r"\bresponse\b", MAIN))
-    guard_calls = MAIN.count("OutputGuard.displayText(response, sourceLabel)")
-    out.append(row("RTE-01", "normal-reply + source-reply", "Every model reply reaches the screen only through OutputGuard.displayText",
+    guard_calls = MAIN.count("OutputGuard.displayResult(response, sourceLabel)")
+    out.append(row("RTE-01", "normal-reply + source-reply", "Every model reply reaches the screen only through OutputGuard.displayResult",
                    "1 model call, its reply used exactly twice (assigned, then guarded)",
                    f"{generate_calls} LocalEngine.generate call(s); 'response' appears {response_uses}x; {guard_calls} guarded use",
                    generate_calls == 1 and guard_calls == 1 and response_uses == 2,
                    note="Wiring check on MainActivity.kt. The guard checks the model's reply only, not what the user types."))
 
-    assistant_adds = sorted(re.findall(r"ChatLine\(nextId\+\+, ([^,]+), false\)", MAIN))
-    out.append(row("RTE-02", "all routes", "Only two kinds of assistant line can be added to the chat: a guarded reply or a registry reference reply",
-                   "['reference', 'shown']", str(assistant_adds), assistant_adds == ["reference", "shown"]))
+    assistant_adds = sorted(re.findall(r"ChatLine\(nextId\+\+, (\w+), false, (.+?)\)\)\s*$", MAIN, flags=re.M))
+    expected_adds = [("reference", "LineOrigin.SYSTEM"), ("shown", "if (held) LineOrigin.SYSTEM else LineOrigin.MODEL")]
+    out.append(row("RTE-02", "all routes", "Only two kinds of assistant line can be added: a guarded reply (MODEL, or SYSTEM when held) or a registry reply (SYSTEM)",
+                   str(expected_adds), str(assistant_adds), assistant_adds == expected_adds,
+                   note="Updated 2026-12-13: every chat line now carries an origin."))
 
     dynamic = sorted({r for r in status_rhs() if not re.fullmatch(r'"[^"$]*"', r)})
     unknown = [r for r in dynamic if r not in KNOWN_DYNAMIC_STATUS]
@@ -63,10 +65,18 @@ def rows():
                    "Gap (low): this is system text, not model output, and could include a file name or storage message. It is not passed through OutputGuard."))
 
     restore_region = MAIN[MAIN.index("val restored"):MAIN.index("var nextId")]
-    guarded_restore = "OutputGuard" in restore_region
+    trust = (SRC / "ChatTrust.kt").read_text(encoding="utf-8")
+    guarded_restore = "ChatTrust.restore(" in restore_region and "OutputGuard.displayResult(" in trust
     out.append(row("RTE-05", "history-restore", "Chat history restored at start-up is checked by OutputGuard again",
-                   "guarded", "guarded" if guarded_restore else "NOT guarded: restored text is shown exactly as saved", guarded_restore, "yes",
-                   "Gap: replies saved by 0.3.5 and earlier builds (same package) were never guarded. Fix idea: guard assistant lines on restore, but skip registry replies."))
+                   "guarded", "guarded (ChatTrust.restore re-runs OutputGuard; unlabelled lines are UNVERIFIED)" if guarded_restore else "NOT guarded: restored text is shown exactly as saved", guarded_restore, "no",
+                   "Fixed 2026-12-13 (was a gap)."))
+    styled_by_origin = "when (line.origin)" in MAIN and "ChatTrust.SYSTEM_LABEL" in MAIN and not re.search(r"line\.content\.(startsWith|contains)", MAIN)
+    out.append(row("RTE-14", "all routes", "The screen styles system notices by line origin, never by the text (model text cannot pose as a notice)",
+                   "styled by origin", "styled by origin" if styled_by_origin else "styled by text or not at all", styled_by_origin,
+                   note="Added 2026-12-13. Model text that imitates a notice is also held (IMPERSONATION)."))
+    saved_origins = MAIN.count('putString("chat_origins"') == 1 and 'remove("chat_origins")' in MAIN
+    out.append(row("RTE-15", "history-restore", "Line origins are saved next to the chat and cleared with it",
+                   "saved and cleared", "saved and cleared" if saved_origins else "missing", saved_origins, note="Added 2026-12-13."))
 
     gated = re.search(r"if \(!sourceMode\) \{\s*val reference = SynthCodeRegistry\.respond\(typed\)", MAIN) is not None
     out.append(row("RTE-06", "registry-input", "Code lookups run only in normal chat mode, never in source-reader mode",
