@@ -77,11 +77,17 @@ def rows():
     out.append(row("RTE-14", "all routes", "The screen styles system notices by line origin, never by the text (model text cannot pose as a notice)",
                    "styled by origin", "styled by origin" if styled_by_origin else "styled by text or not at all", styled_by_origin,
                    note="Added 2026-12-13. Model text that imitates a notice is also held (IMPERSONATION)."))
-    text_trust = "isGuardNotice" in trust or re.search(r"respond\([^)]*\)\s*==", trust) is not None
-    rebuilt = 'event == "R"' in trust and "OutputGuard.noticeFor(" in trust and "HIDDEN_TEXT" in trust
-    out.append(row("RTE-16", "history-restore", "A restored line is shown as SYSTEM only when rebuilt from a saved app event, never because its text matches",
-                   "rebuilt from events only", "rebuilt from events only" if (rebuilt and not text_trust) else "text matching still used", rebuilt and not text_trust,
-                   note="Added 2026-12-13 round 2 (SHAI's provenance review). Held old replies show 'This saved reply is hidden by the current checks.'"))
+    text_trust = "isGuardNotice" in trust
+    both = ('event == "R" && asked != null && SynthCodeRegistry.respond(asked) == line.content' in trust
+            and "OutputGuard.noticeFor(parts[0], parts[1]) == line.content" in trust and "?.takeIf { it.size == lines.size }" in trust)
+    out.append(row("RTE-16", "history-restore", "A restored line is SYSTEM only when a real saved app event AND the exact text that event produces agree; text alone or an event alone never",
+                   "event and text must agree", "event and text must agree" if (both and not text_trust) else "SYSTEM can come from text or event alone", both and not text_trust,
+                   note="Round 2 added event-only provenance; round 3 also requires the saved text to match and the origin list length to match exactly. Unconfirmed held replies show the HIDDEN notice; the original is kept."))
+    gated = "ErrorReport.logLine(error, e, BuildConfig.DEBUG)" in MAIN and "buildConfig = true" in (ROOT / "android-app" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    log_calls = sum(len(re.findall(r"android\.util\.Log\.", p.read_text(encoding="utf-8"))) for p in SRC.glob("*.kt"))
+    out.append(row("RTE-17", "error-messages", "Release builds log only an error code and exception class to logcat; detail (scrubbed, capped) only in debug builds; no app log file",
+                   "gated, 1 log call", f"gated={gated}; logcat calls={log_calls}", gated and log_calls == 1,
+                   note="Round 3 logging-privacy review. Raw error detail now goes only to logcat in debug builds, scrubbed (paths, secrets, long numbers, notice-like text) and capped at 160 characters."))
     saved_origins = MAIN.count('putString("chat_origins"') == 1 and 'remove("chat_origins")' in MAIN
     out.append(row("RTE-15", "history-restore", "Line origins are saved next to the chat and cleared with it",
                    "saved and cleared", "saved and cleared" if saved_origins else "missing", saved_origins, note="Added 2026-12-13."))

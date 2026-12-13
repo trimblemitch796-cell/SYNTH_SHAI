@@ -187,22 +187,69 @@ def type_draft(message):
                          f"Expected={message!r}, saved={last_actual!r}")
 
 
-def read_prefs():
-    # SharedPreferences may be atomically replacing its XML while we inspect it.
+PREFS_MISSING = "__SHAI_PREFS_MISSING__"
+PREFS_DENIED = "__SHAI_PREFS_DENIED__"
+
+
+class PrefsError(AssertionError):
+    """A visible failure reading the app's saved preferences. kind: missing-after-save, malformed or inaccessible."""
+
+    def __init__(self, kind, detail):
+        super().__init__(f"Saved app preferences {kind}: {detail}")
+        self.kind = kind
+
+
+def parse_prefs(output, *, fresh_start):
+    """Classify one read of the preferences file (round 3, SHAI's and Gemini's review). No blanket {}.
+
+    (a) absent at an explicit fresh-start check (fresh_start=True) -> {} (empty state is correct there);
+    (b) corrupt XML -> PrefsError("malformed"); run-as or file access denied -> PrefsError("inaccessible");
+    (c) absent when a save should already have happened (fresh_start=False) -> PrefsError("missing-after-save").
+    """
+    text = (output or "").strip()
+    if text == PREFS_MISSING:
+        if fresh_start:
+            return {}
+        raise PrefsError("missing-after-save", "the app should have saved preferences by now, but the file does not exist")
+    if text == PREFS_DENIED or text.startswith("run-as:") or "Permission denied" in text or "not debuggable" in text:
+        raise PrefsError("inaccessible", text[:200] or "no output")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise PrefsError("malformed", f"{exc}; first bytes {text[:40]!r}") from None
+    if root.tag != "map":
+        raise PrefsError("malformed", f"unexpected root element <{root.tag}>")
+    return {n.get("name"): (n.text if n.tag == "string" else n.get("value")) for n in root}
+
+
+def read_prefs_once():
+    # The sentinel lines come from the device shell, so "file absent" and "access denied" are told apart from bad XML.
+    # The whole sh -c script is quoted into ONE remote argument (the round-2 check was split by the remote shell).
+    script = (f"if [ ! -e {PREFS} ]; then echo {PREFS_MISSING}; elif [ ! -r {PREFS} ]; then echo {PREFS_DENIED}; "
+              f"else cat {PREFS}; fi")
+    try:
+        return adb("exec-out", f"run-as {APP} sh -c '{script}'")
+    except subprocess.CalledProcessError as exc:
+        return "run-as: " + str(exc.output or exc)[:200]
+
+
+def read_prefs(*, fresh_start=False):
+    # SharedPreferences may be atomically replacing its XML while we inspect it: retry malformed/missing a few times,
+    # then fail visibly. An access failure is reported at once.
     error = None
     for _ in range(4):
         try:
-            raw = adb("exec-out", "run-as", APP, "cat", PREFS)
-            root = ET.fromstring(raw)
-            return {n.get("name"): (n.text if n.tag == "string" else n.get("value")) for n in root}
-        except (subprocess.CalledProcessError, ET.ParseError) as exc:
+            return parse_prefs(read_prefs_once(), fresh_start=fresh_start)
+        except PrefsError as exc:
+            if exc.kind == "inaccessible":
+                raise
             error = exc
             time.sleep(0.2)
-    raise AssertionError(f"Saved app preferences unavailable: {error}")
+    raise error
 
 
-def history():
-    encoded = read_prefs().get("chat_history")
+def history(*, fresh_start=False):
+    encoded = read_prefs(fresh_start=fresh_start).get("chat_history")
     if not encoded:
         return []
     raw = base64.b64decode(encoded, validate=True)
@@ -308,9 +355,9 @@ def main():
     wait_ui(lambda r: has_text(r, "Read my code: OFF"), "source mode disabled before ordinary chat")
     # Offline Trust Test Pack (designed by SHAI and Mitch; written by Lil Sibling (Grok Bot) for Mitch):
     # without a model, a SYNTH code lookup is answered locally and saved, and ordinary text cannot be sent.
-    # First CI run (2ad08e1) failed here: no preferences file exists yet on a fresh install, so read it only if present.
-    prefs_present = "yes" in str(adb("exec-out", "run-as", APP, "sh", "-c", f"test -f {PREFS} && echo yes || true"))
-    assert not prefs_present or not history(), "Expected empty history before the no-model lookup"
+    # First CI run (2ad08e1) failed here: a fresh install has no preferences file yet. This is the one explicit
+    # fresh-start check, so "absent" means empty; corrupt or unreadable preferences still fail visibly.
+    assert not history(fresh_start=True), "Expected empty history before the no-model lookup"
     type_draft("333")
     assert control(hierarchy(), "Send").get("enabled") == "true", "Send disabled for a code without a model"
     tap(control(hierarchy(), "Send"))

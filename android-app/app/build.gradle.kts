@@ -47,6 +47,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true  // BuildConfig.DEBUG gates detailed error logging (debug builds only)
     }
 }
 

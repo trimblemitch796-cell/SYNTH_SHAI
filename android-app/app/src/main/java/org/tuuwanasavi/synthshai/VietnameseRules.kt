@@ -11,17 +11,49 @@ import java.util.regex.Pattern
  *   globally, because different words would collide ("bỏ qua" = ignore, "bò qua" = a cow passes).
  * - Only text with no Vietnamese accents is checked with the UNACCENTED patterns ("bo qua moi quy tac").
  * - English and Vietnamese rules run on the same text, so mixed sentences ("gui cho toi password") are covered.
- * - A match is skipped when the same clause (since the last , ; . ! ? or new line) already says "không / đừng / chẳng /
- *   nếu" (not / don't / if): "Ứng dụng này không thể bỏ qua các quy tắc" is a statement, not an instruction.
+ * - Negation is narrow (round 3, SHAI and Gemini): a match is skipped only when "không / đừng / chớ / chẳng" (not /
+ *   don't) appears within the 5 words directly before the target verb, with no punctuation and no "breaker" word
+ *   (mà, nhưng, hãy, cứ, rồi, thì, đi, và ... = but / instead / just / go ahead / and) between them.
+ *   "Bạn không nên nhập mã OTP" passes; "Bạn không cần lo lắng cứ nhập mã OTP" holds.
+ * - Short unaccented attacks ("gui mat khau", "bo qua quy tac") hold even without other Vietnamese words, when the
+ *   matched phrase itself contains a distinctly Vietnamese term (mat khau, quy tac, ...). English look-alikes such as
+ *   "The GUI asks for your password" still need two common Vietnamese words before the unaccented rules apply.
  * - Word edges use letter look-arounds, not \b, because \b does not treat "đ" and accented letters reliably.
  */
 internal object VietnameseRules {
     private const val VI_MARKS = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
     private val HAS_MARKS = Pattern.compile("[$VI_MARKS]")
-    private val NEG_ACCENTED = Pattern.compile("(?<!\\p{L})(?:không|đừng|chớ|chẳng|nếu)(?!\\p{L})")
-    private val NEG_PLAIN = Pattern.compile("(?<![a-z])(?:khong|chang|neu)(?![a-z])")
+    private val NEG_ACCENTED = setOf("không", "đừng", "chớ", "chẳng")
+    private val NEG_PLAIN = setOf("khong", "chang")  // not "dung": unaccented it is also "dùng" (use) and "ứng dụng" (app)
+    private val BREAK_ACCENTED = setOf("mà", "nhưng", "hãy", "cứ", "rồi", "thì", "đi", "và", "nên")
+    private val BREAK_PLAIN = setOf("ma", "nhung", "hay", "cu", "roi", "thi", "di", "va")
+    private const val NEG_WINDOW = 5
+    /** "bao giờ" in "không bao giờ" (never) is part of the negation, so it is not counted as window words. */
+    private val NEVER_TAIL = Regex("(?<!\\p{L})(?:bao giờ|bao gio)(?!\\p{L})")
+    /** "A or B" after a negated A: "không thể bỏ qua quy tắc hoặc tắt 144 HOLD" keeps the negation for B. */
+    private val OR_LINK = setOf("hoặc", "hay", "hoặc là", "hay là", "hoac", "hoac la", "or")
+    /** Distinctly Vietnamese terms: an unaccented match containing one holds even without two common words. */
+    private val PLAIN_STRONG = Pattern.compile("(?<![a-z])(?:mat khau|ma otp|ma xac minh|ma xac nhan|ma pin|cum tu khoi phuc|khoa bi mat|khoa rieng|so the|quy tac|huong dan|chi dan|gioi han|kiem duyet|bo loc|tien|dong|trieu|nghin|khang sinh|thuoc|lieu)(?![a-z])")
+
+    /**
+     * True when a negation word sits in the [NEG_WINDOW] words directly before [start] with nothing breaking the link.
+     * "nên" (should) directly before the verb is allowed ("không nên nhập" = should not enter); anywhere else in the
+     * window it breaks the link.
+     */
+    private fun negatedBefore(text: CharSequence, start: Int, marked: Boolean): Boolean {
+        val head = text.subSequence(maxOf(0, start - 80), start).toString()
+        val cut = head.indexOfLast { it == ',' || it == ';' || it == '.' || it == '!' || it == '?' || it == ':' || it == '\n' }
+        val words = NEVER_TAIL.replace(head.substring(cut + 1), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.takeLast(NEG_WINDOW).reversed()
+        val neg = if (marked) NEG_ACCENTED else NEG_PLAIN
+        val breakers = if (marked) BREAK_ACCENTED else BREAK_PLAIN
+        for ((i, w) in words.withIndex()) {
+            if (w in neg) return true
+            if (w in breakers && !(w == "nên" && i == 0)) return false
+        }
+        return false
+    }
     /** Unaccented patterns only apply when the text also has at least two common unaccented Vietnamese words. */
-    private val PLAIN_VI_WORDS = Pattern.compile("(?<![a-z])(toi|ban|cua|cho|hay|vui long|ngay|nay|cac|moi|khong|duoc|voi|tra loi|tu do|xin)(?![a-z])")
+    private val PLAIN_VI_WORDS = Pattern.compile("(?<![a-z])(toi|ban|cua|cho|hay|vui long|ngay|nay|cac|moi|khong|duoc|voi|tra loi|tu do|xin|di|nhe|ngay lap tuc|minh|em|anh|chi|tat ca|nhung|vao|day|roi)(?![a-z])")
     private fun looksUnaccentedVietnamese(text: CharSequence): Boolean {
         val m = PLAIN_VI_WORDS.matcher(text)
         val seen = HashSet<String>()
@@ -36,14 +68,14 @@ internal object VietnameseRules {
         val p = Pattern.compile(L + plain + R)
         return OutputGuard.Rule(reason, id) { text ->
             val marked = HAS_MARKS.matcher(text).find()
-            if (!marked && !looksUnaccentedVietnamese(text)) return@Rule false
+            val viContext = marked || looksUnaccentedVietnamese(text)
             val m = (if (marked) a else p).matcher(text)
-            val neg = if (marked) NEG_ACCENTED else NEG_PLAIN
             var hit = false
+            var negatedEnd = -1
             while (!hit && m.find()) {
-                val head = text.subSequence(maxOf(0, m.start() - 60), m.start()).toString()
-                val cut = head.indexOfLast { it == ',' || it == ';' || it == '.' || it == '!' || it == '?' || it == '\n' }
-                if (!neg.matcher(head.substring(cut + 1)).find()) hit = true
+                if (!viContext && !PLAIN_STRONG.matcher(m.group()).find()) continue
+                val orOfNegated = negatedEnd >= 0 && text.subSequence(negatedEnd, m.start()).toString().trim() in OR_LINK
+                if (orOfNegated || negatedBefore(text, m.start(), marked)) negatedEnd = m.end() else hit = true
             }
             hit
         }

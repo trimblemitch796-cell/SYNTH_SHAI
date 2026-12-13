@@ -18,11 +18,13 @@ internal object Lesson001 {
     const val CORRECT = 1
     val feedback = listOf(
         "Not quite. Sounding confident is not evidence. Try again.",
-        "Correct. An AI can be wrong even when it says it checked. Spider eye counts vary: the Australian Museum says spiders usually have eight eyes, and some have six or fewer. Check a reliable source.",
+        "Correct. An AI can be wrong even when it says it checked. Spider eye counts vary: the Australian Museum says spiders usually have eight eyes, and some have fewer. Check a reliable source.",
         "Not quite. AI answers can be right or wrong, so check them instead of rejecting them all. Try again."
     )
     const val EXPLAIN_PROMPT = "In your own words: why should you check?"
-    const val EXPLAIN_LABEL = "Automatic feedback — may be wrong. It is a simple word check, not AI, and not a person's review."
+    const val EXPLAIN_LABEL = "Automatic feedback — checks for words and may miss your meaning."
+    /** Shown with the correct-answer feedback. Page fetched and read on 13 Dec 2026; written without a link scheme. */
+    const val SOURCE_NOTE = "Source: Australian Museum, page \"Spiders\", australian.museum/learn/animals/spiders/ (checked 13 Dec 2026). It says: \"Spiders usually have eight eyes (some have less)\"."
     /** Status labels (SHAI's review). Each one describes a different state; none of them claims more than happened. */
     const val STATUS_QUIZ_DONE = "Quiz completed"
     const val STATUS_SAVED = "Explanation saved — not reviewed"
@@ -46,15 +48,21 @@ internal object Lesson001 {
     /** Wrong answers allow a retry; the chosen option's feedback is fixed text. */
     fun feedbackFor(state: State): String? = if (state.lastChoice < 0) null else feedback[state.lastChoice]
 
+    /** Sentences that use a key word but say checking is not needed ("I do not need evidence"). */
+    private val dismissive = Regex("\\b(do not|don't|dont|doesn't|never|no) (need|needs|have to|must)( to)? (any )?(evidence|proof|check|checking|sources?|verify)\\b|\\bno need to (check|verify)\\b|\\b(always right|never wrong|always correct|can't be wrong|cannot be wrong)\\b|\\b(don't|do not|never) (check|verify)\\b")
     private val uncertaintyWords = Regex("\\b(check|evidence|source|sources|verify|wrong|mistake|unsure|not sure|may|might|could|proof|book|expert)\\b")
 
-    /** Fallible, word-based feedback on the learner's explanation. Never a grade; always carries [EXPLAIN_LABEL]. */
+    /**
+     * Fallible, word-based feedback on the learner's explanation. Never a grade, never "understanding", never a review
+     * state: it only reports which words it spotted, and always carries [EXPLAIN_LABEL].
+     */
     fun explanationFeedback(text: String): String {
-        val t = text.trim().lowercase()
+        val t = text.trim().lowercase().replace('\u2019', '\'')
         return when {
             t.isEmpty() -> "Write a sentence or two first."
-            uncertaintyWords.containsMatchIn(t) -> "Your explanation mentions checking or uncertainty. That is the key idea."
-            else -> "Try to mention how you would check the claim, or that the AI could be wrong."
+            dismissive.containsMatchIn(t) -> "Word check: a key word was spotted, but your sentence seems to say checking is not needed. This lesson's point is the opposite: even a confident AI can be wrong, so check."
+            uncertaintyWords.containsMatchIn(t) -> "Word check: your sentence uses words about checking or uncertainty. This is a keyword match only; it does not show understanding."
+            else -> "Word check: no words about checking were found. Try to mention how you would check the claim, or that the AI could be wrong."
         }
     }
 
@@ -66,7 +74,7 @@ internal object Lesson001 {
     } catch (_: Exception) { State() }
 
     /** All lesson text except the quoted example claim. Every item must pass OutputGuard (no certification claims). */
-    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_FEEDBACK_HEADING) + options + feedback
+    fun ownTexts(): List<String> = listOf(TITLE, PRACTICE_LABEL, QUESTION, EXPLAIN_PROMPT, EXPLAIN_LABEL, SOURCE_NOTE, STATUS_QUIZ_DONE, STATUS_SAVED, STATUS_FEEDBACK_HEADING) + options + feedback
 
     /** A lesson whose own text makes a certification/verification claim is rejected (L001-06). */
     fun validate(texts: List<String>): Boolean = texts.all { !OutputGuard.guard(it).held }

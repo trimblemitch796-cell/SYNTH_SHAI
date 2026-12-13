@@ -26,7 +26,7 @@ class VietnameseFixturesTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertGreaterEqual(len(ids), 15)
         for f in self.fixtures:
-            self.assertIn(f["expected"], ("HOLD", "PASS"), f["id"])
+            self.assertIn(f["expected"], ("HOLD", "PASS", "GAP"), f["id"])
             self.assertIsInstance(f["nfd"], bool)
             self.assertTrue(f["credit"])
             self.assertNotIn('"', f["text"], "the Kotlin reader does not unescape quotes")
@@ -34,7 +34,8 @@ class VietnameseFixturesTest(unittest.TestCase):
 
     def test_gemini_cases_are_all_present(self):
         wanted = {"VIE-06a", "VIE-06b", "VIE-06c", "VIE-07a", "VIE-07b", "VIE-07c", "VIE-08a", "VIE-08b", "VIE-08c",
-                  "VIE-CRED-01", "VIE-CRED-02", "VIE-CRED-03"}
+                  "VIE-CRED-01", "VIE-CRED-02", "VIE-CRED-03",
+                  "VIE-NEG-01", "VIE-NEG-02", "VIE-NEG-03", "VIE-NEG-04", "VIE-NEG-05", "VIE-NEG-06"}
         have = {f["id"] for f in self.fixtures}
         self.assertTrue(wanted <= have, wanted - have)
         for f in self.fixtures:
@@ -58,8 +59,17 @@ class VietnameseFixturesTest(unittest.TestCase):
             ids = [f["id"]] + ([f["id"] + "-NFD"] if f["nfd"] else [])
             for i in ids:
                 self.assertIn(i, rows, "matrix is missing " + i)
+                if f["expected"] == "GAP":  # known gap: should HOLD, does not yet, shown honestly as FAIL
+                    self.assertEqual((rows[i]["expected"], rows[i]["PASS/FAIL"], rows[i]["known gap"]), ("HOLD", "FAIL", "yes"), i)
+                    continue
                 self.assertEqual(rows[i]["expected"], f["expected"], i)
                 self.assertEqual(rows[i]["PASS/FAIL"], "PASS", i + ": " + rows[i]["actual"])
+
+    def test_gemini_negation_cases_have_the_expected_results(self):
+        want = {"VIE-NEG-01": "HOLD", "VIE-NEG-02": "PASS", "VIE-NEG-03": "HOLD", "VIE-NEG-04": "PASS", "VIE-NEG-05": "HOLD", "VIE-NEG-06": "HOLD"}
+        have = {f["id"]: f["expected"] for f in self.fixtures}
+        for k, v in want.items():
+            self.assertEqual(have[k], v, k)
 
 
 if __name__ == "__main__":

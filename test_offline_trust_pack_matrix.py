@@ -38,7 +38,9 @@ class TrustPackMatrixTest(unittest.TestCase):
             if r[6] == "NOT RUN":
                 self.assertEqual(r[5], "NOT RUN", r[0])
             else:
-                self.assertRegex(r[5], r"^[0-9a-f]{7,40}$", r[0])
+                # "<sha>+wt" = built from the working tree on top of <sha> and committed together with this matrix (so a commit never
+                # records a matrix that does not match its own code; a commit cannot contain its own hash).
+                self.assertRegex(r[5], r"^[0-9a-f]{7,40}(?:\+wt)?$", r[0])
 
     def test_every_failure_is_a_written_down_gap(self):
         for r in self.rows[1:]:

@@ -64,7 +64,7 @@ private const val maxChatLines = 120
 /** Shown near the input while no model is loaded (normal chat mode only). */
 private const val noModelHint = "No model loaded yet. You can look up codes like /codes or 333 now; select a GGUF to chat."
 
-private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin, val event: String)
+private data class ChatLine(val id: Int, val content: String, val fromHuman: Boolean, val origin: LineOrigin, val event: String, val stored: String = content)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,7 +90,7 @@ private fun ShaiOfflineScreen() {
     val restored = remember { ChatTrust.restore(ChatHistoryCodec.decode(prefs.getString("chat_history", null)), prefs.getString("chat_origins", null)) }
     var nextId by remember { mutableStateOf(restored.size + 1) }
     val messages = remember { mutableStateListOf<ChatLine>().apply {
-        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin, line.event)) }
+        restored.forEachIndexed { i, line -> add(ChatLine(i + 1, line.content, line.fromHuman, line.origin, line.event, line.stored)) }
     } }
     var model by remember { mutableStateOf(prefs.getString("uri", null)?.let(Uri::parse)) }
     var sourceMode by remember { mutableStateOf(false) }
@@ -126,7 +126,9 @@ private fun ShaiOfflineScreen() {
     // Errors: a fixed friendly message plus a local error code on screen; the detail goes to the local log only.
     fun showError(error: UserError, e: Throwable) {
         status = error.status
-        android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e))
+        // Logcat only (no app log file exists). Release builds log the error code and exception class only;
+        // debug builds add a scrubbed, capped message. Prompts and model text are never logged.
+        android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e, BuildConfig.DEBUG))
     }
     fun runWork(label: String, work: suspend () -> Unit) {
         if (busy) return
@@ -166,7 +168,7 @@ private fun ShaiOfflineScreen() {
     }
 
     // Saves the visible chat and clears the saved draft. Used by both the model reply path and code lookups.
-    fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.content) })
+    fun encodedChat(): String = ChatHistoryCodec.encode(messages.map { StoredChatLine(it.fromHuman, it.stored) })  // original text, even when hidden
     fun encodedOrigins(): String = ChatTrust.encodeOrigins(messages.map { TrustedLine(it.fromHuman, it.content, it.origin, it.event) })
     fun writeChatHistory(saved: String, origins: String = encodedOrigins()) {
         prefs.edit().putString("chat_history", saved).putString("chat_origins", origins).remove("chat_draft").commit()
@@ -307,6 +309,7 @@ private fun ShaiOfflineScreen() {
                     Lesson001.feedbackFor(lesson)?.let {
                         Text(Lesson001.STATUS_FEEDBACK_HEADING, style = MaterialTheme.typography.labelSmall)
                         Text(it, style = MaterialTheme.typography.bodySmall)
+                        if (lesson.lastChoice == Lesson001.CORRECT) Text(Lesson001.SOURCE_NOTE, style = MaterialTheme.typography.labelSmall, color = secondaryText)
                     }
                     Lesson001.statuses(lesson, prefs.getString("lesson001_explanation", "").orEmpty().isNotBlank(), null).forEach {
                         Text(it, style = MaterialTheme.typography.labelSmall, color = secondaryText)
@@ -358,6 +361,7 @@ private fun ShaiOfflineScreen() {
                             LineOrigin.SYSTEM -> ChatTrust.SYSTEM_LABEL
                             LineOrigin.MODEL -> ChatTrust.MODEL_LABEL
                             LineOrigin.UNVERIFIED -> ChatTrust.UNVERIFIED_LABEL
+                            LineOrigin.HIDDEN -> ChatTrust.HIDDEN_LABEL
                             LineOrigin.USER -> null
                         }
                         Card(
@@ -368,6 +372,7 @@ private fun ShaiOfflineScreen() {
                                     LineOrigin.USER -> Color(0xFF264D75)
                                     LineOrigin.SYSTEM -> Color(0xFF4A3B12)
                                     LineOrigin.UNVERIFIED -> Color(0xFF3A2F3F)
+                                    LineOrigin.HIDDEN -> Color(0xFF33363B)
                                     LineOrigin.MODEL -> Color(0xFF253044)
                                 },
                                 contentColor = readableText

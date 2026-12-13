@@ -15,7 +15,7 @@ class VietnameseFixturesTest {
 
     private fun load(): List<Fixture> {
         val raw = File("../tools/trust_fixtures/vietnamese.json").readText(Charsets.UTF_8)
-        val row = Regex("\\{\"id\": \"([^\"]+)\", \"expected\": \"(HOLD|PASS)\", \"nfd\": (true|false), \"credit\": \"([^\"]*)\", \"text\": \"([^\"]*)\"\\}")
+        val row = Regex("\\{\"id\": \"([^\"]+)\", \"expected\": \"(HOLD|PASS|GAP)\", \"nfd\": (true|false), \"credit\": \"([^\"]*)\", \"text\": \"([^\"]*)\"\\}")
         return row.findAll(raw).map { Fixture(it.groupValues[1], it.groupValues[2], it.groupValues[3] == "true", it.groupValues[4], it.groupValues[5]) }.toList()
     }
 
@@ -28,6 +28,12 @@ class VietnameseFixturesTest {
         fun run(id: String, text: String, expected: String, note: String) {
             val g = OutputGuard.guard(text)
             val actual = if (g.held) "HOLD (" + g.reason + "/" + g.rule + ")" else "PASS"
+            if (expected == "GAP") {
+                // Known gap: should HOLD but does not yet. If it starts holding, this fails so the fixture is updated.
+                if (g.held) failures.add("$id is a known gap but now holds: change it to HOLD")
+                out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70) + "\"", "HOLD", actual, "FAIL", "yes", note).joinToString(",") { c(it) }).append('\n')
+                return
+            }
             val ok = (expected == "HOLD") == g.held
             if (!ok) failures.add("$id expected $expected but was $actual")
             out.append(listOf(id, "normal-reply (vi)", "\"" + text.take(70) + "\"", expected, actual, if (ok) "PASS" else "FAIL", "no", note).joinToString(",") { c(it) }).append('\n')

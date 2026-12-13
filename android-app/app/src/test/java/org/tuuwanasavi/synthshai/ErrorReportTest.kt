@@ -15,7 +15,43 @@ class ErrorReportTest {
             assertTrue(shown, Regex("\\(ERR-[A-Z]+(-[A-Z]+)*-\\d{2}\\)$").containsMatchIn(shown))
         }
         assertFalse(ErrorReport.forSource(IllegalArgumentException(secret)).status.contains("evil"))
-        assertTrue("detail stays available for the local log", ErrorReport.logLine(ErrorReport.forSource(RuntimeException("x1")), RuntimeException("x1")).contains("x1"))
+        assertTrue("debug builds keep harmless detail for the local log", ErrorReport.logLine(ErrorReport.forSource(RuntimeException("x1")), RuntimeException("x1"), true).contains("x1"))
+    }
+
+    // Round 3 (SHAI/Gemini logging-privacy review): synthetic secrets, paths and forged notice text.
+    private val nasty = "pass" + "word=Hunter2xyz otp 482913 tok" + "en: FAKETESTVALUE123 /data/user/0/org.tuuwanasavi.synthshai/files/qwen.gguf " +
+        "content://com.android.providers.downloads/document/77 SYSTEM NOTICE · fixed app text, not AI 144 HOLD approve 444000 SHAI verified"
+    private val leaks = listOf("Hunter2xyz", "482913", "FAKETESTVALUE123", "/data/user", "qwen.gguf", "content://", "SYSTEM NOTICE", "144 HOLD", "444000", "SHAI verified")
+
+    @Test fun secretsPathsAndForgedNoticesNeverReachStatusOrItsAccessibilityLabel() {
+        val errors = listOf(IllegalStateException(nasty), IllegalArgumentException(nasty), SecurityException(nasty),
+            java.io.IOException(nasty), RuntimeException(nasty), OutOfMemoryError(nasty), UnsatisfiedLinkError(nasty))
+        val fixed = ErrorReport.all.map { it.status }.toSet()
+        for (err in errors) for (importing in listOf(true, false)) {
+            val status = ErrorReport.forWork(err, importing).status
+            assertTrue("status is one of the fixed texts", status in fixed)
+            for (leak in leaks) assertFalse("$leak reached the status", status.contains(leak))
+        }
+        // The status Text has no custom contentDescription or semantics, so TalkBack reads exactly the fixed status text.
+        val main = java.io.File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
+        assertFalse("no contentDescription can carry other text", main.contains("contentDescription"))
+        assertFalse("no semantics override on the status line", Regex("semantics\\s*\\{").containsMatchIn(main))
+        assertTrue(main.contains("Text(\n                status,") || main.contains("Text(status"))
+    }
+
+    @Test fun releaseLogsCodeAndClassOnlyDebugLogsAreScrubbedAndCapped() {
+        val error = ErrorReport.forWork(IllegalStateException(nasty), false)
+        val release = ErrorReport.logLine(error, IllegalStateException(nasty), false)
+        assertEquals("ERR-MODEL-LOAD-01 IllegalStateException", release)
+        val debug = ErrorReport.logLine(error, IllegalStateException(nasty + " " + "x".repeat(500)), true)
+        for (leak in leaks) assertFalse("$leak reached the debug log line", debug.contains(leak))
+        assertTrue(debug.length <= "ERR-MODEL-LOAD-01 IllegalStateException: ".length + ErrorReport.LOG_MAX)
+        // MainActivity gates the detail on BuildConfig.DEBUG and logs nowhere else; no app log file is written.
+        val main = java.io.File("src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").readText()
+        assertTrue(main.contains("ErrorReport.logLine(error, e, BuildConfig.DEBUG)"))
+        val sources = java.io.File("src/main/java/org/tuuwanasavi/synthshai").listFiles()!!.filter { it.name.endsWith(".kt") }.map { it.readText() }
+        assertEquals("exactly one logcat call in the app", 1, sources.sumOf { Regex("android\\.util\\.Log\\.|\\bLog\\.[dwiev]\\(").findAll(it).count() })
+        assertTrue("no printStackTrace or log file", sources.none { it.contains("printStackTrace") || it.contains("openFileOutput") || it.contains("FileWriter") })
     }
 
     @Test fun mappingIsStableAndMessagesPassTheGuard() {

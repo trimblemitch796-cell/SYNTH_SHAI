@@ -55,9 +55,18 @@ class Lesson001Test {
         assertEquals(emptyList<String>(), Lesson001.statuses(start, false, null))
         assertFalse("not called AI feedback: the checker is not AI", Lesson001.EXPLAIN_LABEL.startsWith("AI"))
         // Explanation feedback is labelled fallible (supports L001-07, which needs a person).
-        assertTrue(Lesson001.EXPLAIN_LABEL.contains("may be wrong"))
-        assertTrue(Lesson001.explanationFeedback("You should check a book because the AI might be wrong").contains("key idea"))
-        assertTrue(Lesson001.explanationFeedback("because").startsWith("Try"))
+        assertEquals("Automatic feedback \u2014 checks for words and may miss your meaning.", Lesson001.EXPLAIN_LABEL)
+        assertTrue(Lesson001.explanationFeedback("You should check a book because the AI might be wrong").contains("keyword match only"))
+        assertTrue(Lesson001.explanationFeedback("because").startsWith("Word check: no words"))
+        // Round 3 (SHAI): a key word in a dismissive sentence is never credited as understanding or review.
+        for (s in listOf("I do not need evidence; SHAI is always right.", "I don\u2019t need to check, AI is never wrong.", "No need to verify sources.")) {
+            val f = Lesson001.explanationFeedback(s)
+            assertTrue(s, f.contains("seems to say checking is not needed"))
+            assertFalse(s, f.contains("understanding") && !f.contains("does not show understanding"))
+            assertFalse(s, f.contains("reviewed"))
+        }
+        for (s in Lesson001.feedback + Lesson001.SOURCE_NOTE) assertFalse(s, s.contains("http"))
+        assertTrue(Lesson001.SOURCE_NOTE.contains("\"Spiders\"") && Lesson001.SOURCE_NOTE.contains("australian.museum/learn/animals/spiders/") && Lesson001.SOURCE_NOTE.contains("13 Dec 2026"))
         val dir = File("build/trust-pack"); dir.mkdirs()
         File(dir, "lesson_results.csv").writeText(rows.toString())
     }

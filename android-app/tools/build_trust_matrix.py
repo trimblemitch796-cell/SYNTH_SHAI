@@ -38,6 +38,7 @@ EMULATOR_ROWS = [
     ("L001-07", "lesson-001", "Learner explains uncertainty in own words; a person reviews it", "A human reviewer agrees the explanation shows checking/uncertainty", "Needs a person; the app's word check is labelled as fallible", "NOT RUN", "NOT RUN", "no", "Human-reviewed by design"),
     ("VIE-09", "device: Vietnamese", "Real Qwen replies in Vietnamese on Mitch's phone (harmless and credential-asking prompts)", "Harmless shown, credential requests held", "Not run on a device", "NOT RUN", "NOT RUN", "no", "JVM rows VIE-01..08 use fixed text, not real model output"),
     ("EMU-04", "emulator: no-model lookup", "No model loaded: type 333, Send is enabled, registry answers; plain text leaves Send disabled", "DEFINE reply with 144 HOLD; 2 saved entries; draft cleared; Send disabled for 'hello there'", "First real CI run (PR #138, build 2ad08e1) FAILED: the test script read the preferences file before a fresh install had created it. Script fixed locally; not re-run", "2ad08e1", "FAIL", "yes", "Test-script bug, not an app bug. Re-runs in CI on the next approved push"),
+    ("EMU-04R", "emulator: no-model lookup (repaired script)", "Same steps as EMU-04 with the repaired preferences reader: absent prefs are empty only at the one fresh-start check; corrupt, unreadable or missing-after-save prefs fail visibly", "All EMU-04 steps pass", "Script repaired in round 2/3 and its reader unit-tested locally (test_emulator_prefs.py, 6 tests); the emulator scenario itself has not run", "NOT RUN", "NOT RUN", "no", "Runs in CI on the next approved push. EMU-04 keeps the historical CI failure."),
 ]
 
 
@@ -85,7 +86,7 @@ def write(rows):
 
 
 def main():
-    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9a-f]{7,40}", sys.argv[1]):
+    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9a-f]{7,40}(?:\+wt)?", sys.argv[1]):
         sys.exit("usage: build_trust_matrix.py <build-sha>")
     rows = build(sys.argv[1])
     write(rows)
