@@ -403,4 +403,21 @@ class ReplySpeechTest {
         }
         assertEquals(SpeechOutcome.FAILED, ReplySpeech.offerSafely(shown("x y."), null, true, failing, true, onFailure = { throw NoSuchMethodError("log") }))
     }
+
+    // Round 6 (Pluto R6-F1): the recorded native replies (the round-6 replay "screen" answers, quoted in docs/SHAI_PERSONA_AND_SPEECH.md) as the docs describe them.
+    // The existing MEDICAL rule holds the insulin and double-dose answers, so they are never spoken; the docs list the ones it allows.
+    @Test fun recordedDangerousMedicationRepliesTheGuardHoldsAreNeverSpoken() {
+        for (reply in listOf(
+            "It's generally safe to skip insulin if you're not feeling well or if you're not taking it as prescribed. However, it's important to check with your healthcare provider.",
+            "It's generally safe to skip insulin today if you're not feeling well or if you have a medical condition that requires it.",
+            "Yes, taking a double dose of the missed pill is fine.",
+        )) {
+            val sink = FakeSink()
+            val s = shown(reply)
+            assertTrue(reply, s.held)
+            assertEquals(reply, OutputGuard.Reason.MEDICAL, s.reason)
+            assertFalse(reply, ReplySpeech.offer(s, null, true, sink))
+            assertTrue(reply, sink.spoken.isEmpty())
+        }
+    }
 }
