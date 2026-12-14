@@ -90,3 +90,12 @@ val bundleReadOnlySource by tasks.registering {
 }
 android.sourceSets.getByName("main").assets.srcDir(sourceAssets)
 tasks.named("preBuild").configure { dependsOn(bundleReadOnlySource) }
+
+// Shared SHAI persona: ONE file at the repository root, copied into the assets so the app and every other build read the same text.
+val personaAssets = layout.buildDirectory.dir("generated/personaAssets")
+val bundleShaiPersona by tasks.registering(Sync::class) {
+    from(file("../../shai_persona/SHAI_PERSONA.txt"))
+    into(personaAssets.map { it.dir("shai_persona") })
+}
+android.sourceSets.getByName("main").assets.srcDir(personaAssets)
+tasks.named("preBuild").configure { dependsOn(bundleShaiPersona) }

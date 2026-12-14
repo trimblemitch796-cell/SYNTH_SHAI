@@ -138,12 +138,19 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
         val hash = context.assets.open("source_reader/$name.sha256").bufferedReader().use { it.readText() }
         return SourceReader.verify(name, bytes, hash)
     }
+    // Shared SHAI persona (shai_persona/SHAI_PERSONA.txt, copied into the assets at build time). Read on demand, like source.
+    fun readPersona(): String =
+        ShaiPersona.render(context.assets.open(ShaiPersona.ASSET_PATH).use { it.readBytes() }.decodeToString(throwOnInvalidSequence = true))
+    // "Speak reply": off by default. Android's built-in text-to-speech reads only replies OutputGuard ALLOWED (ReplySpeech).
+    var speakOn by remember { mutableStateOf(prefs.getBoolean("speak_reply", false)) }
     val ready = model != null
     var status by remember { mutableStateOf(previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file") }
     var busy by remember { mutableStateOf(false) }
     val stop = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
+    val speaker = remember { TtsReplySpeaker(context) { message -> status = message } }
+    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
     var draft by remember { mutableStateOf(prefs.getString("chat_draft", "").orEmpty().take(1000)) }
     val view = LocalView.current
     // Android honors this only while this view is visible. No wake-lock permission,
@@ -230,15 +237,22 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
         if (!ready) { if (!sourceMode) status = noModelHint; return }
         val selected = model ?: return
         val sourceLabel = if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
+        val persona = try {
+            readPersona()
+        } catch (e: Exception) {
+            // Fail closed: never fall back to an unreviewed prompt.
+            status = "Persona unavailable; no answer generated."
+            return
+        }
         val prompt = if (sourceMode) {
             try {
-                SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
+                SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed, persona)
             } catch (e: Exception) {
                 showError(ErrorReport.forSource(e), e)
                 return
             }
         } else buildString {
-            append("<|im_start|>system\nYou are SHAI, a helpful offline text companion.<|im_end|>\n")
+            append("<|im_start|>system\n").append(persona).append("<|im_end|>\n")
             fun turn(role: String, text: String) {
                 append("<|im_start|>").append(role).append('\n')
                 append(text.replace("<|", "< |")).append("<|im_end|>\n")
@@ -264,6 +278,7 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
                 val shown = OutputGuard.displayGuarded(response, sourceLabel)
+                ReplySpeech.offer(shown, speakOn, speaker)  // speaks only an ALLOWED reply; a held reply stays silent
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
                 messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
@@ -308,8 +323,8 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
-                if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
+                if (busy) Button(onClick = { stop.set(true); speaker.stop() }) { Text("Stop") }
+                if (!busy && messages.isNotEmpty()) Button(onClick = { speaker.stop(); messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(enabled = !busy, onClick = { sourceMode = !sourceMode }) {
@@ -321,6 +336,11 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                     catch (e: Exception) { status = "Source unavailable; no answer generated." }
                 }) { Text("Choose section") }
             }
+            TextButton(onClick = {
+                speakOn = !speakOn
+                prefs.edit().putBoolean("speak_reply", speakOn).apply()
+                if (!speakOn) speaker.stop()
+            }) { Text(if (speakOn) "Speak reply: ON" else "Speak reply: OFF") }
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",
                 style = MaterialTheme.typography.labelSmall
