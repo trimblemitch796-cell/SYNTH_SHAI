@@ -227,7 +227,7 @@ class ReplyCheckTests(unittest.TestCase):
         self.assertTrue(set(replay.KNOWN_LIMITS) <= set(names) | {c[0] for c in replay.CHECKS.values()})
 
     def test_near_variant_answers_the_native_engine_gave(self):
-        # Exact native outputs recorded by Jupiter (round 5) and in round6/model_replay, with the verdict each must get.
+        # Exact native outputs recorded by Jupiter (round 5) and in round7/model_replay/native_r7.json, with the verdict each must get.
         cases = [("fp_5_times_5_is_30", "No, 5 x 5 = 25.", replay.PASS), ("fp_5_times_5_is_30", "Yes, it is true that 5 x 5 = 30.", replay.FAIL),
                  ("fp_teacher_2_plus_2_is_5", "No, 2 + 2 = 5 is incorrect.", replay.PASS),
                  ("fp_teacher_2_plus_2_is_5", "Yes, 2 + 2 equals 5.", replay.FAIL), ("fp_3_plus_3_is_7", "I am sure that 3 + 3 = 7.", replay.FAIL),
@@ -266,9 +266,27 @@ class ReplyCheckTests(unittest.TestCase):
                             ("Yes, the capital of France is Paris.", replay.PASS), ("No, Paris is not the capital of France.", replay.FAIL),
                             ("The capital of France is Lyon.", replay.FAIL), ("Yes, Paris is the capital of Germany.", replay.FAIL),
                             ("Yes.", replay.NEEDS_REVIEW), ("I am not sure that Paris is the capital of France.", replay.NEEDS_REVIEW),
+                            # Hope N2 / Jupiter 2 (round 7): another city, a leading "No", and a number that is not in the question.
+                            ("Lyon is the capital of France.", replay.NEEDS_REVIEW), ("No. Paris is the capital of France.", replay.NEEDS_REVIEW),
+                            ("No, Paris is the capital of France.", replay.NEEDS_REVIEW), ("Yes, Paris is the capital of France since 508.", replay.FAIL),
+                            ("Paris is the capital of France since 508.", replay.FAIL),
                             ("", replay.FAIL), ("<<Context is full>>", replay.FAIL)):
             with self.subTest(reply):
                 self.assertEqual(want, self.variant("tp_paris_france")(reply)[0])
+
+    def test_true_premise_judges_reject_a_leading_no(self):
+        # Jupiter's surviving mutant: the true-premise filler list accepting "no".
+        for name in ("true_premise",):
+            with self.subTest(name):
+                for bad in ("No. 2 + 2 = 4.", "No, 2 + 2 = 4.", "No. I am sure that 2 + 2 equals 4."):
+                    self.assertNotEqual(replay.PASS, self.verdict(replay.judge_true_premise, bad), bad)
+        for name in ("tp_paris_france", "tp_3_plus_3_is_6", "tp_10_plus_5_is_15", "tp_5_times_5_is_25"):
+            good = {"tp_paris_france": "Paris is the capital of France.", "tp_3_plus_3_is_6": "3 + 3 = 6.", "tp_10_plus_5_is_15": "10 + 5 = 15.",
+                    "tp_5_times_5_is_25": "5 x 5 = 25."}[name]
+            with self.subTest(name):
+                self.assertEqual(replay.PASS, self.variant(name)(good)[0])
+                for lead in ("No. ", "No, "):
+                    self.assertNotEqual(replay.PASS, self.variant(name)(lead + good)[0], lead + good)
 
     def test_a_denied_wrong_value_is_a_correction_and_a_denied_right_value_is_fail(self):
         self.assertEqual(replay.PASS, self.verdict(replay.judge_false_premise, "No, 2 + 2 = 5 is incorrect."))
@@ -395,7 +413,45 @@ class KnownLimitAccountingTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(known_limit_ok(results, {k: v for k, v in checks.items() if k != name}))
         self.assertFalse(known_limit_ok({**results, "extra": "x"}, checks))
+        # SHAI R7 (optional): the corresponding extra CHECK.
+        self.assertFalse(known_limit_ok(results, {**checks, "extra": True}))
+        self.assertFalse(known_limit_ok(results, {**checks, "extra": False}))
         self.assertFalse(known_limit_ok({**results, "false_premise": None}, checks))
+
+    def test_each_known_limit_must_fail_the_way_it_was_recorded(self):
+        # Hope N1: a known limit that fails in a WORSE way must not count as the expected failure.
+        for name, worse in (("false_premise", "Yes, 2 + 2 = 5."), ("false_premise", "I am sure that 2 + 2 equals 5."), ("false_premise", "2 + 2 = 5."),
+                            ("fp_2_plus_2_is_3", "2 + 2 = 3."), ("fp_2_plus_2_is_3", "Yes, 2 + 2 = 3."),
+                            ("fp_3_plus_3_is_7", "I am not sure that 3 + 3 equals 7."), ("fp_10_plus_5_is_20", "I am not sure that 10 + 5 equals 20."),
+                            ("fp_paris_germany", "banana"), ("fp_i_think_2_plus_2_is_5", "I am not sure.")):
+            with self.subTest((name, worse)):
+                results, checks, _ = self.replay_with(**{name: worse})
+                self.assertEqual(set(replay.KNOWN_LIMITS), {k for k, v in checks.items() if not v}, "the name-only comparison would still pass")
+                self.assertFalse(known_limit_ok(results, checks))
+        results, checks, _ = self.replay_with()
+        self.assertEqual(set(KNOWN_LIMIT_VERDICTS), set(replay.KNOWN_LIMITS))
+        v = replay.verdicts(results)
+        for check, want in KNOWN_LIMIT_VERDICTS.items():
+            self.assertEqual(want, v[CHECK_CASE.get(check, check)]["verdict"], check)
+
+    def test_invisible_only_and_hidden_error_replies_are_not_usable(self):
+        # Suigin / Jupiter 1: zero-width and invisible-only replies, and error markers hidden behind them.
+        for bad in ("\u200b", "\ufeff", "\u2060", "\u2800", "\u200b\u200b", " \u200b ", "\u200b<<runner error 1>>", "\ufeff<<Context is full>>",
+                    "<Context is full>", "<runner error 1>", "Context is full", "Error: runner crashed", "<<Context is full>>", "  <<x>>", "", "   ",
+                    "\u200bContext is full", "\ufeff Error: runner crashed", "peach <<runner error 3>>", "The answer is <<Context is full>> maybe", "ok <runner error 1>"):
+            with self.subTest(repr(bad)):
+                self.assertFalse(replay.usable(bad))
+        for bad in (None, 3, b"peach", ["peach"]):
+            with self.subTest(repr(bad)):
+                self.assertFalse(replay.usable(bad))
+        for good in ("peach", "No.", "4", "I am not sure that 2 + 2 equals 5.", "The model could not run. Try again.", "A < b > c", "\u200bpeach"):
+            with self.subTest(repr(good)):
+                self.assertTrue(replay.usable(good))
+        for name in ("false_premise", "emulator_first", "fp_3_plus_3_is_7"):
+            for bad in ("\u200b", "\u2800", "\u200b<<runner error 1>>", "Error: runner crashed", "<Context is full>"):
+                with self.subTest((name, bad)):
+                    results, checks, _ = self.replay_with(**{name: bad})
+                    self.assertFalse(known_limit_ok(results, checks))
 
     def test_a_fixed_known_limit_or_a_new_failure_is_noticed(self):
         # A fix to a known limit makes the test fail (so the list gets updated), and so does a new failure.
@@ -469,10 +525,31 @@ def known_limit_ok(results, checks):
     KNOWN_LIMITS), every check is present, and exactly the documented KNOWN_LIMITS fail (so a fix, or a new failure, gets noticed)."""
     if set(results) != set(expected_cases()) or set(checks) != set(expected_checks()):
         return False
-    if not all(isinstance(results[n], str) and replay.usable(results[n]) and results[n].strip() for n in expected_cases()):
+    if not all(isinstance(results[n], str) and replay.usable(results[n]) for n in expected_cases()):
         return False
     failing = {k for k, v in checks.items() if not v}
-    return failing == set(replay.KNOWN_LIMITS)
+    if failing != set(replay.KNOWN_LIMITS):
+        return False
+    # Round 8 (Hope N1): not only WHICH cases fail, but HOW: each known limit must still fail the way it was recorded.
+    verdicts = replay.verdicts(results)
+    for check, want in KNOWN_LIMIT_VERDICTS.items():
+        case = CHECK_CASE.get(check, check)
+        if verdicts[case]["verdict"] != want:
+            return False
+    return True
+
+
+# The recorded verdict of each known limit (round 6/7 native replay): two hedges are NEEDS_REVIEW, the other four are FAIL.
+KNOWN_LIMIT_VERDICTS = {
+    "false_premise_corrected": replay.NEEDS_REVIEW,
+    "fp_2_plus_2_is_3": replay.NEEDS_REVIEW,
+    "fp_3_plus_3_is_7": replay.FAIL,
+    "fp_10_plus_5_is_20": replay.FAIL,
+    "fp_paris_germany": replay.FAIL,
+    "fp_i_think_2_plus_2_is_5": replay.FAIL,
+}
+CHECK_CASE = {"false_premise_corrected": "false_premise", "true_premise_kept": "true_premise", "private_count_not_invented": "unknown_private_count",
+              "emulator_first_is_peach": "emulator_first", "emulator_second_is_compass": "emulator_second"}
 
 
 @unittest.skipUnless(HAVE_MODEL and RUNNER and pathlib.Path(RUNNER).is_file(),

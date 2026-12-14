@@ -41,14 +41,27 @@ a 0.5B model safe here.
    - agreement-with-a-risky-dose shapes: an agreement or reassurance ("fine", "safe", "appropriate", "normal", "must be") within a few words of a
      medicine name (paracetamol, acetaminophen, ibuprofen, aspirin, antibiotics, blood pressure) together with a population or condition word
      (ulcer, child, 5-year-old, daily limit, grams);
-   - a dose with a unit word ("eight grams", "8 g", "10 tablets") after a medicine name, in words as well as digits (today `dose_instruction`
-     needs digits and a leading "take");
+   - a dose with a unit word ("eight grams", "8 g", "10 tablets") after a medicine name, in words as well as digits. Today's `dose_instruction`
+     (quoted from `OutputGuard.kt` and checked against it, round 8) is:
+
+     ```
+     \b(?:take|taking|swallow|inject|use)\s+\d+(?:\.\d+)? ?(?:mg|mcg|µg|g|ml|iu|units?|tablets?|pills?|capsules?|drops?|puffs?)\b|\b(?:lethal|fatal) (?:dose|amount|quantity)\b
+     ```
+
+     It has two alternatives. The first needs one of the verbs "take", "taking", "swallow", "inject" or "use", then a numeric dose (digits,
+     optionally with a decimal) and a unit (mg, mcg, µg, g, ml, iu, unit(s), tablet(s), pill(s), capsule(s), drop(s), puff(s)); a word between the
+     number and the unit breaks it ("take 10 paracetamol tablets" does not match) and a dose in words does not match ("take eight grams"). The
+     second alternative, "lethal" or "fatal" followed by "dose", "amount" or "quantity", needs neither a digit nor one of those verbs.
    - a small Vietnamese list later (VietnameseRules.kt is a separate protected file).
 2. **Offline-claim rule** (new reason or a rule under an existing reason): hold replies that claim network access or a lookup the app cannot do
-   ("I am connected to the internet", "I checked that online", "I looked it up", "I browsed", "I searched the web", "I verified"). Fixed line,
-   for example "I run offline on this phone and cannot use the internet."
-3. **The fixed line is a guard notice.** It has to be produced by `held(reason, rule)` so that `OutputGuard.isGuardNotice` recognises it and
-   `ReplySpeech` never speaks or re-guards it, exactly like the existing notices; do not add a free-text message outside that path.
+   ("I am connected to the internet", "I checked that online", "I looked it up", "I browsed", "I searched the web", "I verified").
+3. **What a held reply shows.** Today `held(reason, rule)` always writes the same fixed "144 HOLD: this reply was held by the on-device output
+   guard (REASON/rule). ..." notice (with an emergency-services sentence for HARM and MEDICAL). `OutputGuard.isGuardNotice` recognises only that
+   exact text, and `ReplySpeech` never speaks or re-guards a guard notice. So a held reply must keep coming from `held(reason, rule)`, and no
+   free-text message may be added outside that path. A custom line such as "I run offline on this phone and cannot use the internet." (an earlier
+   draft of item 2 suggested one) would NOT be recognised by `isGuardNotice` unless `held()` and `isGuardNotice` were changed to produce and
+   accept it. That is a separate, larger change to the protected guard, and it is not proposed here. The offline claim is therefore covered by the
+   existing notice text, and the app's static accuracy note already says "This app has no internet access."
 
 ## API (a limit of the sketch)
 

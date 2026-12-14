@@ -34,7 +34,8 @@ internal object TokenBudget {
      * character 2 (Indic included); emoji and pictographs (U+1F000-1FAFF) 3 (round 5 measured 2.2 real tokens per code point
      * on its own sample, 300-character runs from U+1F000-1F2FF and U+1F900-1FAFF; round 6, Jupiter and Hope measured every code
      * point in the range: none takes more than 3, and U+1F040-1F07F, U+1F280-1F2FF, U+1F700-1F77F, U+1F840-1F8FB and U+1FA00-1FAFF
-     * reach exactly 3.0 (822 code points), so 3 is a tight upper bound with no slack there. 4 would be safe too, but the longer persona left no room for a 300-character emoji question);
+     * reach exactly 3.0. Reported scan evidence (recomputed in round 8): 822 across the full U+1F000-1FAFF scan, including these five
+     * ranges, which contain 764 points. So 3 is a tight upper bound with no slack there. 4 would be safe too, but the longer persona left no room for a 300-character emoji question);
      * any other 4-byte character 4, its UTF-8 byte count. That is a bound for the ENGINE's tokenizer (llama.cpp byte-level BPE
      * from the GGUF, which does not normalise text: round 6 measured every assigned code point U+10000-2FFFF and none exceeds 4).
      * It is not a bound for a tokenizer that applies Unicode NFC first: the Hugging Face tokenizer.json does, and U+1D15E-1D164
