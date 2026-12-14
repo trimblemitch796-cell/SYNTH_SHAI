@@ -27,6 +27,8 @@ class TokenBudgetTest {
         fun excerptOf(prompt: String) = prompt.substringAfter("SOURCE EXCERPT:\n").substringBefore("\nEND EXCERPT")
     }
 
+    private val PINNED_FRAME_TOKENS = 221
+
     @Test fun estimateWeightsPerCodePoint() {
         assertEquals(0, TokenBudget.estimate(""))
         assertEquals(6, TokenBudget.estimate("abcdefghij"))       // ASCII letters 0.6
@@ -35,7 +37,8 @@ class TokenBudgetTest {
         assertEquals(10, TokenBudget.estimate("{}();<>|\n\t"))  // symbols and newlines 1
         assertEquals(4, TokenBudget.estimate("ಕನ"))               // 3-byte UTF-8 (Kannada) 2
         assertEquals(4, TokenBudget.estimate("đạ"))               // 2-byte and 3-byte UTF-8 2
-        assertEquals(4, TokenBudget.estimate("\uD83E\uDE99"))      // one 4-byte code point (a surrogate pair) 4
+        assertEquals(3, TokenBudget.estimate("\uD83E\uDE99"))      // one emoji code point (a surrogate pair) 3
+        assertEquals(4, TokenBudget.estimate("\uD840\uDC00"))      // one other 4-byte code point (rare CJK, U+20000) 4
         assertEquals(2, TokenBudget.estimate("ไท"))               // Thai 1
         assertEquals(3, TokenBudget.estimate("代码"))              // CJK 1.5
     }
@@ -52,7 +55,12 @@ class TokenBudgetTest {
         assertEquals(30, TokenBudget.estimate("\u3400\u3401\u3402\u3403\u3404\u4DB0\u4DB1\u4DB2\u4DB3\u4DBF"))  // CJK Ext-A 3.0
         assertEquals(30, TokenBudget.estimate("\uA000\uA001\uA002\uA003\uA004\uA480\uA481\uA482\uA483\uA4CF"))  // Yi 3.0
         assertEquals(30, TokenBudget.estimate("\uE000\uE001\uE002\uE003\uE004\uF8F0\uF8F1\uF8F2\uF8F3\uF8FF"))  // private use 3.0
-        assertEquals(40, TokenBudget.estimate("\uD83E\uDE99".repeat(10)))      // 4-byte 4.0
+        assertEquals(30, TokenBudget.estimate("\uD83E\uDE99".repeat(10)))      // emoji U+1FA99 3.0
+        assertEquals(30, TokenBudget.estimate("\uD83C\uDC00".repeat(10)))      // U+1F000 (start of the emoji/pictograph range) 3.0
+        assertEquals(30, TokenBudget.estimate("\uD83E\uDEFF".repeat(10)))      // U+1FAFF (end of the range) 3.0
+        assertEquals(40, TokenBudget.estimate("\uD83F\uDC00".repeat(10)))      // U+1FC00, just after the range: 4-byte 4.0
+        assertEquals(40, TokenBudget.estimate("\uD83B\uDFFF".repeat(10)))  // U+1EFFF, just before: 4.0
+        assertEquals(40, TokenBudget.estimate("\uD840\uDC00".repeat(10)))      // rare CJK Ext-B 4.0
         assertEquals(20, TokenBudget.estimate("\u4DC0".repeat(10)))             // just after Ext-A (Yijing symbols): other 3-byte 2.0
         assertEquals(15, TokenBudget.estimate("\u4E00".repeat(10)))             // CJK Unified starts at 4E00
     }
@@ -85,6 +93,9 @@ class TokenBudgetTest {
         assertEquals("The persona or source rules changed: re-measure with android-app/tools/token_budget_check.py and " +
             "update TokenBudget.FRAME_TOKENS and FRAME_SHA256.", TokenBudget.FRAME_SHA256, TokenBudget.sha256(frame))
         assertTrue(TokenBudget.FRAME_TOKENS in 50..400)
+        // CI pin (Jupiter T14, Pluto, Muskegon N6): the SHA above fixes the text, this fixes the real-tokenizer count measured for it by
+        // android-app/tools/token_budget_check.py. Change both together.
+        assertEquals(PINNED_FRAME_TOKENS, TokenBudget.FRAME_TOKENS)
         assertTrue("sanity: English is never below 1 token per 6 characters", TokenBudget.FRAME_TOKENS >= frame.length / 6)
         assertTrue(SourceReader.budget("not the pinned text", "") > TokenBudget.BOUNDARY_MARGIN)  // other text is estimated
     }

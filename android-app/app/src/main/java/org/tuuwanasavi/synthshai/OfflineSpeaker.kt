@@ -85,6 +85,9 @@ internal class OfflineSpeaker(
     /** True after a give-up, until [retry]. The app shows Speak reply as OFF then. */
     val gaveUp: Boolean get() = unavailable
 
+    /** [SpeechSink.canSpeak]: false after a give-up, until [retry]. */
+    override val canSpeak: Boolean get() = !unavailable
+
     /**
      * Stops speech and forgets anything still waiting for the engine, so a late init cannot speak it. Never throws. If the
      * engine does not CONFIRM the stop (an ERROR return or an exception), speech may still be playing, so the engine is

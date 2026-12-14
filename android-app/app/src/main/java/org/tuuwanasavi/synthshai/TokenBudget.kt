@@ -22,8 +22,8 @@ internal object TokenBudget {
     /** Slack for tokens merging differently where separately measured pieces meet. */
     const val BOUNDARY_MARGIN = 8
     /** Real Qwen2.5 tokens of [SourceReader.frame] for the shipped persona (token_budget_check.py re-measures it). */
-    const val FRAME_TOKENS = 208
-    const val FRAME_SHA256 = "0d6cc6a2e2b4f0e08587764f88a1a96a3484eee7e63a92542135cd148d2fcd18"
+    const val FRAME_TOKENS = 221
+    const val FRAME_SHA256 = "4891d0cbc518dff26f7ede5246b0959903f2f62e92e44dc85c553c1ed26ff4a8"
 
     /**
      * Per code point, in tenths of a token. Measured worst real rates (tokens per character, Qwen2.5 tokenizer, 300-char
@@ -31,7 +31,9 @@ internal object TokenBudget {
      * Japanese 0.52, Thai 0.49, English 0.23. Weights: ASCII letter 0.6, space 0.3, other ASCII 1; Thai 1; CJK, kana,
      * Hangul and full-width forms 1.5; uncommon 3-byte blocks (CJK Extension A, Yi, private use) 3, their byte count and
      * so a hard bound (round 4, Hope: these ran 3.2-3.8 real tokens per character); any other 2- or 3-byte UTF-8
-     * character 2 (Indic included); 4-byte (emoji, rare CJK) 4, which is its byte count and so a hard bound.
+     * character 2 (Indic included); emoji and pictographs (U+1F000-1FAFF) 3 (round 5: measured worst 2.2 real tokens per
+     * code point, in U+1F000-1F2FF and U+1F900-1FAFF; it is needed because the longer persona left no room for a 300-character
+     * emoji question at 4); any other 4-byte character (rare CJK) 4, which is its byte count and so a hard bound.
      */
     fun estimate(text: String): Int {
         var tenths = 0L
@@ -48,6 +50,7 @@ internal object TokenBudget {
                 cp in 0x3000..0x30FF || cp in 0x4E00..0x9FFF ||
                     cp in 0xAC00..0xD7AF || cp in 0xFF00..0xFFEF -> 15        // CJK, kana, Hangul, full-width
                 cp < 0x10000 -> 20
+                cp in 0x1F000..0x1FAFF -> 30                                 // emoji and pictographs: measured worst 2.2 per code point
                 else -> 40
             }
         }

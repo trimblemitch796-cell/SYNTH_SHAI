@@ -262,6 +262,145 @@ class ReplySpeechTest {
     }
 
     @Test fun accuracyNoteIsExact() {
-        assertEquals("SHAI is a small offline model and can be wrong; spoken replies are not fact-checked.", ReplySpeech.ACCURACY_NOTE)
+        assertEquals("SHAI is a small offline model and can be wrong. Replies are not fact-checked. This app has no internet access. " +
+            "SHAI is not medical advice; in an emergency, contact local emergency services.", ReplySpeech.ACCURACY_NOTE)
+    }
+
+    // ---- Round 5 (SHAI R4-F2): a speaker give-up during the offer is never replaced by the timeout notice. ----
+
+    private class GiveUpEngine(val onInit: (Boolean) -> Unit, val stopOk: Boolean) : SpeechEngine {
+        override fun voices() = listOf(VoiceInfo("en-x-local", "en", false, true))
+        override fun setVoice(name: String) = true
+        override fun currentVoice() = VoiceInfo("en-x-local", "en", false, true)
+        override fun setRate(rate: Float) {}
+        override fun speak(chunk: String, id: String) = true
+        override fun stop() = stopOk
+        override fun shutdown() {}
+    }
+
+    /** MainActivity's state ordering around one reply: callback sets notice+status+toggle, offer, then the end-of-work status. */
+    private class Screen(stopOk: Boolean) {
+        var status = "Model ready"; var speechNotice: String? = null; var speakOn = true
+        var engine: GiveUpEngine? = null
+        val speaker = OfflineSpeaker("en", { m -> speechNotice = m; status = m; speakOn = false }) { cb -> GiveUpEngine(cb, stopOk).also { engine = it } }
+        fun reply(text: String, sink: SpeechSink = speaker, reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): SpeechOutcome {
+            speechNotice = null; status = "Generating on this phone…"
+            val shown = OutputGuard.displayGuarded(text, null)
+            val outcome = ReplySpeech.offerSafely(shown, null, speakOn, sink, true, reguard = reguard)
+            speechNotice = ReplySpeech.noticeAfterOffer(outcome, speechNotice)
+            status = ReplySpeech.statusAfterWork(false, speechNotice)
+            return outcome
+        }
+    }
+
+    private fun slowGuard(): (String) -> OutputGuard.Guarded { var t = 0L; return { OutputGuard.guard(it, 1L, OutputGuard.rules) { t += 1_000_000L; t } } }
+
+    @Test fun stopFailedDuringTheOfferWinsOverTheTimeoutNotice() {
+        val s = Screen(stopOk = false)
+        s.speaker.speak("an earlier reply"); s.engine!!.onInit(true)        // an earlier allowed reply is talking
+        val t = slowGuard()
+        val outcome = s.reply("A new answer.", reguard = { t(it) })           // enabled is still true when stop() fails inside the offer
+        assertEquals("the offer ends when the speaker gives up", SpeechOutcome.SILENT, outcome)
+        assertEquals(OfflineSpeaker.STOP_FAILED, s.status)
+        assertFalse(s.speakOn)
+        assertTrue(s.speaker.gaveUp)
+        assertFalse(s.speaker.canSpeak)
+    }
+
+    @Test fun successfulStopPlusTimeoutStillShowsTheTimeoutNotice() {
+        val s = Screen(stopOk = true)
+        s.speaker.speak("an earlier reply"); s.engine!!.onInit(true)
+        val t = slowGuard()
+        val outcome = s.reply("A new answer.", reguard = { t(it) })
+        assertEquals(SpeechOutcome.CHECK_TIMED_OUT, outcome)
+        assertEquals(ReplySpeech.CHECK_TIMED_OUT_NOTICE, s.status)
+        assertTrue("the toggle stays on: only this reply was not spoken", s.speakOn)
+        assertFalse(s.speaker.gaveUp)
+    }
+
+    // Defence in depth: even if a caller kept offering after the give-up, the notice priority alone keeps the speaker's notice.
+    @Test fun anExistingSpeechNoticeAlwaysWinsOverTheTimeoutNotice() {
+        assertEquals(OfflineSpeaker.STOP_FAILED, ReplySpeech.noticeAfterOffer(SpeechOutcome.CHECK_TIMED_OUT, OfflineSpeaker.STOP_FAILED))
+        assertEquals(OfflineSpeaker.SPEAK_FAILED, ReplySpeech.noticeAfterOffer(SpeechOutcome.CHECK_TIMED_OUT, OfflineSpeaker.SPEAK_FAILED))
+        assertEquals(ReplySpeech.CHECK_TIMED_OUT_NOTICE, ReplySpeech.noticeAfterOffer(SpeechOutcome.CHECK_TIMED_OUT, null))
+        for (o in listOf(SpeechOutcome.SPOKEN, SpeechOutcome.SILENT, SpeechOutcome.FAILED)) {
+            assertNull(o.name, ReplySpeech.noticeAfterOffer(o, null))
+            assertEquals(o.name, "kept", ReplySpeech.noticeAfterOffer(o, "kept"))
+        }
+    }
+
+    // The notice-priority path alone (the stale-enabled offer is made to continue by a sink that always says canSpeak).
+    @Test fun noticePriorityHoldsEvenWhenTheOfferContinuesAfterTheGiveUp() {
+        val s = Screen(stopOk = false)
+        s.speaker.speak("an earlier reply"); s.engine!!.onInit(true)
+        class Always(val inner: OfflineSpeaker) : SpeechSink {
+            override fun speak(chunk: String) = inner.speak(chunk)
+            override fun stop() = inner.stop()
+            override val canSpeak: Boolean get() = true   // a sink that does not report its give-up
+        }
+        val t = slowGuard()
+        val outcome = s.reply("A new answer.", Always(s.speaker)) { t(it) }
+        assertEquals(SpeechOutcome.CHECK_TIMED_OUT, outcome)
+        assertEquals(OfflineSpeaker.STOP_FAILED, s.status)
+    }
+
+    @Test fun canSpeakIsTrueByDefaultFalseAfterAGiveUpAndTrueAfterRetry() {
+        assertTrue(FakeSink().canSpeak)
+        val s = Screen(stopOk = false)
+        assertTrue(s.speaker.canSpeak)
+        s.speaker.speak("x"); s.engine!!.onInit(true)
+        s.speaker.stop()
+        assertFalse(s.speaker.canSpeak)
+        s.speaker.retry()
+        assertTrue(s.speaker.canSpeak)
+    }
+
+    @Test fun aSinkThatCannotSpeakNeverReceivesTextAndTheOfferIsSilent() {
+        val sink = object : SpeechSink {
+            val spoken = mutableListOf<String>(); var stops = 0
+            override fun speak(chunk: String) { spoken.add(chunk) }
+            override fun stop() { stops++ }
+            override val canSpeak: Boolean get() = false
+        }
+        assertEquals(SpeechOutcome.SILENT, ReplySpeech.offerSafely(shown("A fine answer."), null, true, sink, true))
+        assertTrue(sink.spoken.isEmpty())
+        assertEquals(1, sink.stops)
+    }
+
+    // ---- Round 5 small items ----
+
+    // Pluto N2: a re-check held for any reason other than TIMEOUT stays silent WITHOUT the "took too long" notice.
+    @Test fun aReGuardHeldForAnotherReasonIsSilentNotTimedOut() {
+        for (reason in OutputGuard.Reason.values().filter { it != OutputGuard.Reason.TIMEOUT }) {
+            val sink = FakeSink()
+            val held: (String) -> OutputGuard.Guarded = { OutputGuard.Guarded(true, reason, "rule", "notice") }
+            assertEquals(reason.name, SpeechOutcome.SILENT, ReplySpeech.offerSafely(shown("A fine answer."), null, true, sink, true, reguard = held))
+            assertTrue(sink.spoken.isEmpty())
+        }
+        val timeout: (String) -> OutputGuard.Guarded = { OutputGuard.Guarded(true, OutputGuard.Reason.TIMEOUT, "budget", "notice") }
+        assertEquals(SpeechOutcome.CHECK_TIMED_OUT, ReplySpeech.offerSafely(shown("A fine answer."), null, true, FakeSink(), true, reguard = timeout))
+        val changed: (String) -> OutputGuard.Guarded = { OutputGuard.Guarded(false, null, null, "different text") }
+        assertEquals(SpeechOutcome.SILENT, ReplySpeech.offerSafely(shown("A fine answer."), null, true, FakeSink(), true, reguard = changed))
+    }
+
+    // Pluto N7 / Muskegon N6: offer()'s Boolean is false on a timeout, and a failing sink throws out of offer() (offerSafely catches it).
+    @Test fun offerReturnsFalseOnATimeoutAndPropagatesASinkFailure() {
+        val t = slowGuard()
+        val sink = FakeSink()
+        assertFalse(ReplySpeech.offer(shown("A fine answer."), null, true, sink, true) { t(it) })
+        assertTrue(sink.spoken.isEmpty())
+        assertTrue(ReplySpeech.offer(shown("A fine answer."), null, true, sink, true))
+        val failing = object : SpeechSink { override fun speak(chunk: String) { throw IllegalStateException("speak") }; override fun stop() {} }
+        assertThrows(IllegalStateException::class.java) { ReplySpeech.offer(shown("A fine answer."), null, true, failing, true) }
+        assertEquals(SpeechOutcome.FAILED, ReplySpeech.offerSafely(shown("A fine answer."), null, true, failing, true))
+    }
+
+    // Pluto N7: a reporter that throws OutOfMemoryError is rethrown, like every other catch here; any other reporter error is swallowed.
+    @Test fun aReporterThatRunsOutOfMemoryIsRethrown() {
+        val failing = object : SpeechSink { override fun speak(chunk: String) { throw IllegalStateException("speak") }; override fun stop() {} }
+        assertThrows(OutOfMemoryError::class.java) {
+            ReplySpeech.offerSafely(shown("x y."), null, true, failing, true, onFailure = { throw OutOfMemoryError("log") })
+        }
+        assertEquals(SpeechOutcome.FAILED, ReplySpeech.offerSafely(shown("x y."), null, true, failing, true, onFailure = { throw NoSuchMethodError("log") }))
     }
 }

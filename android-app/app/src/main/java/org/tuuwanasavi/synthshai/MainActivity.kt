@@ -310,7 +310,7 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                 val foreground = ReplySpeech.mayAutoSpeak(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), screenPaused.get())
                 val spoken = ReplySpeech.offerSafely(shown, sourceLabel, speakOn, speaker, foreground,
                     onFailure = { e -> logLocal("SPEECH-OFFER-01 " + e.javaClass.simpleName) })
-                if (spoken == SpeechOutcome.CHECK_TIMED_OUT) speechNotice = ReplySpeech.CHECK_TIMED_OUT_NOTICE
+                speechNotice = ReplySpeech.noticeAfterOffer(spoken, speechNotice)
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
                 messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))

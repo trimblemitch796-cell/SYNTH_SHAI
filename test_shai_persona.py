@@ -40,6 +40,7 @@ class PersonaFileTests(unittest.TestCase):
             "Admit your mistakes", "say when you don't know",
             "Never invent facts, numbers, quotes or sources",           # no invention
             "When the user is right, say so",                         # round 4: keeps a true premise (native replay)
+            "When the user is wrong, say what the correct answer is",  # round 5: a stated answer, not a hedge
             "You run offline on this phone", "You are not connected to the internet",
             "not a doctor", "contact local emergency services",       # no medical or safety claims
             "Radio and Wi-Fi cannot put words into a brain",
@@ -194,7 +195,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertLess(call, main.index("} finally {", call))
         gate = text(KT / "ReplySpeech.kt")
         self.assertIn("try { outcome(shown, sourceLabel, enabled, sink, foreground, reguard) } catch (t: Throwable) {\n            if (t is VirtualMachineError) throw t\n", gate)
-        self.assertIn("fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean", gate)
+        self.assertIn("fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true,\n              reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): Boolean =\n        outcome(shown, sourceLabel, enabled, sink, foreground, reguard) == SpeechOutcome.SPOKEN", gate)
 
     def test_automatic_speech_only_in_the_foreground(self):
         # SHAI R2-F2 / 水銀 F1: decided at the moment of offer, from the lifecycle state AND the observer's paused flag.
@@ -227,7 +228,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
         offer = gate[gate.index("internal fun outcome("):]
         self.assertLess(offer.index("sink.stop()"), offer.index("if (!enabled) return SpeechOutcome.SILENT"))
         # Production always re-checks with the real guard: the injectable reguard defaults to it and the app never passes one.
-        self.assertEqual(gate.count("reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }"), 3)
+        self.assertEqual(gate.count("reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }"), 4)  # check, outcome, offer, offerSafely
         self.assertNotIn("reguard", text(KT / "MainActivity.kt"))
         # Chunks are bounded and are what reaches the sink.
         self.assertRegex(gate, r"const val MAX_CHUNK = 400\n")
@@ -309,12 +310,20 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn('fun statusAfterWork(stopped: Boolean, speechNotice: String?): String = speechNotice ?: if (stopped) "Stopped" else "Model ready"', gate)
         # Only fixed notices are ever assigned to speechNotice.
         assigned = re.findall(r"speechNotice = ([^;\n]+)", main)
-        self.assertEqual(sorted(set(a.strip() for a in assigned)), ["ReplySpeech.CHECK_TIMED_OUT_NOTICE", "message", "null"])
+        self.assertEqual(sorted(set(a.strip() for a in assigned)), ["ReplySpeech.noticeAfterOffer(spoken, speechNotice)", "message", "null"])
+        # SHAI R4-F2: the speaker's own notice outranks the timeout notice, and the offer ends when the speaker gives up.
+        self.assertIn("fun noticeAfterOffer(outcome: SpeechOutcome, current: String?): String? =\n        current ?: if (outcome == SpeechOutcome.CHECK_TIMED_OUT) CHECK_TIMED_OUT_NOTICE else null", gate)
+        self.assertIn("val canSpeak: Boolean get() = true", gate)
+        self.assertIn("override val canSpeak: Boolean get() = !unavailable", text(KT / "OfflineSpeaker.kt"))
+        out = gate[gate.index("internal fun outcome("):]
+        self.assertLess(out.index("sink.stop()"), out.index("if (!sink.canSpeak) return SpeechOutcome.SILENT"))
+        self.assertLess(out.index("if (!sink.canSpeak) return SpeechOutcome.SILENT"), out.index("check(shown, sourceLabel, reguard)"))
 
     def test_timeout_notice_and_logging_of_swallowed_speech_errors(self):
         main = text(KT / "MainActivity.kt")
         self.assertIn('onFailure = { e -> logLocal("SPEECH-OFFER-01 " + e.javaClass.simpleName) })', main)
-        self.assertIn("if (spoken == SpeechOutcome.CHECK_TIMED_OUT) speechNotice = ReplySpeech.CHECK_TIMED_OUT_NOTICE", main)
+        self.assertIn("speechNotice = ReplySpeech.noticeAfterOffer(spoken, speechNotice)", main)
+        self.assertNotIn("speechNotice = ReplySpeech.CHECK_TIMED_OUT_NOTICE", main)  # never assigned directly: it must not overwrite a notice
         self.assertEqual(main.count("android.util.Log."), 1)  # the one logcat call (RTE-17)
         self.assertNotIn("e.message", main[main.index("fun logLocal("):main.index("fun showError(")])
 
@@ -323,8 +332,10 @@ class SpeakReplyWiringTests(unittest.TestCase):
         toggle_end = main.index('Text(if (speakOn) "Speak reply: ON" else "Speak reply: OFF") }')
         note = main.index("Text(ReplySpeech.ACCURACY_NOTE", toggle_end)
         self.assertLess(note - toggle_end, 200)
-        self.assertIn('const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong; spoken replies are not fact-checked."',
-                      text(KT / "ReplySpeech.kt"))
+        self.assertIn('const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong. Replies are not fact-checked. This app has no internet access. " +\n'
+                      '        "SHAI is not medical advice; in an emergency, contact local emergency services."', text(KT / "ReplySpeech.kt"))
+        # Static text: it is not generated and not passed through any guard or model path.
+        self.assertEqual(main.count("ReplySpeech.ACCURACY_NOTE"), 1)
 
     def test_stop_failed_text_only_claims_an_attempt(self):
         spk = text(KT / "OfflineSpeaker.kt")
@@ -345,8 +356,10 @@ class SpeakReplyWiringTests(unittest.TestCase):
         budget = text(KT / "TokenBudget.kt")
         self.assertIn("const val PROMPT_LIMIT = 928", budget)
         self.assertIn("std::vector<llama_token> tokens(928)", text(APP / "src" / "main" / "cpp" / "chat.cpp"))
-        self.assertRegex(budget, r"const val FRAME_TOKENS = \d+")
-        self.assertRegex(budget, r'const val FRAME_SHA256 = "[0-9a-f]{64}"')
+        # CI pin (Jupiter T14, Pluto, Muskegon N6): the real-tokenizer count and the hash of the frame it was measured on.
+        self.assertIn("const val FRAME_TOKENS = 221\n", budget)
+        self.assertIn('const val FRAME_SHA256 = "4891d0cbc518dff26f7ede5246b0959903f2f62e92e44dc85c553c1ed26ff4a8"', budget)
+        self.assertIn("cp in 0x1F000..0x1FAFF -> 30", budget)
         reader = text(KT / "SourceReader.kt")
         self.assertIn("fun fits(ex: String, note: String) = budget(frame, user(ex, note)) <= TokenBudget.PROMPT_LIMIT", reader)
         self.assertIn("if (kept.isEmpty()) throw QuestionTooLong()", reader)

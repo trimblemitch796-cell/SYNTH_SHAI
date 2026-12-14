@@ -4,6 +4,11 @@ package org.tuuwanasavi.synthshai
 internal interface SpeechSink {
     fun speak(chunk: String)
     fun stop()
+    /**
+     * False once the sink has given up (the app has turned Speak reply OFF). A caller that was handed "enabled = true" BEFORE
+     * a stop() made the sink give up must not go on offering text (SHAI R4-F2). Sinks that never give up keep the default.
+     */
+    val canSpeak: Boolean get() = true
 }
 
 /** What happened to a reply offered for speech. */
@@ -84,12 +89,16 @@ internal object ReplySpeech {
      * already in progress is stopped first, including when the new reply is held or the toggle is off, so a held reply never
      * leaves an older reply talking over it. Returns true if anything was spoken.
      */
-    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean =
-        outcome(shown, sourceLabel, enabled, sink, foreground) == SpeechOutcome.SPOKEN
+    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true,
+              reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): Boolean =
+        outcome(shown, sourceLabel, enabled, sink, foreground, reguard) == SpeechOutcome.SPOKEN
 
     internal fun outcome(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean,
                          reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): SpeechOutcome {
         sink.stop()
+        // The stop above can make the speaker give up (STOP_FAILED, Speak reply now OFF) while [enabled] is still the old
+        // value: end the offer here, so the speaker's own notice is the only one (SHAI R4-F2).
+        if (!sink.canSpeak) return SpeechOutcome.SILENT
         if (!enabled) return SpeechOutcome.SILENT
         if (!foreground) return SpeechOutcome.SILENT
         val (text, timedOut) = check(shown, sourceLabel, reguard)
@@ -98,8 +107,16 @@ internal object ReplySpeech {
         return SpeechOutcome.SPOKEN
     }
 
-    /** Shown under the Speak reply toggle. */
-    const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong; spoken replies are not fact-checked."
+    /** Shown under the Speak reply toggle. Static text: no guard involved, and it makes no claim about any one reply. */
+    const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong. Replies are not fact-checked. This app has no internet access. " +
+        "SHAI is not medical advice; in an emergency, contact local emergency services."
+
+    /**
+     * The speech notice after an offer. A notice already set (the speaker's own give-up notice, such as STOP_FAILED) always
+     * wins: the timeout notice only appears when nothing more important is showing (SHAI R4-F2).
+     */
+    fun noticeAfterOffer(outcome: SpeechOutcome, current: String?): String? =
+        current ?: if (outcome == SpeechOutcome.CHECK_TIMED_OUT) CHECK_TIMED_OUT_NOTICE else null
 
     /**
      * The status line after generation work: a speech notice that arrived during the work wins, so a give-up (the
