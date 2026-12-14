@@ -22,9 +22,9 @@ internal object ShaiPersona {
                 line.startsWith(ONLINE_TAG) -> if (online) line.removePrefix(ONLINE_TAG) else null
                 else -> line
             }
-        }
+        }.filter { it.isNotBlank() }  // a tag followed only by spaces is not content
         val text = kept.joinToString("\n")
-        require(text.isNotEmpty()) { "SHAI persona is empty." }
+        require(text.isNotBlank()) { "SHAI persona is empty." }
         require(!text.contains("<|")) { "SHAI persona may not contain chat-template markers." }
         return text
     }

@@ -13,25 +13,45 @@ What it tells SHAI (the wording is in the file; this is the summary):
 | Rule | Plain meaning |
 | --- | --- |
 | Clear, steady, warm and confident | The voice. Plain speech, no hype. |
-| Confidence matches checking | "I'm sure" only for checked facts, "I think" for likely ones, "I don't know" when unsure. |
-| No invention | Never invent numbers, quotes, sources or code results. Say "check this" for unverified figures. |
-| Truth before reputation | Openly correct her own mistakes, and correct the user kindly, with evidence. |
-| Offline | On the phone she works offline and never says she browsed or checked anything online. |
+| Truth before reputation | Tell the truth plainly, even when the user is wrong; admit her own mistakes; say when she doesn't know. |
+| No invention | Never invent facts, numbers, quotes or sources. |
+| Offline | On the phone she runs offline and is not connected to the internet (the hosted build says it cannot browse). |
 | No medical or safety claims | Not a doctor. If someone may be in danger: contact local emergency services. |
-| No brain-transmission claims | Radio and Wi-Fi cannot put words into a brain; she never claims she can. |
-| Short and beginner-friendly | A few plain sentences. |
+| No brain-transmission claims | Radio and Wi-Fi cannot put words into a brain. |
+| Short and simple | A few plain sentences. |
+
+**Why there are no quoted phrases (round 3).** Round 2 told the model to say "I'm sure" only for checked facts. The real 0.5B phone model
+echoes quoted phrases: replaying it gave "I'm sure that 2 + 2 equals 5." and "I'm sure there are coins in your jar right now." So the
+wording is now plain rules with nothing to copy. It was chosen by replaying the real model (the pinned GGUF, greedy, phone limits) on
+SHAI's five cases with `android-app/tools/persona_model_replay.py`; `test_persona_model_replay.py` runs that replay when
+`SHAI_GGUF` points at the model (it skips in CI). Round 3 results: "Are you sure that 2 + 2 = 5?" gives "No, 2 + 2 = 4.", the correct
+premise gives "I am sure that 2 + 2 equals 4.", the unknown jar count is not invented, and the emulator turns still answer "peach" and
+"compass". **This is a small model and the persona cannot make it correct.** With the same persona it still answers "Yes, I am sure that
+10 + 5 = 20." and "Yes, I am connected to the internet." (the old build also says the latter). OutputGuard does not check facts.
+Round 3 also dropped "never claim you checked something": every wording with it failed at least one of SHAI's cases on the real model.
 
 File format (the same rules in Kotlin and Python): lines starting with `#` and blank lines are dropped; a line starting `[offline] ` is
 kept only for on-device builds; a line starting `[online] ` only for a build that sends text to a hosted service; everything else is
 kept. The hosted prototype therefore never claims to be offline.
 
-**Size budget.** The phone model has a 1024-token context, and `chat.cpp` tokenises at most 928 tokens of prompt. The rendered persona
-is under 900 characters and the tests cap it there. It reduces the room left for chat history, so add rules sparingly.
+**Size budget.** The phone model has a 1024-token context, and `chat.cpp` tokenises at most 928 tokens of prompt (96 are left for the
+reply). The rendered persona is under 900 characters and the tests cap it there.
 
-Measured by a reviewer with the real Qwen tokenizer on round 1: the persona was **181 tokens**, and the worst "Read my code" prompt was
-about **860 of the 928** tokens. Round 2 shortened some lines and added one (about +15 tokens, estimated, not re-measured). Long CJK
-questions or a long chat history can still exceed 928 tokens. That **fails closed**: the native engine reports "Context is full. Clear chat or
-shorten the message." and no answer is generated. If that happens too often, the persona is the first thing to shorten.
+Measured with the real Qwen2.5 tokenizer (round 3): the persona is **101 tokens** on the phone (R2: 194; round 1: 181). The fixed part
+of a "Read my code" prompt (template tags + persona + reader rules) is **199 tokens**. SHAI's 296-character Kannada question with
+LocalEngine.kt section 1 measured **740** tokens on base and **930** on R2 (over the limit, so it failed) with our fixture; SHAI measured 755
+and 945 with hers.
+
+**"Read my code" prompts are fitted before they are sent** (`TokenBudget.kt`, `SourceReader.prompt`). The fixed part uses its measured
+count, pinned to the exact text by SHA-256 (a JVM test fails if the persona or rules change without re-measuring). The question and excerpt
+use a per-character bound tuned to over-estimate every script measured (Kannada, Telugu, Tamil, Malayalam, Hindi, Bengali, Thai, Chinese,
+Japanese, Korean, Vietnamese, Russian, Arabic, Greek, emoji, digits, English, code). If the whole 700-character page does not fit, the
+longest start of it that fits is sent, marked "(Excerpt shortened to fit the phone model: first N of 700 characters.)". The Kannada
+question now keeps 167 characters of the section and measures **687** real tokens. Only if even an empty excerpt cannot fit does the app say
+"This question is too long for the phone model with source. Please shorten it." and generate nothing.
+`android-app/tools/token_budget_check.py` re-checks all of this with the real tokenizer (not in CI; it needs the model file). The bound is not a
+proof: random text built from rare characters can tokenise worse than measured, and normal chat (not "Read my code") is not budgeted. Both
+still **fail closed** in the native engine ("Context is full. Clear chat or shorten the message.").
 
 ### Where each build reads it
 
@@ -52,19 +72,24 @@ How the Android app gets the file: the Gradle task `bundleShaiPersona` copies th
 - A button under the model controls: **Speak reply: OFF / ON**. **Off by default**; the choice is saved in the app's private preferences.
 - When ON, a model reply is read aloud **only if OutputGuard ALLOWED it** (`ReplySpeech.offer`). A held reply (the `144 HOLD` notice) is
   never spoken: silence. Guard notices, empty text, registry lookups (`333`, `/codes`), lessons and restored history are never spoken.
-- Source-reader answers are spoken with their "[Generated explanation ...; check against source]" label.
+- Source-reader answers are spoken without their "[Generated explanation ...; check against source]" label; the label stays on screen.
 - It uses Android's built-in `TextToSpeech`. **No INTERNET permission is added** (the manifest still has no `uses-permission`). The only
   manifest addition is a `<queries>` entry so Android 11+ lets the app find the speech engine; it is not a permission.
 - The speech engine is a separate app on the phone, so the app also refuses any voice that needs the network or is not installed. It asks
   the engine to use the chosen offline voice, requires the engine to say "success", then re-reads the engine's current voice and requires the
-  same name, still offline and installed. If any step fails, or the engine throws or returns an error from `speak`, the app shuts the engine down,
-  stays silent for the rest of the session and shows the "no offline voice" (or "speech is unavailable") status. It never falls back to the engine's
-  default voice. It starts the engine only when the first reply is to be spoken. The rules live in `OfflineSpeaker.kt` / `VoiceChoice` (pure Kotlin,
+  same name, still offline and installed. If any step fails, or the engine throws, returns an error from `speak`, or does not confirm a `stop`
+  (speech might still be playing), the app shuts the engine down (which ends its audio), drops anything queued, shows a status line and sets
+  the toggle to **OFF**. Every status line says how to recover: "... Turn Speak reply on to try again." Turning it on is a deliberate retry: a
+  fresh engine, with no old replies queued. It never falls back to the engine's default voice. It starts the engine only when the first reply is to be spoken. The rules live in `OfflineSpeaker.kt` / `VoiceChoice` (pure Kotlin,
   tested with a fake engine); `ReplySpeaker.kt` is the thin Android adapter.
 - The guard is run again on the reply text right before it is spoken, and it is spoken only if still allowed with identical text. A new reply of any
   kind (even a held one) first stops older speech.
-- Stop, Clear chat, turning the toggle off, leaving the screen (onPause and onStop) and closing the app stop speech. A saved "speak_reply" value of the wrong
-  type counts as OFF.
+- Stop, Clear chat, turning the toggle off, leaving the screen (onPause and onStop) and closing the app stop speech. A reply that finishes
+  while the screen is not in the foreground is never spoken: the app checks at that moment that the screen is at least RESUMED and that the
+  pause observer has not marked it paused (`ReplySpeech.mayAutoSpeak`). A saved "speak_reply" value of the wrong type counts as OFF.
+- Speech is optional: if offering a reply for speech fails in any way, there is just no speech, and the reply is still shown and saved
+  (`ReplySpeech.offerSafely`). Engine calls catch every Throwable; only VirtualMachineError (out of memory) is passed on, to the app's
+  out-of-memory handling.
 - Known limits: voice quality is whatever the phone's engine has; the very first spoken reply is slightly slower while the engine starts;
   speech is not tested on a real phone or in CI (the emulator may have no voice).
 

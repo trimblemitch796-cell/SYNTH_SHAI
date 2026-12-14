@@ -19,6 +19,8 @@ internal object ReplySpeech {
      * The text to speak for [shown], or null for silence. The guard is run AGAIN here on the reply text (the label added for
      * source answers is removed first and must be exactly what [OutputGuard.displayGuarded] adds), and the text is spoken only
      * if it is still allowed and comes back identical. A passed-in [shown] is never trusted on its own.
+     * Only the answer is spoken: the "[Generated explanation of ...; check against source]" label stays on screen, where
+     * it belongs, and is not read aloud (reading the bracketed label before every source answer would be noise).
      */
     fun speakable(shown: OutputGuard.Shown, sourceLabel: String? = null): String? {
         if (shown.held || shown.reason != null || shown.rule != null) return null
@@ -30,8 +32,15 @@ internal object ReplySpeech {
         }
         val fresh = try { OutputGuard.guard(body) } catch (_: Throwable) { return null }
         if (fresh.held || fresh.text != body) return null
-        return shown.text.trim().ifEmpty { null }
+        return body.trim().ifEmpty { null }
     }
+
+    /**
+     * Automatic speech is allowed only while the screen is in the foreground: the lifecycle is at least RESUMED at the
+     * moment the reply is offered AND the pause observer has not marked the screen paused. A reply that finishes while
+     * the app is in the background is shown and saved but never spoken, not even later.
+     */
+    fun mayAutoSpeak(atLeastResumed: Boolean, pausedByObserver: Boolean): Boolean = atLeastResumed && !pausedByObserver
 
     /** Reads a saved on/off flag; a value of the wrong type (a damaged or old preference) counts as OFF. */
     fun safeFlag(read: () -> Boolean): Boolean = try { read() } catch (_: ClassCastException) { false }
@@ -58,11 +67,20 @@ internal object ReplySpeech {
      * already in progress is stopped first, including when the new reply is held or the toggle is off, so a held reply never
      * leaves an older reply talking over it. Returns true if anything was spoken.
      */
-    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink): Boolean {
+    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean {
         sink.stop()
         if (!enabled) return false
+        if (!foreground) return false
         val text = speakable(shown, sourceLabel) ?: return false
         chunks(text).forEach { sink.speak(it) }
         return true
     }
+
+    /**
+     * [offer] for the chat screen: speech is optional, so ANY failure while offering (a bug, a broken engine) only means
+     * no speech, and the caller still adds and saves the reply. VirtualMachineError (out of memory) is rethrown so the
+     * work path's out-of-memory handling sees it.
+     */
+    fun offerSafely(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean): Boolean =
+        try { offer(shown, sourceLabel, enabled, sink, foreground) } catch (t: Throwable) { if (t is VirtualMachineError) throw t; false }
 }

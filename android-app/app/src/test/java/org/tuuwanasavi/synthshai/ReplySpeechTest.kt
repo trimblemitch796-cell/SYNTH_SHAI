@@ -95,11 +95,53 @@ class ReplySpeechTest {
         assertTrue(sink.spoken.isEmpty())
     }
 
-    @Test fun sourceExplanationLabelIsSpokenWithTheAnswer() {
+    @Test fun sourceExplanationLabelStaysOnScreenAndIsNotReadAloud() {
         val s = shown("It returns one.", "LocalEngine.kt section 1")
+        assertTrue(s.text.contains("check against source"))
         val sink = FakeSink()
         assertTrue(ReplySpeech.offer(s, "LocalEngine.kt section 1", true, sink))
-        assertTrue(sink.spoken.joinToString(" ").contains("check against source"))
+        assertEquals(listOf("It returns one."), sink.spoken)
+    }
+
+    // SHAI R2-F2 / 水銀 F1: no automatic speech unless the screen is in the foreground when the reply is offered.
+    @Test fun mayAutoSpeakNeedsResumedAndNotPaused() {
+        assertTrue(ReplySpeech.mayAutoSpeak(atLeastResumed = true, pausedByObserver = false))
+        assertFalse(ReplySpeech.mayAutoSpeak(atLeastResumed = false, pausedByObserver = false))
+        assertFalse(ReplySpeech.mayAutoSpeak(atLeastResumed = true, pausedByObserver = true))
+        assertFalse(ReplySpeech.mayAutoSpeak(atLeastResumed = false, pausedByObserver = true))
+    }
+
+    @Test fun replyFinishingInTheBackgroundIsNotSpokenButStillStopsOlderSpeech() {
+        val sink = FakeSink()
+        val fg = ReplySpeech.mayAutoSpeak(atLeastResumed = false, pausedByObserver = true)
+        assertFalse(ReplySpeech.offer(shown("Background answer."), null, true, sink, fg))
+        assertTrue(sink.spoken.isEmpty())
+        assertEquals(1, sink.stops)
+        assertTrue(ReplySpeech.offer(shown("Foreground answer."), null, true, sink, ReplySpeech.mayAutoSpeak(true, false)))
+        assertEquals(listOf("Foreground answer."), sink.spoken)
+    }
+
+    // Muskegon F1: a throwing sink only means no speech; the caller goes on to add and save the reply.
+    @Test fun offerSafelyTurnsAnyFailureIntoNoSpeech() {
+        class ThrowingSink(val onStop: Boolean) : SpeechSink {
+            override fun speak(chunk: String) { throw IllegalStateException("speak") }
+            override fun stop() { if (onStop) throw NoSuchMethodError("stop") }
+        }
+        val saved = mutableListOf<String>()
+        for (sink in listOf(ThrowingSink(true), ThrowingSink(false))) {
+            val s = shown("An answer to keep.")
+            assertFalse(ReplySpeech.offerSafely(s, null, true, sink, foreground = true))
+            saved.add(s.text)  // what MainActivity does next
+        }
+        assertEquals(listOf("An answer to keep.", "An answer to keep."), saved)
+        val oom = object : SpeechSink {
+            override fun speak(chunk: String) { throw OutOfMemoryError("full") }
+            override fun stop() {}
+        }
+        assertThrows(OutOfMemoryError::class.java) { ReplySpeech.offerSafely(shown("x y."), null, true, oom, true) }
+        val ok = FakeSink()
+        assertTrue(ReplySpeech.offerSafely(shown("Fine."), null, true, ok, true))
+        assertEquals(listOf("Fine."), ok.spoken)
     }
 
     @Test fun newReplyStopsOlderSpeechFirst() {

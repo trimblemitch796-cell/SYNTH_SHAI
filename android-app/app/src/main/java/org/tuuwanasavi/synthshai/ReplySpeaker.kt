@@ -12,7 +12,7 @@ import java.util.Locale
  */
 internal class AndroidSpeechEngine(context: Context, onInit: (Boolean) -> Unit) : SpeechEngine {
     private val byName = HashMap<String, Voice>()
-    private val tts = TextToSpeech(context.applicationContext) { status -> onInit(status == TextToSpeech.SUCCESS) }
+    private val tts = TextToSpeech(context.applicationContext) { status -> onInit(EngineResult.accepted(status)) }
 
     private fun info(v: Voice) = VoiceInfo(
         v.name, v.locale.language, v.isNetworkConnectionRequired,
@@ -26,13 +26,13 @@ internal class AndroidSpeechEngine(context: Context, onInit: (Boolean) -> Unit) 
 
     override fun setVoice(name: String): Boolean {
         val v = byName[name] ?: return false
-        return tts.setVoice(v) == TextToSpeech.SUCCESS
+        return EngineResult.accepted(tts.setVoice(v))
     }
 
     override fun currentVoice(): VoiceInfo? = tts.voice?.let { info(it) }
     override fun setRate(rate: Float) { tts.setSpeechRate(rate) }
-    override fun speak(chunk: String, id: String): Boolean = tts.speak(chunk, TextToSpeech.QUEUE_ADD, null, id) == TextToSpeech.SUCCESS
-    override fun stop() { tts.stop() }
+    override fun speak(chunk: String, id: String): Boolean = EngineResult.accepted(tts.speak(chunk, TextToSpeech.QUEUE_ADD, null, id))
+    override fun stop(): Boolean = EngineResult.accepted(tts.stop())
     override fun shutdown() { tts.shutdown() }
 }
 

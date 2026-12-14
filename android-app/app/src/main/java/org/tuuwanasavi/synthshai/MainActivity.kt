@@ -9,6 +9,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -149,15 +152,23 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     val stop = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
-    val speaker = remember { TtsReplySpeaker(context) { message -> status = message } }
-    // Speech stops when the app leaves the screen (pause or stop) and the engine is shut down when the screen is disposed.
-    DisposableEffect(Unit) {
-        val owner = context as? androidx.lifecycle.LifecycleOwner
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) speaker.stop()
+    // A speech notice means the speaker gave up: show it, and show the toggle as OFF (its real state). Turning it on
+    // again is the retry (a fresh engine, nothing old queued).
+    val speaker = remember { TtsReplySpeaker(context) { message -> status = message; speakOn = false; prefs.edit().putBoolean("speak_reply", false).apply() } }
+    // Speech stops and pending playback is dropped when the app leaves the screen (pause or stop); replies that finish
+    // while paused are never spoken (ReplySpeech.mayAutoSpeak). The engine is shut down when the screen is disposed.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val screenPaused = remember { AtomicBoolean(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> { screenPaused.set(true); speaker.stop() }
+                Lifecycle.Event.ON_RESUME -> screenPaused.set(false)
+                else -> Unit
+            }
         }
-        owner?.lifecycle?.addObserver(observer)
-        onDispose { owner?.lifecycle?.removeObserver(observer); speaker.shutdown() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); speaker.shutdown() }
     }
     var draft by remember { mutableStateOf(prefs.getString("chat_draft", "").orEmpty().take(1000)) }
     val view = LocalView.current
@@ -255,6 +266,9 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
         val prompt = if (sourceMode) {
             try {
                 SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed, persona)
+            } catch (e: SourceReader.QuestionTooLong) {
+                status = "This question is too long for the phone model with source. Please shorten it."
+                return
             } catch (e: Exception) {
                 showError(ErrorReport.forSource(e), e)
                 return
@@ -286,7 +300,10 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
                 val shown = OutputGuard.displayGuarded(response, sourceLabel)
-                ReplySpeech.offer(shown, sourceLabel, speakOn, speaker)  // re-guards, then speaks only an ALLOWED reply; a held reply stays silent
+                // Re-guards, then speaks only an ALLOWED reply, only in the foreground; a held reply stays silent. Speech is
+                // optional: offerSafely turns any failure into "no speech", so the reply below is still added and saved.
+                val foreground = ReplySpeech.mayAutoSpeak(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), screenPaused.get())
+                ReplySpeech.offerSafely(shown, sourceLabel, speakOn, speaker, foreground)
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
                 messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
@@ -347,7 +364,7 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
             TextButton(onClick = {
                 speakOn = !speakOn
                 prefs.edit().putBoolean("speak_reply", speakOn).apply()
-                if (!speakOn) speaker.stop()
+                if (!speakOn) speaker.stop() else speaker.retry()
             }) { Text(if (speakOn) "Speak reply: ON" else "Speak reply: OFF") }
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",

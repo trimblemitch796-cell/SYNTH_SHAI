@@ -4,7 +4,8 @@ The Android app reads the very same file through a build-time asset copy (see Sh
 Rendering rules (identical in Kotlin and Python):
   * lines starting with "#" and blank lines are dropped;
   * "[offline] " lines are kept only when online=False, "[online] " lines only when online=True (tag removed);
-  * every other line is kept; kept lines are joined with a newline.
+  * every other line is kept; lines that are blank after the tag is removed are dropped;
+  * kept lines are joined with a newline, and the result must not be blank.
 """
 from pathlib import Path
 
@@ -27,8 +28,9 @@ def render(raw: str, online: bool = False) -> str:
                 kept.append(line[len(ONLINE_TAG):])
         else:
             kept.append(line)
+    kept = [line for line in kept if line.strip()]  # a tag followed only by spaces is not content
     text = "\n".join(kept)
-    if not text:
+    if not text.strip():
         raise ValueError("SHAI persona is empty")
     if "<|" in text:
         raise ValueError("SHAI persona may not contain chat-template markers")

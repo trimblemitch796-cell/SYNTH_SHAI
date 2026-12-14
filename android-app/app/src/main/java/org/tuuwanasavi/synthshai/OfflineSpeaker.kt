@@ -14,8 +14,18 @@ internal interface SpeechEngine {
     fun setRate(rate: Float)
     /** True only if the engine accepted the text for speaking (an ERROR return is false). */
     fun speak(chunk: String, id: String): Boolean
-    fun stop()
+    /** True only if the engine confirmed it stopped (an ERROR return is false). */
+    fun stop(): Boolean
     fun shutdown()
+}
+
+/**
+ * How an engine's int result code becomes a Boolean (Jupiter R28). Android's speech engine returns SUCCESS (0) or ERROR
+ * (-1) from speak(), stop() and setVoice(); only SUCCESS counts as accepted. Kept pure so the JVM tests pin it.
+ */
+internal object EngineResult {
+    const val SUCCESS = 0
+    fun accepted(code: Int): Boolean = code == SUCCESS
 }
 
 /** Pure voice rules: only an installed voice that needs no network may be used, and the engine must confirm it. */
@@ -32,9 +42,14 @@ internal object VoiceChoice {
 
 /**
  * Speaks chunks through an offline voice, failing SAFE: on any problem (init failure, no offline voice, the engine not
- * confirming the voice, an exception, a speak() error) it shuts the engine down, reports one status line and stays silent
- * until the app is reopened. It never falls back to the engine's default voice. The engine starts only on the first chunk.
+ * confirming the voice, an exception, a speak() error, or a stop() that is not confirmed) it shuts the engine down,
+ * reports one status line and stays silent until [retry] (the app calls it when the user turns Speak reply on again).
+ * It never falls back to the engine's default voice. The engine starts only on the first chunk.
  * Pure Kotlin (no Android imports) so the JVM tests run it with a fake engine; [create] receives the init callback.
+ *
+ * Exceptions: every engine call catches Throwable, so a LinkageError or other Error from the separate speech app also
+ * means "no speech". Only VirtualMachineError (out of memory, stack overflow) is rethrown on purpose: the app is not
+ * healthy then, and the work path's own out-of-memory handling must see it.
  */
 internal class OfflineSpeaker(
     private val language: String,
@@ -42,9 +57,14 @@ internal class OfflineSpeaker(
     private val create: (onInit: (Boolean) -> Unit) -> SpeechEngine,
 ) : SpeechSink {
     companion object {
-        const val NO_VOICE = "No offline voice is installed for speech. Install one in Android settings, or turn Speak reply off."
-        const val UNAVAILABLE = "Speech is unavailable on this phone."
-        const val SPEAK_FAILED = "Speech failed, so it stays off until the app is reopened."
+        // Each notice says what happened and the real way back: the app turns Speak reply OFF when it shows one, and
+        // turning it on again calls retry(), which starts a fresh engine with nothing queued.
+        const val NO_VOICE = "No offline voice is installed, so Speak reply is now off. Install an offline voice in Android settings, then turn Speak reply on to try again."
+        const val UNAVAILABLE = "Speech could not start, so Speak reply is now off. Turn Speak reply on to try again."
+        const val SPEAK_FAILED = "Speech failed, so Speak reply is now off. Turn Speak reply on to try again."
+        const val STOP_FAILED = "Speech did not confirm it stopped, so the voice was shut down and Speak reply is now off. Turn Speak reply on to try again."
+
+        private fun rethrowIfFatal(t: Throwable) { if (t is VirtualMachineError) throw t }
     }
 
     private var engine: SpeechEngine? = null
@@ -62,10 +82,20 @@ internal class OfflineSpeaker(
         if (ready) say(chunk) else waiting.addLast(chunk)
     }
 
-    /** Stops speech and forgets anything still waiting for the engine, so a late init cannot speak it. */
+    /** True after a give-up, until [retry]. The app shows Speak reply as OFF then. */
+    val gaveUp: Boolean get() = unavailable
+
+    /**
+     * Stops speech and forgets anything still waiting for the engine, so a late init cannot speak it. Never throws. If the
+     * engine does not CONFIRM the stop (an ERROR return or an exception), speech may still be playing, so the engine is
+     * invalidated and shut down (shutdown ends its audio), the pending work is dropped and STOP_FAILED is reported once.
+     */
     override fun stop() {
         waiting.clear()
-        try { engine?.stop() } catch (_: Exception) { /* stopping must never crash the app */ }
+        val e = engine ?: return
+        if (!ready) return  // nothing was handed to the engine yet; the queue above was all there was
+        val ok = try { e.stop() } catch (t: Throwable) { rethrowIfFatal(t); false }
+        if (!ok) giveUp(STOP_FAILED)
     }
 
     fun shutdown() {
@@ -74,7 +104,16 @@ internal class OfflineSpeaker(
         val e = engine
         engine = null
         ready = false
-        try { e?.shutdown() } catch (_: Exception) { }
+        try { e?.shutdown() } catch (t: Throwable) { rethrowIfFatal(t) }
+    }
+
+    /**
+     * A deliberate retry after a give-up (the user turned Speak reply on again): forget the old engine and anything
+     * queued, and let the next reply start a fresh engine. Late callbacks from the old engine are ignored (epoch).
+     */
+    fun retry() {
+        shutdown()
+        unavailable = false
     }
 
     private fun start() {
@@ -82,7 +121,8 @@ internal class OfflineSpeaker(
         earlyInit = null
         val created = try {
             create { ok -> onInitCallback(mine, ok) }
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            rethrowIfFatal(t)
             giveUp(UNAVAILABLE)
             return
         }
@@ -108,13 +148,14 @@ internal class OfflineSpeaker(
             e.setRate(0.95f)  // steady, slightly slower than default
             ready = true
             while (waiting.isNotEmpty() && ready) say(waiting.removeFirst())
-        } catch (_: Exception) {  // a misbehaving engine must not crash the app or speak
+        } catch (t: Throwable) {  // a misbehaving engine must not crash the app or speak
+            rethrowIfFatal(t)
             giveUp(UNAVAILABLE)
         }
     }
 
     private fun say(chunk: String) {
-        val ok = try { engine?.speak(chunk, "shai-reply-" + (counter++)) == true } catch (_: Exception) { false }
+        val ok = try { engine?.speak(chunk, "shai-reply-" + (counter++)) == true } catch (t: Throwable) { rethrowIfFatal(t); false }
         if (!ok) giveUp(SPEAK_FAILED)
     }
 

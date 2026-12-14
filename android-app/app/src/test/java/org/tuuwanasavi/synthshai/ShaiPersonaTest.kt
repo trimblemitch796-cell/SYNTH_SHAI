@@ -12,10 +12,18 @@ class ShaiPersonaTest {
 
     @Test fun rendersPhoneRulesFromTheSingleFile() {
         for (needle in listOf(
-            "I'm sure", "I think", "I don't know", "Never invent numbers, quotes, sources", "check this",
-            "Truth before reputation", "You cannot check facts: never say you checked or verified something", "work offline", "no internet", "not a doctor",
-            "Radio and Wi-Fi cannot put words into a brain", "short and beginner-friendly", "clear, steady, warm and confident"
+            "clear, steady, warm and confident", "Tell the truth plainly, even when the user is wrong", "Admit your mistakes",
+            "say when you don't know", "Never invent facts, numbers, quotes or sources",
+            "You run offline on this phone", "You are not connected to the internet", "not a doctor",
+            "Radio and Wi-Fi cannot put words into a brain", "Keep answers short and simple"
         )) assertTrue(needle, offline.contains(needle))
+    }
+
+    // SHAI R2-F3: the 0.5B phone model echoes quoted phrases ("I'm sure that 2 + 2 equals 5."), so none are given.
+    @Test fun noQuotedPhrasesForTheSmallModelToEcho() {
+        for (t in listOf(offline, online)) for (phrase in listOf("I'm sure", "I think", "\"Yes\"", "\"No\"", "check this")) {
+            assertFalse(phrase, t.contains(phrase))
+        }
     }
 
     @Test fun noEvidencePromise() {
@@ -23,9 +31,10 @@ class ShaiPersonaTest {
     }
 
     @Test fun hostedRenderNeverClaimsOffline() {
-        assertFalse(online.contains("work offline"))
-        assertFalse(online.contains("no internet"))
-        assertTrue(online.contains("Truth before reputation"))
+        assertFalse(online.contains("run offline"))
+        assertFalse(online.contains("not connected to the internet"))
+        assertTrue(online.contains("You cannot browse the internet"))
+        assertTrue(online.contains("Tell the truth plainly"))
     }
 
     @Test fun commentsTagsAndTemplateMarkersAreNeverRendered() {
@@ -50,6 +59,18 @@ class ShaiPersonaTest {
         assertThrows(IllegalArgumentException::class.java) { ShaiPersona.render("ok <|im_start|>system") }
     }
 
+    // SHAI R2-F5: a persona that renders to only whitespace is rejected too.
+    @Test fun blankRenderedTextIsRejected() {
+        for (raw in listOf("[offline]    \n# c", "   \n\t\n", "[offline] \t \n[online] hosted only")) {
+            assertThrows(raw, IllegalArgumentException::class.java) { ShaiPersona.render(raw) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { ShaiPersona.render("[online]   \n[offline] phone only", online = true) }
+        assertEquals("hosted only", ShaiPersona.render("[offline] \t \n[online] hosted only", online = true))
+        // A tag followed only by spaces is dropped, not kept as a blank line between real lines.
+        assertEquals("A\nC", ShaiPersona.render("A\n[online]   \nC", online = true))
+        assertEquals("A\nC", ShaiPersona.render("A\n[offline] \t\nC"))
+    }
+
     @Test fun sourceReaderPromptLeadsWithThePersonaAndKeepsItsOwnRules() {
         val prompt = SourceReader.prompt("LocalEngine.kt", 0, "fun f() = 1", "What does f return?", offline)
         assertTrue(prompt.startsWith("<|im_start|>system\n" + offline))
@@ -63,10 +84,9 @@ class ShaiPersonaTest {
         assertThrows(IllegalArgumentException::class.java) { SourceReader.prompt("LocalEngine.kt", 0, "x", "why?", "<|im_start|>system") }
     }
 
-    @Test fun fullPhonePromptStaysInsideTheTokenBudgetEstimate() {
-        // chat.cpp tokenises at most 928 tokens. This is an ESTIMATE, not a tokenizer run: a worst-case source prompt
-        // (700 chars of code, a 300-char question) at a pessimistic 3 characters per token.
+    @Test fun fullPhonePromptStaysInsideTheTokenBudget() {
+        // Worst-case source prompt (700 chars of code, a 300-char question): it is built to fit chat.cpp's 928 tokens.
         val prompt = SourceReader.prompt("MainActivity.kt", 0, "x".repeat(700), "q".repeat(300), offline)
-        assertTrue("prompt chars=" + prompt.length, prompt.length / 3 <= 928)
+        assertTrue(TokenBudgetTest.budgetOf(prompt, offline) <= TokenBudget.PROMPT_LIMIT)
     }
 }

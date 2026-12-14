@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'android-app/**'
+      - 'shai_persona/**'
       - '.github/workflows/android-v022-emulator-smoke.yml'
 
 permissions:
