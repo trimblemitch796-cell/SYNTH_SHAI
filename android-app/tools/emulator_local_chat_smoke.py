@@ -537,6 +537,24 @@ def end_lesson_save_hold():
         print(f"NOTE: lesson save barrier cleanup skipped: {exc}", flush=True)
 
 
+def assert_no_held_save(description, seconds=2):
+    """Independent on-device duplicate check (Muskegon, from local commit e6f928b): once the expected save was released, no
+    further lesson save may be held. A spare release token is left for a few seconds; a held (duplicate) save would take it.
+    The spare token is removed afterwards either way. Complements the start-count checks: this one sees a save that is
+    still held, the count sees one that was accepted."""
+    adb("shell", f"run-as {APP} sh -c 'mkdir -p files && : > {LESSON_RELEASE_FILE}'")
+    try:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not lesson_release_pending():
+                raise AssertionError(f"Another lesson save was still held after the {description} was released (the app took a "
+                                     "second release token): a duplicate save was accepted")
+            time.sleep(0.2)
+    finally:
+        adb("shell", f"run-as {APP} sh -c 'rm -f {LESSON_RELEASE_FILE}'")
+    print(f"UI PASS: no further lesson save is held after the {description} (a spare release token stayed untaken for {seconds} s)", flush=True)
+
+
 def open_lesson(description):
     tap(control(hierarchy(), LESSON_BUTTON))
     root = wait_ui(lambda r: lesson_view(r).get("open") and lesson_view(r)["question"], description)
@@ -738,6 +756,7 @@ def tap_answer_and_check_lock(choice, probe_choice, expected_saved, starts_befor
     release_lesson_save(f"answer {choice} save")
     root = wait_ui(lambda r: answers_open(lesson_view(r)), "save finished; answer buttons enabled again")
     expect_save_starts(starts_before + 1, f"after the answer {choice} save finished")
+    assert_no_held_save(f"answer {choice} save")
     saved = read_prefs().get("lesson001")
     assert lesson_progress(saved) == lesson_progress(expected_saved[0]), \
         f"Stored progress {saved!r} differs from the answer on screen (expected {expected_saved[0]!r}); the locked tap leaked through"
@@ -823,6 +842,7 @@ def lesson001_steps(saved_lookup):
             "explanation saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
     assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Stored explanation differs from the typed text"
     expect_save_starts(1, "after the explanation save finished")
+    assert_no_held_save("explanation save")
     launch_lesson_app(0)
     open_lesson("Lesson 001 reopened after a second restart")
     find_in_lesson(lambda v: v["field"] == LESSON_EXPLANATION and v["explanation_saved"],
