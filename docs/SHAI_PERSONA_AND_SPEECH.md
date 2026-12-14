@@ -26,10 +26,12 @@ kept only for on-device builds; a line starting `[online] ` only for a build tha
 kept. The hosted prototype therefore never claims to be offline.
 
 **Size budget.** The phone model has a 1024-token context, and `chat.cpp` tokenises at most 928 tokens of prompt. The rendered persona
-is about 800 characters (roughly 200 tokens) and the tests cap it at 900 characters. It reduces the room left for chat history, so
-add rules sparingly. A worst-case "Read my code" prompt is now about 2,400 characters, which is an estimated 800 tokens at 3 characters per
-token (an estimate only; no real tokenizer run was made, and the phone has not been tested). If a long chat or source prompt hits "Context is full", the
-persona is the first thing to shorten.
+is under 900 characters and the tests cap it there. It reduces the room left for chat history, so add rules sparingly.
+
+Measured by a reviewer with the real Qwen tokenizer on round 1: the persona was **181 tokens**, and the worst "Read my code" prompt was
+about **860 of the 928** tokens. Round 2 shortened some lines and added one (about +15 tokens, estimated, not re-measured). Long CJK
+questions or a long chat history can still exceed 928 tokens. That **fails closed**: the native engine reports "Context is full. Clear chat or
+shorten the message." and no answer is generated. If that happens too often, the persona is the first thing to shorten.
 
 ### Where each build reads it
 
@@ -40,7 +42,7 @@ persona is the first thing to shorten.
 | Python staging gateway | `SYNTH_SHAI_staging_gateway/openai_chat_gateway.py` `SYSTEM_PROMPT` | **Wired** (hosted variant), then the gateway's own rules. The gateway is still not approved for deployment. |
 | Qwen model and native engine | `chat.cpp` | No prompt of its own: it runs whatever the app sends. Nothing to change. |
 | Lesson 001 and `OfflineReplies` / Linux CLI | Fixed, scripted text | **Documented only.** There is no model prompt to change. |
-| Voice app (`android-voice-research`, not on main) | its own voice loop | **Not wired here** (not on main). When it merges it must read the same file the same way, speak only through the same gate, and add a test beside the others. |
+| Voice app (`android-voice-research`, not on main) | its own voice loop | **Not wired here** (not on main). When it merges it must: (1) speak **only** through its guarded speaker and reply gate (`GuardedSpeaker` / `ReplyGate`), never call text-to-speech directly; (2) **re-run the guard on the text immediately before speaking** and speak only if it is still allowed with identical text; (3) never speak the `144 HOLD` notice (and stop older speech when a held reply arrives); (4) sync the persona from `shai_persona/SHAI_PERSONA.txt` the way it already syncs the shared guard (`syncSharedGuard`), with no copy of the text; and (5) add tests beside the others. |
 
 How the Android app gets the file: the Gradle task `bundleShaiPersona` copies the one root file into the APK assets at build time, and
 `ShaiPersona.kt` renders it. There is no second copy in the source tree; `test_shai_persona.py` fails if the persona text appears anywhere else.
@@ -53,9 +55,16 @@ How the Android app gets the file: the Gradle task `bundleShaiPersona` copies th
 - Source-reader answers are spoken with their "[Generated explanation ...; check against source]" label.
 - It uses Android's built-in `TextToSpeech`. **No INTERNET permission is added** (the manifest still has no `uses-permission`). The only
   manifest addition is a `<queries>` entry so Android 11+ lets the app find the speech engine; it is not a permission.
-- The speech engine is a separate app on the phone, so the app also refuses any voice that needs the network or is not installed. If no
-  offline voice is installed it stays silent and says so in the status line. It starts the engine only when the first reply is to be spoken.
-- Stop and Clear chat stop speech; turning the toggle off stops speech.
+- The speech engine is a separate app on the phone, so the app also refuses any voice that needs the network or is not installed. It asks
+  the engine to use the chosen offline voice, requires the engine to say "success", then re-reads the engine's current voice and requires the
+  same name, still offline and installed. If any step fails, or the engine throws or returns an error from `speak`, the app shuts the engine down,
+  stays silent for the rest of the session and shows the "no offline voice" (or "speech is unavailable") status. It never falls back to the engine's
+  default voice. It starts the engine only when the first reply is to be spoken. The rules live in `OfflineSpeaker.kt` / `VoiceChoice` (pure Kotlin,
+  tested with a fake engine); `ReplySpeaker.kt` is the thin Android adapter.
+- The guard is run again on the reply text right before it is spoken, and it is spoken only if still allowed with identical text. A new reply of any
+  kind (even a held one) first stops older speech.
+- Stop, Clear chat, turning the toggle off, leaving the screen (onPause and onStop) and closing the app stop speech. A saved "speak_reply" value of the wrong
+  type counts as OFF.
 - Known limits: voice quality is whatever the phone's engine has; the very first spoken reply is slightly slower while the engine starts;
   speech is not tested on a real phone or in CI (the emulator may have no voice).
 

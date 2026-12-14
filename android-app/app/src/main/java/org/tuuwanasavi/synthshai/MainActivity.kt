@@ -142,7 +142,7 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     fun readPersona(): String =
         ShaiPersona.render(context.assets.open(ShaiPersona.ASSET_PATH).use { it.readBytes() }.decodeToString(throwOnInvalidSequence = true))
     // "Speak reply": off by default. Android's built-in text-to-speech reads only replies OutputGuard ALLOWED (ReplySpeech).
-    var speakOn by remember { mutableStateOf(prefs.getBoolean("speak_reply", false)) }
+    var speakOn by remember { mutableStateOf(ReplySpeech.safeFlag { prefs.getBoolean("speak_reply", false) }) }
     val ready = model != null
     var status by remember { mutableStateOf(previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file") }
     var busy by remember { mutableStateOf(false) }
@@ -150,7 +150,15 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
     val speaker = remember { TtsReplySpeaker(context) { message -> status = message } }
-    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
+    // Speech stops when the app leaves the screen (pause or stop) and the engine is shut down when the screen is disposed.
+    DisposableEffect(Unit) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) speaker.stop()
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer); speaker.shutdown() }
+    }
     var draft by remember { mutableStateOf(prefs.getString("chat_draft", "").orEmpty().take(1000)) }
     val view = LocalView.current
     // Android honors this only while this view is visible. No wake-lock permission,
@@ -278,7 +286,7 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
                 val shown = OutputGuard.displayGuarded(response, sourceLabel)
-                ReplySpeech.offer(shown, speakOn, speaker)  // speaks only an ALLOWED reply; a held reply stays silent
+                ReplySpeech.offer(shown, sourceLabel, speakOn, speaker)  // re-guards, then speaks only an ALLOWED reply; a held reply stays silent
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
                 messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))

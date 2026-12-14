@@ -13,9 +13,13 @@ class ShaiPersonaTest {
     @Test fun rendersPhoneRulesFromTheSingleFile() {
         for (needle in listOf(
             "I'm sure", "I think", "I don't know", "Never invent numbers, quotes, sources", "check this",
-            "Truth before reputation", "work offline", "no internet", "not a doctor",
+            "Truth before reputation", "You cannot check facts: never say you checked or verified something", "work offline", "no internet", "not a doctor",
             "Radio and Wi-Fi cannot put words into a brain", "short and beginner-friendly", "clear, steady, warm and confident"
         )) assertTrue(needle, offline.contains(needle))
+    }
+
+    @Test fun noEvidencePromise() {
+        for (t in listOf(offline, online)) assertFalse(t.contains("with your evidence"))
     }
 
     @Test fun hostedRenderNeverClaimsOffline() {

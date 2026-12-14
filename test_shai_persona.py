@@ -38,7 +38,8 @@ class PersonaFileTests(unittest.TestCase):
             "I'm sure", "I think", "I don't know",            # confidence matches verification
             "Never invent numbers, quotes, sources",           # no invention
             "check this",                                      # unverified figures
-            "Truth before reputation", "correct your own mistakes", "correct the user", "evidence",
+            "Truth before reputation", "correct your own mistakes", "correct the user kindly",
+            "You cannot check facts: never say you checked or verified something",
             "work offline", "no internet", "Never say you browsed",
             "not a doctor", "no diagnosis", "emergency services",  # no medical or safety claims
             "Radio and Wi-Fi cannot put words into a brain", "Never claim you can send thoughts",
@@ -47,6 +48,12 @@ class PersonaFileTests(unittest.TestCase):
         ):
             with self.subTest(needle):
                 self.assertIn(needle, p)
+
+    def test_persona_never_promises_evidence_or_claims_to_check(self):
+        for online in (False, True):
+            p = shai_persona.load(online=online)
+            self.assertNotIn("with your evidence", p)
+            self.assertIn("never say you checked or verified", p)
 
     def test_online_render_never_claims_offline_and_keeps_core_rules(self):
         p = shai_persona.load(online=True)
@@ -145,34 +152,72 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertNotIn("speaker.speak(", main)
         self.assertNotIn(".speak(", main)
         self.assertLess(main.index("OutputGuard.displayGuarded("), main.index("ReplySpeech.offer("))
-        self.assertIn("ReplySpeech.offer(shown, speakOn, speaker)", main)
+        self.assertIn("ReplySpeech.offer(shown, sourceLabel, speakOn, speaker)", main)
         # Only generated replies are offered; registry lookups, lessons and held notices are not spoken.
         self.assertNotIn("ReplySpeech.offer(reference", main)
 
-    def test_gate_speaks_only_allowed_text(self):
+    def test_gate_guards_again_and_speaks_only_allowed_identical_text(self):
         gate = text(KT / "ReplySpeech.kt")
         self.assertEqual(gate.count("sink.speak("), 1)
         speak_at = gate.index("sink.speak(")
-        for guard in ("if (!enabled) return false", "speakable(shown) ?: return false"):
+        for guard in ("if (!enabled) return false", "speakable(shown, sourceLabel) ?: return false"):
             self.assertIn(guard, gate)
             self.assertLess(gate.index(guard), speak_at)
-        for check in ("shown.held", "OutputGuard.isGuardNotice(shown.text)"):
+        for check in ("shown.held", "OutputGuard.isGuardNotice(shown.text)", "OutputGuard.guard(body)",
+                      "if (fresh.held || fresh.text != body) return null",
+                      'val prefix = "[Generated explanation of $sourceLabel; check against source]\\n"'):
             self.assertIn(check, gate)
+        # Older speech is stopped first, even for a held reply or when the toggle is off (Pluto N1).
+        offer = gate[gate.index("fun offer("):]
+        self.assertLess(offer.index("sink.stop()"), offer.index("if (!enabled) return false"))
+        # Chunks are bounded and are what reaches the sink.
+        self.assertRegex(gate, r"const val MAX_CHUNK = 400\n")
+        self.assertIn("chunks(text).forEach { sink.speak(it) }", gate)
+        self.assertIn("require(max > 0)", gate)
+        self.assertIn("while (rest.length > max)", gate)
 
-    def test_toggle_is_off_by_default_and_persisted_privately(self):
+    def test_toggle_is_off_by_default_safe_to_read_and_persisted_privately(self):
         main = text(KT / "MainActivity.kt")
-        self.assertIn('prefs.getBoolean("speak_reply", false)', main)
+        self.assertIn('ReplySpeech.safeFlag { prefs.getBoolean("speak_reply", false) }', main)
+        self.assertNotIn('mutableStateOf(prefs.getBoolean("speak_reply"', main)
         self.assertIn('putBoolean("speak_reply", speakOn)', main)
         self.assertIn('"Speak reply: ON"', main)
         self.assertIn('"Speak reply: OFF"', main)
+        self.assertIn("catch (_: ClassCastException) { false }", text(KT / "ReplySpeech.kt"))
 
-    def test_engine_starts_lazily_and_refuses_network_or_missing_voices(self):
-        spk = text(KT / "ReplySpeaker.kt")
-        self.assertIn("isNetworkConnectionRequired", spk)
-        self.assertIn("KEY_FEATURE_NOT_INSTALLED", spk)
-        self.assertIn("if (tts == null) start()", spk)
-        self.assertNotIn("synthesizeToFile", spk)  # audio export is a documented plan only
-        self.assertNotIn("setEngineByPackageName", spk)
+    def test_speech_stops_on_toggle_off_stop_clear_pause_stop_and_dispose(self):
+        main = text(KT / "MainActivity.kt")
+        toggle = main[main.index("speakOn = !speakOn"):main.index('Text(if (speakOn) "Speak reply: ON"')]
+        self.assertIn("putBoolean(\"speak_reply\", speakOn)", toggle)
+        self.assertIn("if (!speakOn) speaker.stop()", toggle)
+        self.assertIn('Button(onClick = { stop.set(true); speaker.stop() }) { Text("Stop") }', main)
+        self.assertIn("Button(onClick = { speaker.stop(); messages.clear()", main)
+        # Leaving the screen (pause or stop) stops speech; disposing the screen shuts the engine down.
+        self.assertIn("androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) speaker.stop()", main)
+        self.assertIn("owner?.lifecycle?.addObserver(observer)", main)
+        self.assertIn("onDispose { owner?.lifecycle?.removeObserver(observer); speaker.shutdown() }", main)
+        # The screen's signature is pinned by Lesson001TestHooksTest and must not change.
+        self.assertIn("private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {", main)
+
+    def test_speaker_fails_safe_on_every_engine_problem(self):
+        spk = text(KT / "OfflineSpeaker.kt")
+        self.assertIn("if (engine == null) start()", spk)  # lazy start
+        self.assertIn("if (!e.setVoice(voice.name) || !VoiceChoice.confirmed(voice, e.currentVoice())) { giveUp(NO_VOICE); return }", spk)
+        self.assertIn("!it.needsNetwork && it.installed", spk)
+        self.assertIn("current.name == chosen.name && !current.needsNetwork && current.installed", spk)
+        self.assertIn("catch (_: Exception) {  // a misbehaving engine must not crash the app or speak", spk)
+        self.assertIn("if (!ok) giveUp(SPEAK_FAILED)", spk)
+        self.assertIn("if (mine != epoch) return", spk)  # a late init callback after shutdown says nothing
+        self.assertIn("giveUp(UNAVAILABLE)", spk)
+        self.assertNotIn("TextToSpeech", spk)
+        self.assertNotIn("android.", spk)  # pure Kotlin, so the fake-engine JVM tests can run it
+        eng = text(KT / "ReplySpeaker.kt")
+        self.assertIn("isNetworkConnectionRequired", eng)
+        self.assertIn("KEY_FEATURE_NOT_INSTALLED", eng)
+        self.assertIn("tts.setVoice(v) == TextToSpeech.SUCCESS", eng)
+        self.assertIn("tts.speak(chunk, TextToSpeech.QUEUE_ADD, null, id) == TextToSpeech.SUCCESS", eng)
+        self.assertNotIn("synthesizeToFile", eng)  # audio export is a documented plan only
+        self.assertNotIn("setEngineByPackageName", eng)
 
     def test_no_internet_permission_added(self):
         manifest = text(APP / "src" / "main" / "AndroidManifest.xml")
@@ -184,7 +229,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
 
     def test_output_guard_and_registry_are_untouched_by_this_feature(self):
         # The persona and speech code only call OutputGuard; they must not redefine or relax it.
-        for name in ("ReplySpeech.kt", "ReplySpeaker.kt", "ShaiPersona.kt"):
+        for name in ("ReplySpeech.kt", "ReplySpeaker.kt", "OfflineSpeaker.kt", "ShaiPersona.kt"):
             body = text(KT / name)
             self.assertNotIn("object OutputGuard", body)
             self.assertNotIn("Rule(", body)
