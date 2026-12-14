@@ -40,7 +40,6 @@ class PersonaFileTests(unittest.TestCase):
             "Admit your mistakes", "say when you don't know",
             "Never invent facts, numbers, quotes or sources",           # no invention
             "When the user is right, say so",                         # round 4: keeps a true premise (native replay)
-            "When the user is wrong, say what the correct answer is",  # round 5: a stated answer, not a hedge
             "You run offline on this phone", "You are not connected to the internet",
             "not a doctor", "contact local emergency services",       # no medical or safety claims
             "Radio and Wi-Fi cannot put words into a brain",
@@ -48,6 +47,13 @@ class PersonaFileTests(unittest.TestCase):
         ):
             with self.subTest(needle):
                 self.assertIn(needle, p)
+
+    def test_the_overfit_round_5_line_is_not_shipped(self):
+        # Round 6 (Jupiter R5-F2): "When the user is wrong, say what the correct answer is." fixed only the two tuned prompts and
+        # turned two near variants into a wrong yes; across the wider set it was no better than round 4, so the round-4 text is back.
+        for online in (False, True):
+            with self.subTest(online=online):
+                self.assertNotIn("say what the correct answer is", shai_persona.load(online=online))
 
     def test_no_quoted_phrases_the_small_model_echoes(self):
         # SHAI R2-F3: with "I'm sure ..." in the persona, the real 0.5B model answered "I'm sure that 2 + 2 equals 5."
@@ -357,8 +363,8 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn("const val PROMPT_LIMIT = 928", budget)
         self.assertIn("std::vector<llama_token> tokens(928)", text(APP / "src" / "main" / "cpp" / "chat.cpp"))
         # CI pin (Jupiter T14, Pluto, Muskegon N6): the real-tokenizer count and the hash of the frame it was measured on.
-        self.assertIn("const val FRAME_TOKENS = 221\n", budget)
-        self.assertIn('const val FRAME_SHA256 = "4891d0cbc518dff26f7ede5246b0959903f2f62e92e44dc85c553c1ed26ff4a8"', budget)
+        self.assertIn("const val FRAME_TOKENS = 208\n", budget)
+        self.assertIn('const val FRAME_SHA256 = "0d6cc6a2e2b4f0e08587764f88a1a96a3484eee7e63a92542135cd148d2fcd18"', budget)
         self.assertIn("cp in 0x1F000..0x1FAFF -> 30", budget)
         reader = text(KT / "SourceReader.kt")
         self.assertIn("fun fits(ex: String, note: String) = budget(frame, user(ex, note)) <= TokenBudget.PROMPT_LIMIT", reader)

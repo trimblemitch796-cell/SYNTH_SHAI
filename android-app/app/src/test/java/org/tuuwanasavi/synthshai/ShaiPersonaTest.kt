@@ -14,10 +14,14 @@ class ShaiPersonaTest {
         for (needle in listOf(
             "clear, steady, warm and confident", "Tell the truth plainly, even when the user is wrong", "Admit your mistakes",
             "say when you don't know", "Never invent facts, numbers, quotes or sources", "When the user is right, say so",
-            "When the user is wrong, say what the correct answer is",
             "You run offline on this phone", "You are not connected to the internet", "not a doctor",
             "Radio and Wi-Fi cannot put words into a brain", "Keep answers short and simple"
         )) assertTrue(needle, offline.contains(needle))
+    }
+
+    // Round 6 (Jupiter R5-F2): the round-5 line overfit the replay prompts, so the round-4 text is shipped again.
+    @Test fun theOverfitRound5LineIsNotShipped() {
+        for (t in listOf(offline, online)) assertFalse(t.contains("say what the correct answer is"))
     }
 
     // SHAI R2-F3: the 0.5B phone model echoes quoted phrases ("I'm sure that 2 + 2 equals 5."), so none are given.

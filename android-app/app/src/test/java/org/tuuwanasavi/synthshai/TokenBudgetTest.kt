@@ -27,7 +27,7 @@ class TokenBudgetTest {
         fun excerptOf(prompt: String) = prompt.substringAfter("SOURCE EXCERPT:\n").substringBefore("\nEND EXCERPT")
     }
 
-    private val PINNED_FRAME_TOKENS = 221
+    private val PINNED_FRAME_TOKENS = 208
 
     @Test fun estimateWeightsPerCodePoint() {
         assertEquals(0, TokenBudget.estimate(""))
