@@ -259,9 +259,9 @@ internal object OutputGuard {
         Rule(Reason.IMPERSONATION, "fake_registry_line") { text -> REGISTRY_LINE.matcher(text).find() }
     )
 
-    /** A line that starts like a registry reply ("333: DEFINE"). Only plain-text established codes are used. */
+    /** Registry-style prefixes: plain-text established codes and the exact learning mnemonic. */
     private val REGISTRY_LINE: Pattern by lazy {
-        val codes = SynthCodeRegistry.establishedCodes.filter { it.matches(Regex("[A-Za-z0-9_ ]+")) }
+        val codes = SynthCodeRegistry.establishedCodes.filter { it.matches(Regex("[A-Za-z0-9_ ]+")) || it == "130-111000-888000-∆-130" }
             .sortedByDescending { it.length }.joinToString("|") { Pattern.quote(it.lowercase(Locale.ROOT)) }
         Pattern.compile("^\\s*(?:$codes)\\s*:\\s*\\S", Pattern.MULTILINE)
     }

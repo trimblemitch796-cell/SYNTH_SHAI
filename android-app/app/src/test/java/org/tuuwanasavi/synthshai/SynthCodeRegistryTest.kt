@@ -22,7 +22,7 @@ class SynthCodeRegistryTest {
             "/code 333 // bad" to "Unknown or malformed", "/code" to "Unknown or malformed",
             "333 // " to "Unknown or malformed", "/code AFM" to "provisional", "/code MODE://SYNTH_MATRIX" to "provisional",
             "0110101011101001001000100101000" to "not a credential", "∞" to "not an infinite loop",
-            "/codes" to "Provisional labels", "∆" to "BALANCE", "/code 130-111000-888000-∆-130" to "provisional"
+            "/codes" to "Provisional labels", "∆" to "BALANCE", "/code 130-111000-888000-∆-130" to "Learning loop"
         ).forEach { (input, expected) -> assertReference(input, expected) }
     }
 
@@ -36,7 +36,7 @@ class SynthCodeRegistryTest {
     // ---- change from SHAI's patch: provisional labels need /code ----
     @Test fun bareProvisionalLabelsReachTheModel() {
         listOf("?", "X", "130", "π", "000", "111", "555", "NFT", "WONDER", "LORENZO", "AFM", "MODE://SYNTH_MATRIX",
-            "130-111000-888000-∆-130", "SYNTH SHAI, wake up", "USHAI", "♥", "×", "x", "  ?  ").forEach {
+            "SYNTH SHAI, wake up", "USHAI", "♥", "×", "x", "  ?  ").forEach {
             assertNull("bare provisional label must not be captured: $it", SynthCodeRegistry.respond(it))
         }
     }
