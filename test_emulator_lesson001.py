@@ -595,6 +595,22 @@ class StaticTest(unittest.TestCase):
             with self.assertRaises(AssertionError, msg=bad):
                 smoke.lesson_progress(bad)
 
+    def test_lesson_progress_requires_the_exact_encoded_string(self):
+        # EMU-06 reviewer follow-up "exact progress strings": a stored value that decodes to the right tuple but is not
+        # what Lesson001.encode writes must fail, not pass as equal.
+        for bad in ("02,1,1", "2,01,1", "2,1,01", "0,0,-0", "-0,0,0", "00,0,0", "2,1,1 ", " 2,1,1", "2,1,1\n"):
+            with self.assertRaises(AssertionError, msg=repr(bad)):
+                smoke.lesson_progress(bad)
+        for good, expected in (("0,0,-1", (0, False, -1)), ("1,0,0", (1, False, 0)), ("2,1,1", (2, True, 1)),
+                               ("1000,1,2", (1000, True, 2))):
+            self.assertEqual(smoke.lesson_progress(good), expected)
+
+    def test_lesson_progress_matches_the_kotlin_encoder(self):
+        # The canonical form above is only right while Lesson001.encode keeps this exact format.
+        kotlin = pathlib.Path(__file__).resolve().parent / "android-app/app/src/main/java/org/tuuwanasavi/synthshai/Lesson001.kt"
+        self.assertIn('fun encode(state: State): String = "$' + '{state.attempts},$' + '{if (state.passed) 1 else 0},$' + '{state.lastChoice}"',
+                      kotlin.read_text(encoding="utf-8"))
+
     def test_lesson_view_reads_only_the_dialog_window(self):
         app = FakeLessonApp()
         self.assertEqual(smoke.lesson_view(app.render()), {"open": False})

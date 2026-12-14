@@ -404,7 +404,11 @@ LESSON_NEGATIVE_TAP_WAIT_S = 1.0
 
 def lesson_progress(value):
     """Decode the saved "lesson001" preference like Lesson001.decode: (attempts, passed, last_choice), or None when absent.
-    Anything else is a visible failure (Kotlin would silently reset it to a fresh state)."""
+    Anything else is a visible failure (Kotlin would silently reset it to a fresh state).
+    Exact progress strings (EMU-06 reviewer follow-up): the stored text must also equal what Lesson001.encode writes for
+    the decoded values ("attempts,passed,lastChoice"). The smoke now rejects noncanonical numeric spellings that
+    previously passed, including leading zeros and negative zero. Whitespace, final-newline and plus-sign forms were
+    already rejected; the tests retain that behavior. It also rejects non-ASCII digits that previously passed."""
     if value is None:
         return None
     parts = value.split(",")
@@ -413,6 +417,8 @@ def lesson_progress(value):
     attempts, passed, choice = (int(p) for p in parts)
     if not (0 <= attempts <= 1000 and passed in (0, 1) and -1 <= choice < len(LESSON_OPTIONS)):
         raise AssertionError(f"Saved lesson progress is out of range: {value!r}")
+    if value != f"{attempts},{passed},{choice}":
+        raise AssertionError(f"Saved lesson progress is not the exact string Lesson001.encode writes: {value!r}")
     return attempts, passed == 1, choice
 
 
