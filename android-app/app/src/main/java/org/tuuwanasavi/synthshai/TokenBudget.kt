@@ -22,15 +22,16 @@ internal object TokenBudget {
     /** Slack for tokens merging differently where separately measured pieces meet. */
     const val BOUNDARY_MARGIN = 8
     /** Real Qwen2.5 tokens of [SourceReader.frame] for the shipped persona (token_budget_check.py re-measures it). */
-    const val FRAME_TOKENS = 199
-    const val FRAME_SHA256 = "e09f0c9d03b439a870fc44bc9d12d38dbdd0d62694142406199eb0a11511a635"
+    const val FRAME_TOKENS = 208
+    const val FRAME_SHA256 = "0d6cc6a2e2b4f0e08587764f88a1a96a3484eee7e63a92542135cd148d2fcd18"
 
     /**
      * Per code point, in tenths of a token. Measured worst real rates (tokens per character, Qwen2.5 tokenizer, 300-char
      * samples): Telugu 1.42, Kannada 1.34, Malayalam 1.35, Tamil 1.10, Bengali 1.08, Hindi 0.91, CJK 0.57, Korean 0.53,
      * Japanese 0.52, Thai 0.49, English 0.23. Weights: ASCII letter 0.6, space 0.3, other ASCII 1; Thai 1; CJK, kana,
-     * Hangul and full-width forms 1.5; any other 2- or 3-byte UTF-8 character 2 (Indic included); 4-byte (emoji, rare
-     * CJK) 4, which is its byte count and so a hard bound.
+     * Hangul and full-width forms 1.5; uncommon 3-byte blocks (CJK Extension A, Yi, private use) 3, their byte count and
+     * so a hard bound (round 4, Hope: these ran 3.2-3.8 real tokens per character); any other 2- or 3-byte UTF-8
+     * character 2 (Indic included); 4-byte (emoji, rare CJK) 4, which is its byte count and so a hard bound.
      */
     fun estimate(text: String): Int {
         var tenths = 0L
@@ -43,7 +44,8 @@ internal object TokenBudget {
                 cp == ' '.code -> 3
                 cp < 0x80 -> 10
                 cp in 0x0E00..0x0E7F -> 10                                   // Thai
-                cp in 0x3000..0x30FF || cp in 0x3400..0x4DBF || cp in 0x4E00..0x9FFF ||
+                cp in 0x3400..0x4DBF || cp in 0xA000..0xA4CF || cp in 0xE000..0xF8FF -> 30  // CJK Ext-A, Yi, private use
+                cp in 0x3000..0x30FF || cp in 0x4E00..0x9FFF ||
                     cp in 0xAC00..0xD7AF || cp in 0xFF00..0xFFEF -> 15        // CJK, kana, Hangul, full-width
                 cp < 0x10000 -> 20
                 else -> 40

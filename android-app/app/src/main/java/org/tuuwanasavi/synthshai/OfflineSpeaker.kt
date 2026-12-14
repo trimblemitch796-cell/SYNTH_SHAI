@@ -42,7 +42,7 @@ internal object VoiceChoice {
 
 /**
  * Speaks chunks through an offline voice, failing SAFE: on any problem (init failure, no offline voice, the engine not
- * confirming the voice, an exception, a speak() error, or a stop() that is not confirmed) it shuts the engine down,
+ * confirming the voice, an exception, a speak() error, or a stop() that is not confirmed) it attempts to shut the engine down,
  * reports one status line and stays silent until [retry] (the app calls it when the user turns Speak reply on again).
  * It never falls back to the engine's default voice. The engine starts only on the first chunk.
  * Pure Kotlin (no Android imports) so the JVM tests run it with a fake engine; [create] receives the init callback.
@@ -62,7 +62,7 @@ internal class OfflineSpeaker(
         const val NO_VOICE = "No offline voice is installed, so Speak reply is now off. Install an offline voice in Android settings, then turn Speak reply on to try again."
         const val UNAVAILABLE = "Speech could not start, so Speak reply is now off. Turn Speak reply on to try again."
         const val SPEAK_FAILED = "Speech failed, so Speak reply is now off. Turn Speak reply on to try again."
-        const val STOP_FAILED = "Speech did not confirm it stopped, so the voice was shut down and Speak reply is now off. Turn Speak reply on to try again."
+        const val STOP_FAILED = "Speech did not confirm it stopped. Speak reply is now off, and the app attempted to shut the voice down. Turn Speak reply on to try again."
 
         private fun rethrowIfFatal(t: Throwable) { if (t is VirtualMachineError) throw t }
     }
@@ -88,7 +88,9 @@ internal class OfflineSpeaker(
     /**
      * Stops speech and forgets anything still waiting for the engine, so a late init cannot speak it. Never throws. If the
      * engine does not CONFIRM the stop (an ERROR return or an exception), speech may still be playing, so the engine is
-     * invalidated and shut down (shutdown ends its audio), the pending work is dropped and STOP_FAILED is reported once.
+     * invalidated (nothing more is sent to it), the pending work is dropped, the app ATTEMPTS to shut it down and
+     * STOP_FAILED is reported once. Android's shutdown() returns nothing and may throw, so the shutdown is never claimed
+     * as confirmed.
      */
     override fun stop() {
         waiting.clear()
@@ -98,6 +100,7 @@ internal class OfflineSpeaker(
         if (!ok) giveUp(STOP_FAILED)
     }
 
+    /** Releases the engine. Best effort: Android's shutdown() returns nothing, and a throw is swallowed (never confirmed). */
     fun shutdown() {
         epoch++
         waiting.clear()

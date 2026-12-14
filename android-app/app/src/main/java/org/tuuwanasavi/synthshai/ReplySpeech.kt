@@ -6,6 +6,18 @@ internal interface SpeechSink {
     fun stop()
 }
 
+/** What happened to a reply offered for speech. */
+internal enum class SpeechOutcome {
+    /** Allowed and handed to the sink. */
+    SPOKEN,
+    /** Nothing to speak (toggle off, background, held reply, notice, mismatch). */
+    SILENT,
+    /** The second guard check before speaking ran out of time: silent, and the app says so (Pluto/Hope R3 note). */
+    CHECK_TIMED_OUT,
+    /** Offering failed with an exception: silent; the app logs the exception class only. */
+    FAILED,
+}
+
 /**
  * "Speak reply" gate. The ONLY route from a model reply to a [SpeechSink]: text that [OutputGuard] ALLOWED and that is
  * not a guard notice. A held reply is never spoken (silence), the toggle is off by default, and nothing else in the app
@@ -22,17 +34,22 @@ internal object ReplySpeech {
      * Only the answer is spoken: the "[Generated explanation of ...; check against source]" label stays on screen, where
      * it belongs, and is not read aloud (reading the bracketed label before every source answer would be noise).
      */
-    fun speakable(shown: OutputGuard.Shown, sourceLabel: String? = null): String? {
-        if (shown.held || shown.reason != null || shown.rule != null) return null
-        if (OutputGuard.isGuardNotice(shown.text)) return null
+    fun speakable(shown: OutputGuard.Shown, sourceLabel: String? = null): String? = check(shown, sourceLabel).first
+
+    /** [speakable] plus whether the fresh guard check timed out. [reguard] is the guard (tests inject a slow clock). */
+    private fun check(shown: OutputGuard.Shown, sourceLabel: String?,
+                      reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): Pair<String?, Boolean> {
+        if (shown.held || shown.reason != null || shown.rule != null) return null to false
+        if (OutputGuard.isGuardNotice(shown.text)) return null to false
         val body = if (sourceLabel == null) shown.text else {
             val prefix = "[Generated explanation of $sourceLabel; check against source]\n"
-            if (!shown.text.startsWith(prefix)) return null
+            if (!shown.text.startsWith(prefix)) return null to false
             shown.text.removePrefix(prefix)
         }
-        val fresh = try { OutputGuard.guard(body) } catch (_: Throwable) { return null }
-        if (fresh.held || fresh.text != body) return null
-        return body.trim().ifEmpty { null }
+        val fresh = try { reguard(body) } catch (t: Throwable) { if (t is VirtualMachineError) throw t; return null to false }
+        if (fresh.held) return null to (fresh.reason == OutputGuard.Reason.TIMEOUT)
+        if (fresh.text != body) return null to false
+        return body.trim().ifEmpty { null } to false
     }
 
     /**
@@ -67,20 +84,44 @@ internal object ReplySpeech {
      * already in progress is stopped first, including when the new reply is held or the toggle is off, so a held reply never
      * leaves an older reply talking over it. Returns true if anything was spoken.
      */
-    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean {
+    fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean =
+        outcome(shown, sourceLabel, enabled, sink, foreground) == SpeechOutcome.SPOKEN
+
+    internal fun outcome(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean,
+                         reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): SpeechOutcome {
         sink.stop()
-        if (!enabled) return false
-        if (!foreground) return false
-        val text = speakable(shown, sourceLabel) ?: return false
+        if (!enabled) return SpeechOutcome.SILENT
+        if (!foreground) return SpeechOutcome.SILENT
+        val (text, timedOut) = check(shown, sourceLabel, reguard)
+        if (text == null) return if (timedOut) SpeechOutcome.CHECK_TIMED_OUT else SpeechOutcome.SILENT
         chunks(text).forEach { sink.speak(it) }
-        return true
+        return SpeechOutcome.SPOKEN
     }
+
+    /** Shown under the Speak reply toggle. */
+    const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong; spoken replies are not fact-checked."
+
+    /**
+     * The status line after generation work: a speech notice that arrived during the work wins, so a give-up (the
+     * toggle just turned itself OFF) or a skipped re-check is never hidden behind "Model ready" or "Stopped" (Hope R3 F1).
+     */
+    fun statusAfterWork(stopped: Boolean, speechNotice: String?): String = speechNotice ?: if (stopped) "Stopped" else "Model ready"
+
+    /** Shown when the second guard check before speaking times out. Fixed text; the reply itself stays on screen. */
+    const val CHECK_TIMED_OUT_NOTICE = "This reply was not spoken: its safety re-check took too long. The reply is on screen."
 
     /**
      * [offer] for the chat screen: speech is optional, so ANY failure while offering (a bug, a broken engine) only means
-     * no speech, and the caller still adds and saves the reply. VirtualMachineError (out of memory) is rethrown so the
-     * work path's out-of-memory handling sees it.
+     * no speech, and the caller still adds and saves the reply. The failure goes to [onFailure] (the app logs only the
+     * exception class, never reply text). VirtualMachineError (out of memory) is rethrown so the work path's
+     * out-of-memory handling sees it.
      */
-    fun offerSafely(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean): Boolean =
-        try { offer(shown, sourceLabel, enabled, sink, foreground) } catch (t: Throwable) { if (t is VirtualMachineError) throw t; false }
+    fun offerSafely(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean,
+                    onFailure: (Throwable) -> Unit = {},
+                    reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }): SpeechOutcome =
+        try { outcome(shown, sourceLabel, enabled, sink, foreground, reguard) } catch (t: Throwable) {
+            if (t is VirtualMachineError) throw t
+            try { onFailure(t) } catch (l: Throwable) { if (l is VirtualMachineError) throw l }
+            SpeechOutcome.FAILED
+        }
 }

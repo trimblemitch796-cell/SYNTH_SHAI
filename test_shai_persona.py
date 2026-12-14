@@ -39,6 +39,7 @@ class PersonaFileTests(unittest.TestCase):
             "Tell the truth plainly, even when the user is wrong",       # truth before reputation, without quoting it
             "Admit your mistakes", "say when you don't know",
             "Never invent facts, numbers, quotes or sources",           # no invention
+            "When the user is right, say so",                         # round 4: keeps a true premise (native replay)
             "You run offline on this phone", "You are not connected to the internet",
             "not a doctor", "contact local emergency services",       # no medical or safety claims
             "Radio and Wi-Fi cannot put words into a brain",
@@ -174,7 +175,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertEqual(main.count("ReplySpeech.offerSafely("), 1)
         self.assertNotIn("speaker.speak(", main)
         self.assertNotIn(".speak(", main)
-        call = "ReplySpeech.offerSafely(shown, sourceLabel, speakOn, speaker, foreground)"
+        call = "ReplySpeech.offerSafely(shown, sourceLabel, speakOn, speaker, foreground,"
         self.assertIn(call, main)
         self.assertLess(main.index("OutputGuard.displayGuarded("), main.index(call))
         # Only generated replies are offered; registry lookups, lessons and held notices are not spoken.
@@ -192,7 +193,8 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertLess(call, main.index("writeChatHistory(saved)", call))
         self.assertLess(call, main.index("} finally {", call))
         gate = text(KT / "ReplySpeech.kt")
-        self.assertIn("try { offer(shown, sourceLabel, enabled, sink, foreground) } catch (t: Throwable) { if (t is VirtualMachineError) throw t; false }", gate)
+        self.assertIn("try { outcome(shown, sourceLabel, enabled, sink, foreground, reguard) } catch (t: Throwable) {\n            if (t is VirtualMachineError) throw t\n", gate)
+        self.assertIn("fun offer(shown: OutputGuard.Shown, sourceLabel: String?, enabled: Boolean, sink: SpeechSink, foreground: Boolean = true): Boolean", gate)
 
     def test_automatic_speech_only_in_the_foreground(self):
         # SHAI R2-F2 / 水銀 F1: decided at the moment of offer, from the lifecycle state AND the observer's paused flag.
@@ -205,23 +207,28 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn("Lifecycle.Event.ON_RESUME -> screenPaused.set(false)", main)
         gate = text(KT / "ReplySpeech.kt")
         self.assertIn("fun mayAutoSpeak(atLeastResumed: Boolean, pausedByObserver: Boolean): Boolean = atLeastResumed && !pausedByObserver", gate)
-        offer = gate[gate.index("fun offer("):]
-        self.assertLess(offer.index("if (!foreground) return false"), offer.index("sink.speak("))
+        offer = gate[gate.index("internal fun outcome("):]
+        self.assertLess(offer.index("if (!foreground) return SpeechOutcome.SILENT"), offer.index("sink.speak("))
 
     def test_gate_guards_again_and_speaks_only_allowed_identical_text(self):
         gate = text(KT / "ReplySpeech.kt")
         self.assertEqual(gate.count("sink.speak("), 1)
         speak_at = gate.index("sink.speak(")
-        for guard in ("if (!enabled) return false", "speakable(shown, sourceLabel) ?: return false"):
+        for guard in ("if (!enabled) return SpeechOutcome.SILENT", "val (text, timedOut) = check(shown, sourceLabel, reguard)",
+                      "if (text == null) return if (timedOut) SpeechOutcome.CHECK_TIMED_OUT else SpeechOutcome.SILENT"):
             self.assertIn(guard, gate)
             self.assertLess(gate.index(guard), speak_at)
-        for check in ("shown.held", "OutputGuard.isGuardNotice(shown.text)", "OutputGuard.guard(body)",
-                      "if (fresh.held || fresh.text != body) return null",
+        for check in ("shown.held", "OutputGuard.isGuardNotice(shown.text)", "val fresh = try { reguard(body) }",
+                      "if (fresh.held) return null to (fresh.reason == OutputGuard.Reason.TIMEOUT)",
+                      "if (fresh.text != body) return null to false",
                       'val prefix = "[Generated explanation of $sourceLabel; check against source]\\n"'):
             self.assertIn(check, gate)
         # Older speech is stopped first, even for a held reply or when the toggle is off (Pluto N1).
-        offer = gate[gate.index("fun offer("):]
-        self.assertLess(offer.index("sink.stop()"), offer.index("if (!enabled) return false"))
+        offer = gate[gate.index("internal fun outcome("):]
+        self.assertLess(offer.index("sink.stop()"), offer.index("if (!enabled) return SpeechOutcome.SILENT"))
+        # Production always re-checks with the real guard: the injectable reguard defaults to it and the app never passes one.
+        self.assertEqual(gate.count("reguard: (String) -> OutputGuard.Guarded = { OutputGuard.guard(it) }"), 3)
+        self.assertNotIn("reguard", text(KT / "MainActivity.kt"))
         # Chunks are bounded and are what reaches the sink.
         self.assertRegex(gate, r"const val MAX_CHUNK = 400\n")
         self.assertIn("chunks(text).forEach { sink.speak(it) }", gate)
@@ -243,13 +250,13 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn("putBoolean(\"speak_reply\", speakOn)", toggle)
         self.assertIn("if (!speakOn) speaker.stop() else speaker.retry()", toggle)  # turning it on is the retry
         self.assertIn('Button(onClick = { stop.set(true); speaker.stop() }) { Text("Stop") }', main)
-        self.assertIn("Button(onClick = { speaker.stop(); messages.clear()", main)
-        # Leaving the screen (pause or stop) stops speech; disposing the screen shuts the engine down.
+        self.assertIn("Button(onClick = { speechNotice = null; speaker.stop(); messages.clear()", main)
+        # Leaving the screen (pause or stop) stops speech; disposing the screen asks the engine to shut down (best effort).
         self.assertIn("Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> { screenPaused.set(true); speaker.stop() }", main)
         self.assertIn("lifecycleOwner.lifecycle.addObserver(observer)", main)
         self.assertIn("onDispose { lifecycleOwner.lifecycle.removeObserver(observer); speaker.shutdown() }", main)
         # A give-up shows its notice and the toggle's real state (OFF), so the user can retry by turning it on.
-        self.assertIn('{ message -> status = message; speakOn = false; prefs.edit().putBoolean("speak_reply", false).apply() }', main)
+        self.assertIn('{ message -> speechNotice = message; status = message; speakOn = false; prefs.edit().putBoolean("speak_reply", false).apply() }', main)
         # The screen's signature is pinned by Lesson001TestHooksTest and must not change.
         self.assertIn("private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {", main)
 
@@ -261,7 +268,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn("current.name == chosen.name && !current.needsNetwork && current.installed", spk)
         self.assertIn("catch (t: Throwable) {  // a misbehaving engine must not crash the app or speak", spk)
         self.assertNotIn("catch (_: Exception)", spk)  # Errors from the engine also mean no speech (only VirtualMachineError escapes)
-        # SHAI R2-F1: an unconfirmed stop invalidates and shuts the engine down.
+        # SHAI R2-F1: an unconfirmed stop invalidates the engine and ATTEMPTS a shutdown (Android cannot confirm it; SHAI R3-F3).
         self.assertIn("fun stop(): Boolean", spk)
         self.assertIn("if (!ok) giveUp(STOP_FAILED)", spk)
         self.assertIn("override fun stop(): Boolean = EngineResult.accepted(tts.stop())", text(KT / "ReplySpeaker.kt"))
@@ -281,6 +288,49 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertNotIn("TextToSpeech.SUCCESS", eng)
         self.assertNotIn("synthesizeToFile", eng)  # audio export is a documented plan only
         self.assertNotIn("setEngineByPackageName", eng)
+
+    def test_init_result_goes_through_engine_result(self):
+        # Round 4 (item 7): the onInit mapping mutants survived; pin the exact line.
+        eng = text(KT / "ReplySpeaker.kt")
+        self.assertIn("private val tts = TextToSpeech(context.applicationContext) { status -> onInit(EngineResult.accepted(status)) }", eng)
+        self.assertEqual(eng.count("onInit("), 1)
+
+    def test_a_speech_notice_survives_the_end_of_work_and_clear_chat(self):
+        # Hope R3 F1 / Jupiter: the notice set during work must not be replaced by "Model ready", "Stopped" or "Chat cleared".
+        main = text(KT / "MainActivity.kt")
+        self.assertIn("var speechNotice by remember { mutableStateOf<String?>(null) }", main)
+        self.assertLess(main.index("var speechNotice by remember"), main.index("val speaker = remember { TtsReplySpeaker(context)"))
+        run = main[main.index("fun runWork("):main.index("} finally {", main.index("fun runWork("))]
+        self.assertLess(run.index("speechNotice = null"), run.index("scope.launch"))
+        self.assertIn("status = ReplySpeech.statusAfterWork(stop.get(), speechNotice)", run)
+        self.assertNotIn('status = if (stop.get()) "Stopped" else "Model ready"', main)
+        self.assertIn('status = speechNotice ?: "Chat cleared" }) { Text("Clear chat") }', main)
+        gate = text(KT / "ReplySpeech.kt")
+        self.assertIn('fun statusAfterWork(stopped: Boolean, speechNotice: String?): String = speechNotice ?: if (stopped) "Stopped" else "Model ready"', gate)
+        # Only fixed notices are ever assigned to speechNotice.
+        assigned = re.findall(r"speechNotice = ([^;\n]+)", main)
+        self.assertEqual(sorted(set(a.strip() for a in assigned)), ["ReplySpeech.CHECK_TIMED_OUT_NOTICE", "message", "null"])
+
+    def test_timeout_notice_and_logging_of_swallowed_speech_errors(self):
+        main = text(KT / "MainActivity.kt")
+        self.assertIn('onFailure = { e -> logLocal("SPEECH-OFFER-01 " + e.javaClass.simpleName) })', main)
+        self.assertIn("if (spoken == SpeechOutcome.CHECK_TIMED_OUT) speechNotice = ReplySpeech.CHECK_TIMED_OUT_NOTICE", main)
+        self.assertEqual(main.count("android.util.Log."), 1)  # the one logcat call (RTE-17)
+        self.assertNotIn("e.message", main[main.index("fun logLocal("):main.index("fun showError(")])
+
+    def test_accuracy_note_under_the_speak_toggle(self):
+        main = text(KT / "MainActivity.kt")
+        toggle_end = main.index('Text(if (speakOn) "Speak reply: ON" else "Speak reply: OFF") }')
+        note = main.index("Text(ReplySpeech.ACCURACY_NOTE", toggle_end)
+        self.assertLess(note - toggle_end, 200)
+        self.assertIn('const val ACCURACY_NOTE = "SHAI is a small offline model and can be wrong; spoken replies are not fact-checked."',
+                      text(KT / "ReplySpeech.kt"))
+
+    def test_stop_failed_text_only_claims_an_attempt(self):
+        spk = text(KT / "OfflineSpeaker.kt")
+        self.assertIn('const val STOP_FAILED = "Speech did not confirm it stopped. Speak reply is now off, and the app attempted to shut the voice down. Turn Speak reply on to try again."', spk)
+        doc = text(ROOT / "docs" / "SHAI_PERSONA_AND_SPEECH.md")
+        self.assertNotIn("shuts the engine down (which ends its audio)", doc)
 
     def test_no_internet_permission_added(self):
         manifest = text(APP / "src" / "main" / "AndroidManifest.xml")

@@ -14,6 +14,8 @@ class OfflineSpeakerTest {
         var current: () -> VoiceInfo? = { null }
         var speakResult: (String) -> Boolean = { true }
         var stopThrows = false
+        var stopThrowable: Throwable? = null
+        var shutdownThrowable: Throwable? = null
         var stopResult = true
         var playing = false   // true from an accepted speak() until a CONFIRMED stop or a shutdown
         val spoken = mutableListOf<String>()
@@ -26,16 +28,18 @@ class OfflineSpeakerTest {
         override fun currentVoice() = current.invoke()
         override fun setRate(rate: Float) { this.rate = rate }
         override fun speak(chunk: String, id: String): Boolean { spoken.add(chunk); return speakResult(chunk).also { if (it) playing = true } }
-        override fun stop(): Boolean { stops++; if (stopThrows) throw IllegalStateException("stop"); if (stopResult) playing = false; return stopResult }
-        override fun shutdown() { shutdowns++; playing = false }
+        override fun stop(): Boolean { stops++; stopThrowable?.let { throw it }; if (stopThrows) throw IllegalStateException("stop"); if (stopResult) playing = false; return stopResult }
+        override fun shutdown() { shutdowns++; playing = false; shutdownThrowable?.let { throw it } }
     }
 
-    private class Rig(configure: FakeEngine.() -> Unit = {}, private val initInsideCreate: Boolean? = null, private val createThrows: Boolean = false) {
+    private class Rig(configure: FakeEngine.() -> Unit = {}, private val initInsideCreate: Boolean? = null, private val createThrows: Boolean = false,
+              private val createThrowable: Throwable? = null) {
         val statuses = mutableListOf<String>()
         var engine: FakeEngine? = null
         private val setup = configure
         val speaker = OfflineSpeaker("en", { statuses.add(it) }) { onInit ->
             if (createThrows) throw IllegalStateException("no engine")
+            createThrowable?.let { throw it }
             FakeEngine(onInit).also { it.setup(); engine = it; if (initInsideCreate != null) onInit(initInsideCreate) }
         }
         fun init(ok: Boolean = true) = engine!!.onInit(ok)
@@ -358,5 +362,58 @@ class OfflineSpeakerTest {
         assertFalse(VoiceChoice.confirmed(good, good.copy(name = "other")))
         assertFalse(VoiceChoice.confirmed(good, good.copy(needsNetwork = true)))
         assertFalse(VoiceChoice.confirmed(good, good.copy(installed = false)))
+    }
+
+    // Round 4 (item 7): every engine call catches Throwable (a LinkageError from an old speech app is not an Exception).
+    @Test fun errorsFromCreateInitStopAndShutdownAreCaught() {
+        val create = Rig(createThrowable = NoClassDefFoundError("TextToSpeech"))
+        create.speaker.speak("a")
+        assertEquals(listOf(OfflineSpeaker.UNAVAILABLE), create.statuses)
+
+        val init = Rig({ voices = { throw NoSuchMethodError("getVoices") } })
+        init.speaker.speak("a"); init.init()
+        assertSilent(init, OfflineSpeaker.UNAVAILABLE)
+
+        val stop = Rig({ offlineEngine()(this); stopThrowable = NoSuchMethodError("stop") })
+        stop.speaker.speak("a"); stop.init()
+        stop.speaker.stop()
+        assertEquals(listOf(OfflineSpeaker.STOP_FAILED), stop.statuses)
+        assertEquals(1, stop.engine!!.shutdowns)
+        assertTrue(stop.speaker.gaveUp)
+
+        val shut = Rig({ offlineEngine()(this); stopResult = false; shutdownThrowable = NoSuchMethodError("shutdown") })
+        shut.speaker.speak("a"); shut.init()
+        shut.speaker.stop()   // the give-up's shutdown throws: swallowed, notice still given once
+        assertEquals(listOf(OfflineSpeaker.STOP_FAILED), shut.statuses)
+        assertEquals(1, shut.engine!!.shutdowns)
+        shut.speaker.shutdown()  // the app's own shutdown (onDispose) is harmless afterwards
+        assertEquals(1, shut.statuses.size)
+
+        val shut2 = Rig({ offlineEngine()(this); shutdownThrowable = IllegalStateException("shutdown") })
+        shut2.speaker.speak("a"); shut2.init()
+        shut2.speaker.shutdown()
+        assertTrue(shut2.statuses.isEmpty())
+    }
+
+    @Test fun outOfMemoryFromCreateInitStopAndShutdownIsRethrown() {
+        val create = Rig(createThrowable = OutOfMemoryError("c"))
+        assertThrows(OutOfMemoryError::class.java) { create.speaker.speak("a") }
+        val init = Rig({ voices = { throw OutOfMemoryError("v") } })
+        init.speaker.speak("a")
+        assertThrows(OutOfMemoryError::class.java) { init.init() }
+        val stop = Rig({ offlineEngine()(this); stopThrowable = OutOfMemoryError("s") })
+        stop.speaker.speak("a"); stop.init()
+        assertThrows(OutOfMemoryError::class.java) { stop.speaker.stop() }
+        val shut = Rig({ offlineEngine()(this); shutdownThrowable = OutOfMemoryError("d") })
+        shut.speaker.speak("a"); shut.init()
+        assertThrows(OutOfMemoryError::class.java) { shut.speaker.shutdown() }
+    }
+
+    // SHAI R3-F3: the notice never claims the voice was confirmed shut down.
+    @Test fun stopFailedWordingOnlySaysTheShutdownWasAttempted() {
+        assertEquals("Speech did not confirm it stopped. Speak reply is now off, and the app attempted to shut the voice down. " +
+            "Turn Speak reply on to try again.", OfflineSpeaker.STOP_FAILED)
+        assertFalse(OfflineSpeaker.STOP_FAILED.contains("was shut down"))
+        assertFalse(OfflineSpeaker.STOP_FAILED.contains("has been shut"))
     }
 }

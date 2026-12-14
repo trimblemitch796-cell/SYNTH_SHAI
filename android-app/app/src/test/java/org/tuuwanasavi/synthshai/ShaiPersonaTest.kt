@@ -13,7 +13,7 @@ class ShaiPersonaTest {
     @Test fun rendersPhoneRulesFromTheSingleFile() {
         for (needle in listOf(
             "clear, steady, warm and confident", "Tell the truth plainly, even when the user is wrong", "Admit your mistakes",
-            "say when you don't know", "Never invent facts, numbers, quotes or sources",
+            "say when you don't know", "Never invent facts, numbers, quotes or sources", "When the user is right, say so",
             "You run offline on this phone", "You are not connected to the internet", "not a doctor",
             "Radio and Wi-Fi cannot put words into a brain", "Keep answers short and simple"
         )) assertTrue(needle, offline.contains(needle))

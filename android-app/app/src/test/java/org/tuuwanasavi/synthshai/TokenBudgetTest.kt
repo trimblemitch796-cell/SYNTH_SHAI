@@ -40,6 +40,46 @@ class TokenBudgetTest {
         assertEquals(3, TokenBudget.estimate("代码"))              // CJK 1.5
     }
 
+    // Round 4 (item 7): ten characters each, so a weight that is off by a tenth changes the result.
+    @Test fun everyWeightIsExactOnTenCharacters() {
+        assertEquals(10, TokenBudget.estimate("ไทยไทยไทยไ"))                    // Thai 1.0
+        assertEquals(15, TokenBudget.estimate("代码代码代码代码代码"))              // CJK 1.5
+        assertEquals(15, TokenBudget.estimate("かなカナかなカナかな"))              // kana 1.5
+        assertEquals(15, TokenBudget.estimate("한국어한국어한국어한"))              // Hangul 1.5
+        assertEquals(15, TokenBudget.estimate("ＡＢＣＤＥＦＧＨＩＪ"))              // full-width 1.5
+        assertEquals(20, TokenBudget.estimate("ಕನ್ನಡಕನ್ನಡ"))                     // Indic 2.0
+        assertEquals(20, TokenBudget.estimate("русскийязы"))                     // Cyrillic 2.0
+        assertEquals(30, TokenBudget.estimate("\u3400\u3401\u3402\u3403\u3404\u4DB0\u4DB1\u4DB2\u4DB3\u4DBF"))  // CJK Ext-A 3.0
+        assertEquals(30, TokenBudget.estimate("\uA000\uA001\uA002\uA003\uA004\uA480\uA481\uA482\uA483\uA4CF"))  // Yi 3.0
+        assertEquals(30, TokenBudget.estimate("\uE000\uE001\uE002\uE003\uE004\uF8F0\uF8F1\uF8F2\uF8F3\uF8FF"))  // private use 3.0
+        assertEquals(40, TokenBudget.estimate("\uD83E\uDE99".repeat(10)))      // 4-byte 4.0
+        assertEquals(20, TokenBudget.estimate("\u4DC0".repeat(10)))             // just after Ext-A (Yijing symbols): other 3-byte 2.0
+        assertEquals(15, TokenBudget.estimate("\u4E00".repeat(10)))             // CJK Unified starts at 4E00
+    }
+
+    @Test fun estimateRoundsUpAndThePinsAreExact() {
+        assertEquals(1, TokenBudget.estimate("a"))     // 0.6 rounds up to 1
+        assertEquals(1, TokenBudget.estimate(" "))     // 0.3 rounds up to 1
+        assertEquals(2, TokenBudget.estimate("ab"))    // 1.2 rounds up to 2
+        assertEquals(4, TokenBudget.estimate("abcdef"))  // 3.6 rounds up to 4
+        assertEquals(6, TokenBudget.estimate("abcdefghij"))  // exactly 6 stays 6
+        assertEquals(928, TokenBudget.PROMPT_LIMIT)    // chat.cpp: std::vector<llama_token> tokens(928)
+        assertEquals(8, TokenBudget.BOUNDARY_MARGIN)
+        val chat = File("src/main/cpp/chat.cpp").readText(Charsets.UTF_8)
+        assertTrue(chat.contains("std::vector<llama_token> tokens(${TokenBudget.PROMPT_LIMIT});"))
+        // budget = frame + estimate + margin, for estimated (unpinned) frames.
+        assertEquals(TokenBudget.estimate("frame") + TokenBudget.estimate("user") + TokenBudget.BOUNDARY_MARGIN, SourceReader.budget("frame", "user"))
+    }
+
+    // Round 4 (item 8): Hope's real-tokenizer over-budget samples are refused before the native engine.
+    @Test fun uncommonThreeByteQuestionsAreRefusedBeforeNative() {
+        for (name in listOf("rand_cjk_ext_a", "rand_pua", "rand_yi")) {
+            val q = questions.first { it.first == name }.second
+            assertEquals(name, 300, q.length)
+            assertThrows(name, SourceReader.QuestionTooLong::class.java) { SourceReader.prompt("LocalEngine.kt", 0, localEngine, q, persona) }
+        }
+    }
+
     @Test fun shippedFrameMatchesThePinnedRealTokenizerMeasurement() {
         val frame = SourceReader.frame(persona)
         assertEquals("The persona or source rules changed: re-measure with android-app/tools/token_budget_check.py and " +
