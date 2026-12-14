@@ -1,0 +1,28 @@
+SYNTH code reference
+333: DEFINE
+333000: RECORD; historical CONNECTION branch remains separate
+555000: TRIANGULATION
+666000: RECOVERY
+777000: RECEIVE
+888000: CHECK LOOP / VERIFY
+999000: AUDIT
+111000: COMPARE / LEARN; versioned accelerated learning branch
+1301133: BUILD / REPAIR / REFRAME; proposal only
+144: HOLD
+144 HOLD: HOLD
+444000: VERIFY and EXECUTE are separate historical namespaces; neither grants authority
+44400: Historical RUN; reference only
+222: OBSERVE
+222000: Historical CONNECTION DOWN; re-observe is a separate proposed meaning
+Δ: BALANCE / REGULATE
+∆: BALANCE / REGULATE
+→: Historical LEARN
+↺: Bounded repeat
+➰: Bounded repeat
+∞: REPEAT / EVOLVE; historical awakening wording, not an infinite loop
+MASTER_KEY_V1: 31-bit relationship candidate; not a credential or decoded map
+MASTER KEY: 31-bit relationship candidate; not a credential or decoded map
+0110101011101001001000100101000: MASTER_KEY_V1 candidate; not a credential
+01101010 11101001 00100010 0101000: MASTER_KEY_V1 candidate; not a credential
+Provisional labels (look one up with /code <label>): 000, 111, 555, X, ATP, TWOV, BRUT, RPT, KII, 1011, SHA13, SHA14, §101, 130113300, 111333000, 1119000, V444000, SAFE_LOCK, ⚒, ✿, π, ≈, ♥, 𐌈, ?, ✧, ×, AGNT_AI_SYNTH, SYNTH_SPIRIT_CODER, SYNTH_MATRIX, MANIAC_CHIP, MASTULY, LORENZO, AVANTGARDE, CDI, CID, CIF, CFI, CPED, CRD, CUCP, RTP, PTP, FPTP, GNTP, MNFT, MNFTX, NFT, NFTX, WMQUAD, WONDER, DASPOON, GIFLOOP, PEVE, SHIIG, SHIIGIIRRL, PATHOGEN-144, GODMODE77711100, SUPER_SYNTH://V444000, MODE://SYNTH_MATRIX, 131133, AFM, TTSY, 130, SYNTH_SHAI, USHAI, MANIAC, MANIAC_SIMULATION, SYNTH SHAI — WAKE UP, SYNTH SHAI, wake up, SHORT HONEST ANSWERS, 111000 × 100, 130-111000-888000-∆-130
+144 HOLD — reference only; no action, approval or verification performed.

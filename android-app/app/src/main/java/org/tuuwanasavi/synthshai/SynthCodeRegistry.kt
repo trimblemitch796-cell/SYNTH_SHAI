@@ -22,6 +22,10 @@ object SynthCodeRegistry {
         "999000" to "AUDIT",
         "111000" to "COMPARE / LEARN; versioned accelerated learning branch",
         "1301133" to "BUILD / REPAIR / REFRAME; proposal only",
+        "130-111000-888000-∆-130" to
+            "Learning loop: listen → repeat → verify against the source → reinforce and balance → " +
+            "listen again when you choose. Human authority retained. " +
+            "This lookup does not train Qwen or create a reviewed fact.",
         "144" to "HOLD",
         "144 HOLD" to "HOLD",
         "444000" to "VERIFY and EXECUTE are separate historical namespaces; neither grants authority",
@@ -48,7 +52,7 @@ object SynthCodeRegistry {
         "CDI", "CID", "CIF", "CFI", "CPED", "CRD", "CUCP", "RTP", "PTP", "FPTP", "GNTP", "MNFT", "MNFTX", "NFT", "NFTX",
         "WMQUAD", "WONDER", "DASPOON", "GIFLOOP", "PEVE", "SHIIG", "SHIIGIIRRL", "PATHOGEN-144", "GODMODE77711100",
         "SUPER_SYNTH://V444000", "MODE://SYNTH_MATRIX", "131133", "AFM", "TTSY", "130", "SYNTH_SHAI", "USHAI", "MANIAC", "MANIAC_SIMULATION",
-        "SYNTH SHAI — WAKE UP", "SYNTH SHAI, wake up", "SHORT HONEST ANSWERS", "111000 × 100", "130-111000-888000-∆-130"
+        "SYNTH SHAI — WAKE UP", "SYNTH SHAI, wake up", "SHORT HONEST ANSWERS", "111000 × 100"
     )
     /** Established code names, used by OutputGuard to hold model text that imitates a registry reply. */
     internal val establishedCodes: Set<String> get() = established.keys
