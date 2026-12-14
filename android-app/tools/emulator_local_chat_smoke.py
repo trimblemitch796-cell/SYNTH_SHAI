@@ -7,7 +7,9 @@ This clears only this test package, then seeds app-private GGUF and preferences
 with run-as. It tests actual inference/UI/persistence, NOT SAF selection, model
 import/copy, or phone/ARM compatibility. No behavior mocks or scripted replies.
 The fixture URI is deliberately unreadable: inference must use the verified
-private model. No chats/replies are seeded. Airplane mode remains enabled.
+private model. No chats/replies are seeded. Airplane mode is turned ON before the app is first launched (so every
+no-model step, including Lesson 001, runs offline), re-checked before and after the lesson, and the emulator's original
+airplane/Wi-Fi/mobile-data state is restored when the script ends (pass or fail).
 """
 import argparse
 import base64
@@ -109,6 +111,54 @@ def wait_ui(predicate, description, seconds=40):
 
 def has_text(root, text):
     return any(label(n) == text for n in nodes(root))
+
+
+# EMU-06 follow-up (Muskegon): airplane mode BEFORE the lesson. The smoke used to switch airplane mode on only after the
+# no-model lookup and Lesson 001 steps, so the lesson ran on whatever network the emulator had.
+NETWORK_SETTINGS = (("airplane_mode_on", "airplane"), ("wifi_on", "wifi"), ("mobile_data", "data"))
+_network_before = None
+
+
+def airplane_mode_setting():
+    return adb("shell", "settings", "get", "global", "airplane_mode_on")
+
+
+def require_airplane_mode(when):
+    value = airplane_mode_setting()
+    if value != "1":
+        raise AssertionError(f"Airplane mode is not on {when} (airplane_mode_on={value!r}): the offline check would not be offline")
+
+
+def remember_network_state():
+    """Record the emulator's airplane/Wi-Fi/mobile-data settings once, before they are changed, for restore_network_state()."""
+    global _network_before
+    if _network_before is None:
+        _network_before = {name: adb("shell", "settings", "get", "global", name) for name, _ in NETWORK_SETTINGS}
+    return _network_before
+
+
+def enter_airplane_mode():
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    adb("shell", "svc", "wifi", "disable")
+    adb("shell", "svc", "data", "disable")
+    require_airplane_mode("after enabling it")
+
+
+def restore_network_state():
+    """Best effort, runs on every exit: put airplane mode, Wi-Fi and mobile data back as they were before the smoke.
+    A setting that could not be read at the start (anything but 0 or 1) is left alone. Never hides the original failure."""
+    before = _network_before
+    if not before:
+        return
+    try:
+        if before.get("airplane_mode_on") == "0":
+            adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+        if before.get("wifi_on") == "1":
+            adb("shell", "svc", "wifi", "enable")
+        if before.get("mobile_data") == "1":
+            adb("shell", "svc", "data", "enable")
+    except Exception as exc:  # noqa: BLE001 - cleanup only
+        print(f"NOTE: network state restore skipped: {exc}", flush=True)
 
 
 def launch():
@@ -794,6 +844,9 @@ def lesson001_steps(saved_lookup):
     """EMU-06. Runs with NO model, after the lookup restore checks and BEFORE the model fixture overwrites the preferences.
     Each step prints "UI PASS" or stops the whole smoke with an AssertionError (non-zero exit)."""
     assert "lesson001" not in read_prefs() and "lesson001_explanation" not in read_prefs(), "Lesson progress existed before the lesson ran"
+    # EMU-06 follow-up (Muskegon): the lesson must start while the device is really in airplane mode.
+    require_airplane_mode("before Lesson 001 starts")
+    print("UI PASS: airplane mode is on before Lesson 001 starts (airplane_mode_on=1)", flush=True)
     # 1. Open with no model; each save is held open by the debug-only barrier until this script releases it.
     launch_lesson_app(hold_saves=True)
     expect_save_starts(0, "fresh barrier launch")
@@ -862,6 +915,8 @@ def lesson001_steps(saved_lookup):
     wait_ui(lambda r: not lesson_view(r).get("open") and has_text(r, "SYNTH_SHAI"), "Lesson 001 closed")
     assert history() == saved_lookup, "Lesson 001 changed the saved chat"
     print("UI PASS: Lesson 001 never entered the chat (saved chat unchanged)", flush=True)
+    require_airplane_mode("after the lesson steps")
+    print("UI PASS: airplane mode was still on after the lesson steps (airplane_mode_on=1)", flush=True)
 
 
 def lesson_signature(root):
@@ -900,6 +955,10 @@ def main():
     adb("shell", "run-as", APP, "id")  # Must be debuggable; no root/security bypass.
     adb("shell", "wm", "size", "1080x1920")
     adb("shell", "wm", "density", "420")
+    # EMU-06 follow-up (Muskegon): airplane mode goes on BEFORE the app is first launched, so the no-model lookup and
+    # Lesson 001 steps run offline. The original network state is restored by restore_network_state() when the script ends.
+    remember_network_state()
+    enter_airplane_mode()
     assert adb("shell", "pm", "clear", APP) == "Success", "Failed to reset disposable test app"
     root = launch()
     assert has_text(root, "Select the Qwen2.5-0.5B-Instruct Q4_K_M file"), "No-model state absent"
@@ -957,10 +1016,7 @@ def main():
     fixture = b'<?xml version="1.0" encoding="utf-8"?><map><string name="uri">content://shai.test.fixture/unreadable</string></map>'
     private_command(f"cat > {PREFS}", data=fixture)
     print("FIXTURE: private model + URI seeded; no chats/replies seeded; NOT a SAF/import test", flush=True)
-    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
-    adb("shell", "svc", "wifi", "disable")
-    adb("shell", "svc", "data", "disable")
-    assert adb("shell", "settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode not enabled"
+    require_airplane_mode("before the model steps")  # enabled at the start; the lesson and model steps all ran offline
     launch()
     generate(FIRST, 1, "peach", args.generation_timeout)
     completed = generate(SECOND, 2, "compass", args.generation_timeout)
@@ -990,4 +1046,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        restore_network_state()
