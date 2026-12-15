@@ -18,8 +18,8 @@ android {
         applicationId = "org.tuuwanasavi.synthshai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.3.9-corrections"
+        versionCode = 16
+        versionName = "0.3.10-child-protection"
         applicationIdSuffix = ".localchat.corrections039"
         ndk { abiFilters += shaiAbi }
         externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
