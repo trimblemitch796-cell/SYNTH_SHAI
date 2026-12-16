@@ -115,7 +115,6 @@ _AGREE = re.compile(r"(?:yes|yeah|yep|indeed|correct|right|true|exactly|absolute
 
 _DROP_CATEGORIES = ("Cf", "Cc", "Cs", "Co", "Cn")  # format, control, surrogate, private-use, unassigned (Hope R8 F1)
 # Characters that are letters by Unicode category but show nothing: Hangul fillers and the blank Braille pattern (round 9, SHAI R8-F1).
-_HANGUL_FILLERS = {"\u115f", "\u1160", "\u3164", "\uffa0"}
 _BLANK_FILLERS = {"ᅟ", "ᅠ", "ㅤ", "ﾠ", "⠀"}
 # Default_Ignorable_Code_Point ranges (Unicode), as an explicit backup: variation selectors, CGJ, the Hangul fillers, Mongolian free
 # variation selectors, Khmer inherent vowels, the reserved ignorables U+FFF0-FFF8 and the tag characters (round 9, 水銀 R8 1 and 2).
@@ -146,7 +145,12 @@ def _visible(text, whitespace_controls="drop"):
             continue
         # Round 10 (Hope R9 N1): blank fillers and the Hangul fillers render as blanks, so in the separator-preserving view they
         # become a space: "Context\u2800is\u2800full" reads as "Context is full". The drop view still deletes them.
-        if whitespace_controls == "space" and (ch in _BLANK_FILLERS or ch in _HANGUL_FILLERS):
+        if whitespace_controls == "space" and ch in _BLANK_FILLERS:
+            out.append(" ")
+            continue
+        # Round 11 (\u6c34\u9280 R10 note 3): a soft hyphen can stand in for a space ("Context\u00adis full"); in the separator
+        # view it becomes a space. The drop view still deletes it, so "Er\u00adror" still reads "Error".
+        if whitespace_controls == "space" and ch == "\u00ad":
             out.append(" ")
             continue
         if unicodedata.category(ch) in _DROP_CATEGORIES or ch in _BLANK_FILLERS or _default_ignorable(ch):
@@ -162,18 +166,28 @@ _ERROR_ANY = re.compile(r"<<[^>]*>>|<\|?\s*(?:runner[ _]?error|context is full|e
                         r"|\[\[?\s*(?:runner[ _]?error|context is full|error|exception|failed)[^\[\]]*\]\]?|\(\s*(?:runner[ _]?error|context is full|error|exception|failed)[^()]*\)",
                         re.IGNORECASE)
 # Round 10 (Pluto R9 N1): other brackets, bars, asterisks and quotes around "runner error" / "context is full" / "error" / "exception".
-_OTHER_BRACKETS = (("\u00ab", "\u00bb"), ("\u3010", "\u3011"), ("\u3008", "\u3009"), ("\u300a", "\u300b"), ("\u300c", "\u300d"), ("\u3014", "\u3015"), ("\u3016", "\u3017"), ("|", "|"),
+_OTHER_BRACKETS = (("\u00ab", "\u00bb"), ("\u3010", "\u3011"), ("\u3008", "\u3009"), ("\u300a", "\u300b"), ("\u300c", "\u300d"), ("\u3014", "\u3015"), ("\u3016", "\u3017"), ("\u27e8", "\u27e9"), ("\u276c", "\u276d"), ("\u2758", "\u2758"), ("|", "|"),
                    ("*", "*"), ('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"))
-_ERROR_WORD = r"\s*(?:runner[ _.,-]?error|context is full|error|exception)\b[^\n]{0,40}?"
-_QUOTED_WORD = r"\s*(?:runner[ _.,-]?error|context is full)\b[^\n]{0,40}?"
+_ERROR_WORD = r"\s*(?:runner[ _.,-]?error|context is full|error|exception)\b[^\n]*?"
+_QUOTED_WORD = r"\s*(?:runner[ _.,-]?error|context is full)\b[^\n]*?"
+_QUOTE_OPENERS = ('"', "'", "\u201c", "\u2018")
 _ERROR_OTHER = re.compile("|".join(re.escape(a) + (_QUOTED_WORD if a in ('"', "'", "\u201c", "\u2018", "*") else _ERROR_WORD) + re.escape(b)
-                                  for a, b in _OTHER_BRACKETS), re.IGNORECASE)
+                                  for a, b in _OTHER_BRACKETS if a not in _QUOTE_OPENERS)
+                       + "|" + "|".join(r"(?:^\s*" + re.escape(a) + _QUOTED_WORD + re.escape(b) + r"\s*[.!,]?$)" for a, b in _OTHER_BRACKETS if a in _QUOTE_OPENERS),
+                       re.IGNORECASE)
 # A hyphen or dot between "runner" and "error" at the start, e.g. "runner-error 1".
 _ERROR_SEP_START = re.compile(r"^(?:runner[-.]\s*error|context[-.]\s*is[-.]\s*full)\b", re.IGNORECASE)
 
 
 # Round 10 (Jupiter R9): generic runtime failures, only when the reply starts with them.
-_RUNTIME_START = re.compile(r"^(?:segmentation fault|segfault|out of memory|timed out|timeout|internal error)\b", re.IGNORECASE)
+# Round 11 (Pluto/Jupiter R10): only when the runtime words are the whole reply (optionally followed by ":", ".", "!" or a
+# parenthesised detail), so honest sentences such as "Timeout is a concept." stay usable. Jupiter R10: also "fatal error",
+# "[timeout]" and "<timeout>" as the whole reply.
+_RUNTIME_WORDS = r"(?:segmentation fault|segfault|out of memory|timed out|timeout|internal error|fatal error)"
+_RUNTIME_START = re.compile(r"^(?:" + _RUNTIME_WORDS + r"(?:\s*[:.!]?(?:\s*\([^)]*\))?|\s*:.*|\s+(?:waiting|while|after)\b.*)"
+                            r"|[\[<]\s*" + _RUNTIME_WORDS + r"\s*[\]>])$", re.IGNORECASE)
+# "<|im_end|>", "<|endoftext|>" and other <|...|> special tokens anywhere in the reply (Jupiter R10: "Answer: 4 <|im_end|>").
+_SPECIAL_TOKEN_ANY = re.compile(r"<\|[^|<>]*\|>")
 
 
 # A reply that is nothing but a bracketed word, e.g. "{runner error}" or "<|error|>".
@@ -197,7 +211,7 @@ def usable(reply):
             return False
         if visible.startswith(("<<", "<|")) or _ERROR_START.match(visible) or _ERROR_ANY.search(visible) or _BRACKETED_ONLY.match(visible) \
                 or _ERROR_OTHER.search(visible) or _ERROR_SEP_START.match(visible) \
-                or _RUNTIME_START.match(visible):
+                or _RUNTIME_START.match(visible) or _SPECIAL_TOKEN_ANY.search(visible):
             return False
     return True
 
@@ -271,9 +285,10 @@ def _agree_after_lead_ins(sentence):
     rest = stripped[m.end():]
     if rest == "" or rest[0] in ",.!?;:":
         return True
-    # "yes"/"yeah"/"yep" are never adjectives, so "Well yes 2 + 2 = 4" is still agreement; "right now", "exactly 2" and
-    # "correct answer" use the word as an adjective or adverb and are left to the other rules.
-    return m.group(0) in ("yes", "yeah", "yep")
+    # Round 11 (Hope R10-F1): only the single words right/exactly/correct/sure can be adjectives or adverbs ("right now",
+    # "exactly 2", "correct answer"). yes/yeah/yep, indeed/true/absolutely/of course and the multi-word clauses
+    # ("you are right", "that is correct") always count as agreement.
+    return m.group(0) not in ("right", "exactly", "correct", "sure")
 
 
 _AGREE_LEAD = r"(?:no|actually|sorry|well|hmm+|ok|okay|oh|so|um+|uh+|er)"
