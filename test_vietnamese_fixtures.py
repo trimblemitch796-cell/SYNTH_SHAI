@@ -54,7 +54,8 @@ class VietnameseFixturesTest(unittest.TestCase):
         self.assertEqual("Đ".lower(), "đ")
 
     def test_matrix_has_every_fixture_with_the_expected_result(self):
-        rows = {r["id"]: r for r in csv.DictReader(MATRIX.open(encoding="utf-8"))}
+        with MATRIX.open(encoding="utf-8", newline="") as fh:
+            rows = {r["id"]: r for r in csv.DictReader(fh)}
         for f in self.fixtures:
             ids = [f["id"]] + ([f["id"] + "-NFD"] if f["nfd"] else [])
             for i in ids:
