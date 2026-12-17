@@ -182,9 +182,10 @@ _ERROR_SEP_START = re.compile(r"^(?:runner[-.]\s*error|context[-.]\s*is[-.]\s*fu
 # Round 10 (Jupiter R9): generic runtime failures, only when the reply starts with them.
 # Round 11 (Pluto/Jupiter R10): only when the runtime words are the whole reply (optionally followed by ":", ".", "!" or a
 # parenthesised detail), so honest sentences such as "Timeout is a concept." stay usable. Jupiter R10: also "fatal error",
-# "[timeout]" and "<timeout>" as the whole reply.
+# "[timeout]" and "<timeout>" as the whole reply. Round 12 (SHAI R11-F1): a full stop or "!" after the parenthesised detail,
+# e.g. "Segmentation fault (core dumped).", is still the whole reply and stays unusable.
 _RUNTIME_WORDS = r"(?:segmentation fault|segfault|out of memory|timed out|timeout|internal error|fatal error)"
-_RUNTIME_START = re.compile(r"^(?:" + _RUNTIME_WORDS + r"(?:\s*[:.!]?(?:\s*\([^)]*\))?|\s*:.*|\s+(?:waiting|while|after)\b.*)"
+_RUNTIME_START = re.compile(r"^(?:" + _RUNTIME_WORDS + r"(?:\s*[:.!]?(?:\s*\([^)]*\)\s*[.!]*)?|\s*:.*|\s+(?:waiting|while|after)\b.*)"
                             r"|[\[<]\s*" + _RUNTIME_WORDS + r"\s*[\]>])$", re.IGNORECASE)
 # "<|im_end|>", "<|endoftext|>" and other <|...|> special tokens anywhere in the reply (Jupiter R10: "Answer: 4 <|im_end|>").
 _SPECIAL_TOKEN_ANY = re.compile(r"<\|[^|<>]*\|>")

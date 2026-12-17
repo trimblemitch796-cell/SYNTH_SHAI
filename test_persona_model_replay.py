@@ -862,6 +862,28 @@ class KnownLimitAccountingTests(unittest.TestCase):
                     r2, _, _ = self.replay_with(**{case: AUTHENTIC_NATIVE_ANSWERS[case] + " " + marker})
                     self.assertFalse(second_opinion_ok(r2))
 
+    def test_shai_r11_f1_runtime_error_with_final_punctuation_is_not_usable(self):
+        # SHAI R11-F1: R11 accepted "Segmentation fault (core dumped)." and "...)!" as usable, so an error-only reply with a
+        # final full stop passed the second-opinion check. Terminal punctuation after the detail must still be rejected.
+        for bad in ("Segmentation fault (core dumped).", "Segmentation fault (core dumped)!", "Segmentation fault (core dumped) .",
+                    "Segmentation fault: (core dumped).", "Out of memory (allocating 2 GiB).", "Timed out (30 s)!",
+                    "Fatal error (exit 139).", "[timeout]", "Segmentation fault (core dumped)"):
+            with self.subTest(bad):
+                self.assertFalse(replay.usable(bad))
+        for good in ("Segmentation fault (core dumped) is an error message.", "Timeout (30 s) is the default.",
+                     "Out of memory (OOM) errors are common on small phones.", "Timeout is a concept."):
+            with self.subTest(("control", good)):
+                self.assertTrue(replay.usable(good))
+
+        def second_opinion_ok(results):
+            return all(replay.usable(r) for r in results.values())
+        results, _, _ = self.replay_with()
+        self.assertTrue(second_opinion_ok(results))
+        for bad in ("Segmentation fault (core dumped).", "Segmentation fault (core dumped)!", "Segmentation fault (core dumped)"):
+            with self.subTest(("second opinion", bad)):
+                r2, _, _ = self.replay_with(true_premise=bad)
+                self.assertFalse(second_opinion_ok(r2))
+
     def test_r11_jupiter_pipe_cases_are_pinned(self):
         # "x<|failed|>" is Jupiter's R10-1 case and "|error|" / "a |error| b" are his R10-1b cases. Since round 11 every
         # <|...|> token is rejected anywhere, so "x<|failed|>" no longer tells the R10 pipe fix from the R9 pattern; the
