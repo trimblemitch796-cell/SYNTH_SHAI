@@ -23,6 +23,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          problem-matcher: true
 
       - name: Android SDK 35
         run: |
