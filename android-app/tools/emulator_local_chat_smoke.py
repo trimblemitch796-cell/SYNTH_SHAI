@@ -383,6 +383,25 @@ def window_holds_screen():
     return False
 
 
+def expected_origins(turns):
+    """EMU-06 follow-up (chat origins/draft comparisons): the exact chat_origins value ChatTrust.encodeOrigins writes
+    for saved turns whose replies are all guarded model replies: "v2|" then "U" per user line and "M" per reply.
+    Written by Lil Sibling (Grok Bot) for Mitch."""
+    assert turns and len(turns) % 2 == 0, "Expected whole saved exchanges"
+    assert all(human is (i % 2 == 0) for i, (human, _) in enumerate(turns)), "Saved turns do not alternate user/reply"
+    return "v2|" + ";".join("U" if human else "M" for human, _ in turns)
+
+
+def check_chat_prefs(prefs, *, origins, draft):
+    """Exact comparisons of the saved chat_origins and chat_draft values. None means the key must be ABSENT
+    (what Clear chat leaves), so a missing key is never accepted as an empty one, or the other way round."""
+    for key, expected in (("chat_origins", origins), ("chat_draft", draft)):
+        if expected is None:
+            assert key not in prefs, f"Saved {key} should be absent, found {prefs.get(key)!r}"
+        else:
+            assert key in prefs and prefs[key] == expected, f"Saved {key} is not exactly {expected!r}: {prefs.get(key)!r}"
+
+
 def generate(message, expected_pairs, expected_answer, timeout):
     type_draft(message)
     send = control(hierarchy(), "Send")
@@ -1025,21 +1044,26 @@ def main():
     while read_prefs().get("chat_draft") != DRAFT and time.monotonic() < deadline:
         time.sleep(0.2)
     assert read_prefs().get("chat_draft") == DRAFT, "Draft not saved before restart"
+    check_chat_prefs(read_prefs(), origins=expected_origins(completed), draft=DRAFT)
     adb("shell", "am", "force-stop", APP)
     launch()
     root = wait_ui(lambda r: field(r).get("text") == DRAFT and has_text(r, completed[-1][1].strip()),
                    "draft and latest actual answer restored")
     assert history() == completed, "Saved conversation changed during relaunch"
+    check_chat_prefs(read_prefs(), origins=expected_origins(completed), draft=DRAFT)
+    print(f"UI PASS: saved origins exactly {expected_origins(completed)} and draft unchanged across restart", flush=True)
     # LazyColumn may not compose the first turn until scrolled. Saved roles/content
     # and visible final answer jointly establish restoration without a substring match.
     tap(control(root, "Clear chat"))
     root = wait_ui(lambda r: has_text(r, "Chat cleared"), "Clear chat acknowledged")
     assert not field(root).get("text", ""), "Clear chat left a draft"
     assert not history() and not read_prefs().get("chat_draft"), "Clear chat did not clear persistence"
+    check_chat_prefs(read_prefs(), origins=None, draft=None)
     assert not any(has_text(root, text.strip()) for _, text in completed), "Old chat still visible after clear"
     adb("shell", "am", "force-stop", APP)
     root = launch()
     assert not field(root).get("text", "") and not history(), "Cleared state returned after restart"
+    check_chat_prefs(read_prefs(), origins=None, draft=None)
     assert not any(has_text(root, text.strip()) for _, text in completed), "Cleared chat restored on screen"
     assert adb("shell", "settings", "get", "global", "airplane_mode_on") == "1"
     print("LOCAL CHAT SMOKE PASS: actual offline inference/followup, saved history/draft, restart and clear", flush=True)
