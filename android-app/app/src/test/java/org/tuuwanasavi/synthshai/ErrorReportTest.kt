@@ -69,4 +69,104 @@ class ErrorReportTest {
             assertTrue(line, Regex("^ERR-[A-Z-]+-\\d{2} [A-Za-z]+(?: cause=[A-Za-z]+)?$").matches(line))
         }
     }
+
+    @Test fun allCatalogHasUniqueCodesAndExpectedStatusFormat() {
+        val expectedCodes = listOf(
+            "ERR-MEMORY-01",
+            "ERR-NATIVE-01",
+            "ERR-MODEL-ACCESS-01",
+            "ERR-MODEL-VERIFY-01",
+            "ERR-MODEL-IMPORT-01",
+            "ERR-MODEL-LOAD-01",
+            "ERR-SOURCE-01",
+        )
+        assertEquals(expectedCodes, ErrorReport.all.map { it.code })
+        assertEquals(expectedCodes.size, ErrorReport.all.map { it.code }.toSet().size)
+        for (item in ErrorReport.all) {
+            assertTrue("message should not be blank for ${item.code}", item.message.isNotBlank())
+            assertEquals("${item.message} (${item.code})", item.status)
+        }
+    }
+
+    @Test fun forWorkMapsSpecificExceptionTypesRegardlessOfImportingFlag() {
+        val cases = listOf(
+            OutOfMemoryError("oom") to "ERR-MEMORY-01",
+            LinkageError("link") to "ERR-NATIVE-01",
+            UnsatisfiedLinkError("jni") to "ERR-NATIVE-01",
+            NoClassDefFoundError("missing") to "ERR-NATIVE-01",
+            SecurityException("denied") to "ERR-MODEL-ACCESS-01",
+            IllegalArgumentException("bad") to "ERR-MODEL-VERIFY-01",
+            NumberFormatException("nan") to "ERR-MODEL-VERIFY-01",
+        )
+        for ((err, expectedCode) in cases) {
+            for (importing in listOf(true, false)) {
+                val mapped = ErrorReport.forWork(err, importing)
+                assertEquals(
+                    "${err.javaClass.simpleName} (importing=$importing)",
+                    expectedCode,
+                    mapped.code,
+                )
+            }
+        }
+    }
+
+    @Test fun forWorkFallbackDistinguishesImportingAndLoading() {
+        val fallbacks = listOf(
+            java.io.IOException("disk full"),
+            IllegalStateException("bad state"),
+            RuntimeException("boom"),
+            Exception("checked"),
+        )
+        for (err in fallbacks) {
+            assertEquals(
+                "importing=true should map ${err.javaClass.simpleName} to ERR-MODEL-IMPORT-01",
+                "ERR-MODEL-IMPORT-01",
+                ErrorReport.forWork(err, importing = true).code,
+            )
+            assertEquals(
+                "importing=false should map ${err.javaClass.simpleName} to ERR-MODEL-LOAD-01",
+                "ERR-MODEL-LOAD-01",
+                ErrorReport.forWork(err, importing = false).code,
+            )
+        }
+    }
+
+    @Test fun forSourceAlwaysReturnsSourceErrorRegardlessOfThrowableType() {
+        val errors = listOf(
+            OutOfMemoryError("oom"),
+            LinkageError("link"),
+            SecurityException("denied"),
+            IllegalArgumentException("bad"),
+            java.io.IOException("io"),
+            RuntimeException("rt"),
+        )
+        for (err in errors) {
+            val mapped = ErrorReport.forSource(err)
+            assertEquals("ERR-SOURCE-01", mapped.code)
+            assertEquals("Source unavailable; no answer generated. (ERR-SOURCE-01)", mapped.status)
+        }
+    }
+
+    @Test fun logLineIncludesOnlyDirectCauseClassInDebugAndNeverInRelease() {
+        val root = SecurityException("secret-root-token")
+        val middle = IllegalStateException("secret-middle-token", root)
+        val outer = RuntimeException("secret-outer-token", middle)
+        val error = ErrorReport.forWork(outer, importing = false)
+
+        val debugLine = ErrorReport.logLine(error, outer, debug = true)
+        assertEquals("ERR-MODEL-LOAD-01 RuntimeException cause=IllegalStateException", debugLine)
+        assertFalse("grandchild cause class must not appear", debugLine.contains("SecurityException"))
+        assertFalse("no exception message may appear", debugLine.contains("secret-"))
+
+        val releaseLine = ErrorReport.logLine(error, outer, debug = false)
+        assertEquals("ERR-MODEL-LOAD-01 RuntimeException", releaseLine)
+        assertFalse("release build must not include cause", releaseLine.contains("cause="))
+    }
+
+    @Test fun logLineHandlesNullMessageAndNoCauseCleanly() {
+        val err = IllegalArgumentException()
+        val mapped = ErrorReport.forWork(err, importing = true)
+        assertEquals("ERR-MODEL-VERIFY-01 IllegalArgumentException", ErrorReport.logLine(mapped, err, debug = true))
+        assertEquals("ERR-MODEL-VERIFY-01 IllegalArgumentException", ErrorReport.logLine(mapped, err, debug = false))
+    }
 }
