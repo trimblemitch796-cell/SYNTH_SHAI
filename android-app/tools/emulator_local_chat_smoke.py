@@ -453,6 +453,9 @@ LESSON_EXPLAIN_LABEL = "Automatic feedback — checks for words and may miss you
 LESSON_SAVE_BUTTON = "Save and check my words"
 LESSON_CLOSE = "Close"
 LESSON_EXPLANATION = "I would check evidence first"
+# Explanation A/B pending-edit step: text A is saved while the learner keeps typing; text B is on screen when A's save ends.
+LESSON_EXPLANATION_A = LESSON_EXPLANATION + " and sources"
+LESSON_EXPLANATION_B = LESSON_EXPLANATION_A + " too"
 # Debug-build-only save barrier (Lesson001TestHooks.kt): started with LESSON_BARRIER_EXTRA, the app holds each lesson save
 # BEFORE its unchanged commit() until this script creates LESSON_RELEASE_FILE in app-private storage with run-as; the app
 # releases a save only after its own delete of that file succeeds (one file releases at most one save). The hold
@@ -938,6 +941,104 @@ def lesson001_steps(saved_lookup):
     print("UI PASS: airplane mode was still on after the lesson steps (airplane_mode_on=1)", flush=True)
 
 
+def append_lesson_explanation(suffix, expected):
+    """Type suffix at the END of the explanation box (the box may already hold text, so the cursor is moved to the end
+    first) and check the box then shows exactly expected."""
+    assert re.fullmatch(r"[A-Za-z0-9 ]+", suffix), "Fixture must be ASCII words/digits"
+    view = find_in_lesson(lambda v: v["field"] is not None, "explanation box on screen before the edit")
+    tap(view["field_node"])
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    for offset in range(0, len(suffix), 8):
+        adb("shell", "input", "text", suffix[offset:offset + 8].replace(" ", "%s"))
+        time.sleep(0.2)
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")  # hides the keyboard only; checked below that the lesson stayed open
+        time.sleep(0.5)
+    view = find_in_lesson(lambda v: v["field"] is not None, "lesson still open after the edit")
+    if view["field"] != expected:
+        raise AssertionError(f"Explanation box shows {view['field']!r}, expected {expected!r} (edit not shown exactly)")
+    return view
+
+
+def lesson001_pending_edit_steps(saved_lookup):
+    """EMU-06 follow-up: explanation A/B pending edits. Runs right after the Lesson 001 steps (explanation saved, lesson
+    closed), still with NO model. Text A is saved; while the barrier holds that save the learner edits the box to text B.
+    When A's save ends, storage must hold A (the text at the tap), "Explanation saved" must NOT show (B is on screen, not
+    A), and Save must be enabled again; saving B then stores B and shows "saved", and B is restored after a restart.
+    Each step prints "UI PASS" or stops the whole smoke with an AssertionError. Written by Lil Sibling (Grok Bot) for Mitch."""
+    prefs = read_prefs()
+    assert prefs.get("lesson001_explanation") == LESSON_EXPLANATION, "Pending-edit step needs the saved explanation from step 5"
+    a, b = LESSON_EXPLANATION_A, LESSON_EXPLANATION_B
+    launch_lesson_app(hold_saves=True)
+    expect_save_starts(0, "fresh barrier launch for the pending-edit step")
+    open_lesson("Lesson 001 reopened for the explanation A/B pending-edit step")
+    find_in_lesson(lambda v: v["field"] == LESSON_EXPLANATION and v["explanation_saved"],
+                   "saved explanation shown before the edit")
+    view = append_lesson_explanation(a[len(LESSON_EXPLANATION):], a)
+    if view["explanation_saved"]:
+        raise AssertionError("'Explanation saved' still shown after the text on screen was edited")
+    assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Editing the box wrote the explanation"
+    print("UI PASS: editing the saved explanation (text A on screen) clears 'Explanation saved'; nothing written", flush=True)
+    # Save A and keep it pending.
+    tap_lesson_control(LESSON_SAVE_BUTTON, "'Save and check my words' tapped for text A")
+    view = lesson_view(hierarchy())
+    if not (view["saving"] and view["save_button"] is False):
+        raise AssertionError(f"Save of text A not seen pending: saving={view['saving']}, save button={view['save_button']}")
+    assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Text A written while 'Saving…' was still shown"
+    expect_save_starts(1, "Save tap for text A")
+    print("UI PASS: save of text A pending: 'Saving…' shown, Save disabled, exactly one save started", flush=True)
+    # While A's save is held, edit the box to B.
+    view = append_lesson_explanation(b[len(a):], b)
+    if not (view["saving"] and view["save_button"] is False):
+        raise AssertionError("The save of text A did not stay pending while the box was edited: "
+                             f"saving={view['saving']}, save button={view['save_button']}")
+    if view["explanation_saved"] or view["explain_label"]:
+        raise AssertionError("After the edit during the pending save, 'Explanation saved' or the old automatic feedback "
+                             f"is still shown: saved={view['explanation_saved']}, feedback label={view['explain_label']}")
+    assert read_prefs().get("lesson001_explanation") == LESSON_EXPLANATION, "Explanation written while A's save was held"
+    expect_save_starts(1, "edit during the pending save of text A")
+    print("UI PASS: box edited to text B while A's save is held: still 'Saving…', Save disabled, old feedback cleared, "
+          "no new save started, nothing written", flush=True)
+    release_lesson_save("save of text A")
+    root = wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["save_button"] is True)(lesson_view(r)),
+                   "save of text A finished: 'Saving…' gone and Save enabled again")
+    view = lesson_view(root)
+    stored = read_prefs().get("lesson001_explanation")
+    if stored != a:
+        raise AssertionError(f"Stored explanation is {stored!r}, expected text A {a!r} (the text at the Save tap)")
+    if view["field"] != b:
+        raise AssertionError(f"Explanation box shows {view['field']!r} after A's save, expected the edited text B {b!r}")
+    if view["explanation_saved"]:
+        raise AssertionError("'Explanation saved' shown although the text on screen (B) differs from the saved text (A)")
+    expect_save_starts(1, "after the save of text A finished")
+    print("UI PASS: A's save finished with B on screen: stored exactly A, box still B, 'Explanation saved' NOT shown, "
+          "Save enabled", flush=True)
+    # Save B.
+    tap_lesson_control(LESSON_SAVE_BUTTON, "'Save and check my words' tapped for text B")
+    view = lesson_view(hierarchy())
+    if not (view["saving"] and view["save_button"] is False):
+        raise AssertionError(f"Save of text B not seen pending: saving={view['saving']}, save button={view['save_button']}")
+    assert read_prefs().get("lesson001_explanation") == a, "Text B written while 'Saving…' was still shown"
+    expect_save_starts(2, "Save tap for text B")
+    release_lesson_save("save of text B")
+    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"]
+                       and v["field"] == b)(lesson_view(r)),
+            "text B saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
+    stored = read_prefs().get("lesson001_explanation")
+    if stored != b:
+        raise AssertionError(f"Stored explanation is {stored!r}, expected text B {b!r}")
+    expect_save_starts(2, "after the save of text B finished")
+    print("UI PASS: text B saved: stored exactly B, 'Explanation saved — not reviewed' shown", flush=True)
+    launch_lesson_app(0)
+    open_lesson("Lesson 001 reopened after the pending-edit restart")
+    find_in_lesson(lambda v: v["field"] == b and v["explanation_saved"], "text B and its saved state restored after restart")
+    assert lesson_progress(read_prefs().get("lesson001")) == (2, True, 1), "Quiz progress changed during the pending-edit step"
+    tap(control(dialog_root(hierarchy()), LESSON_CLOSE))
+    wait_ui(lambda r: not lesson_view(r).get("open") and has_text(r, "SYNTH_SHAI"), "Lesson 001 closed after the pending-edit step")
+    assert history() == saved_lookup, "The pending-edit step changed the saved chat"
+    print("UI PASS: pending-edit step left the saved chat unchanged", flush=True)
+
+
 def lesson_signature(root):
     dialog = dialog_root(root)
     return None if dialog is None else tuple((label(n), n.get("bounds", "")) for n in dialog.iter("node"))
@@ -1028,6 +1129,11 @@ def main():
         lesson001_steps(saved_lookup)
     finally:
         end_lesson_save_hold()  # never leave a held save (or a stray release token) behind, pass or fail
+    # EMU-06 follow-up (Lil Sibling): explanation A/B pending edits, still with no model and before the overwrite below.
+    try:
+        lesson001_pending_edit_steps(saved_lookup)
+    finally:
+        end_lesson_save_hold()
     adb("shell", "am", "force-stop", APP)
     private_command(f"mkdir -p no_backup/verified-model shared_prefs; cat > {PRIVATE_MODEL}", input_file=args.model)
     actual = adb("shell", "run-as", APP, "sha256sum", PRIVATE_MODEL).split()[0]
