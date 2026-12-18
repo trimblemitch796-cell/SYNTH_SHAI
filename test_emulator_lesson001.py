@@ -39,6 +39,8 @@ class FakeLessonApp:
         self.barrier = False
         self.token = False              # files/shai_test_lesson_save_release exists
         self.releases = 0               # saves released by the test's token
+        self.accepted = {"progress": 0, "explanation": 0}  # saves the app accepted (begin), counted independently
+        self.writes = {"progress": 0, "explanation": 0}    # writes that completed (commit)
         self.starts = 0                 # files/shai_test_lesson_save_starts: saves started since the barrier launch
         self.publish_fails_from = None  # start number from which the app cannot publish its count (round 3)
         self.starts_file = None         # None: the count file holds self.starts; otherwise a fixed text (tests: "absent", "x1")
@@ -62,12 +64,14 @@ class FakeLessonApp:
         self.feedback_box = False
 
     def commit(self, kind, value):
+        self.writes[kind] += 1
         if kind == "progress":
             self.saved_progress = value
         else:
             self.saved_expl = value
 
     def begin(self, kind, value):
+        self.accepted[kind] += 1
         if self.barrier:
             self.starts += 1            # Lesson001SaveBarrier.await records each started save
             if self.publish_fails_from is not None and kind == "explanation" and self.starts >= self.publish_fails_from:
