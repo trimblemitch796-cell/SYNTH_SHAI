@@ -962,13 +962,21 @@ def focus_lesson_explanation_box(swipes=6):
 
 
 def append_lesson_explanation(suffix, expected):
-    """Type suffix at the END of the explanation box (the box may already hold text, so the cursor is moved to the end
-    first) and check the box then shows exactly expected."""
+    """Type suffix at the END of the explanation box (the box may already hold text, possibly wrapped over several lines,
+    so the cursor is moved to the end of the whole text first) and check the box then shows exactly expected."""
     assert re.fullmatch(r"[A-Za-z0-9 ]+", suffix), "Fixture must be ASCII words/digits"
     find_in_lesson(lambda v: v["field"] is not None, "explanation box on screen before the edit")
     view = focus_lesson_explanation_box()
     tap(view["field_node"])
-    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    # KEYCODE_MOVE_END only goes to the end of the CURRENT VISUAL LINE. On the CI emulator (PR #163, run 50397886872)
+    # text A wrapped as "I would check evidence first and" / "sources"; the centre tap put the cursor on line 1, MOVE_END
+    # stopped after "and", and " too" was typed there: "I would check evidence first and too sources".
+    # The box is a Compose OutlinedTextField (MainActivity.kt). In Compose foundation 1.7.x on Android, Alt+DPAD_DOWN is
+    # mapped to KeyCommand.END, which moves the cursor to the end of the whole text (setCursor(text.length)) and is always
+    # consumed by the text field. The D-pad focus interception that could move focus out of a text field ignores key
+    # events from virtual devices, and `adb shell input` injects from the virtual keyboard (device -1), so focus stays in
+    # the box. `input keycombination` exists on the CI emulator (Android 35; added in API 31). Plain DPAD_DOWN is NOT used.
+    adb("shell", "input", "keycombination", "KEYCODE_ALT_LEFT", "KEYCODE_DPAD_DOWN")
     for offset in range(0, len(suffix), 8):
         adb("shell", "input", "text", suffix[offset:offset + 8].replace(" ", "%s"))
         time.sleep(0.2)

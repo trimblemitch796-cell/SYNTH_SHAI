@@ -28,12 +28,16 @@ class EditingFakeLessonApp(base.FakeLessonApp):
 
     def __init__(self, *args, **kwargs):
         self.move_end_presses = 0
+        self.cursor_to_text_end_presses = 0
         super().__init__(*args, **kwargs)
 
     def adb(self, *args, timeout=35):
         a = list(args)
         if a[:4] == ["shell", "input", "keyevent", "KEYCODE_MOVE_END"]:
             self.move_end_presses += 1
+            return ""
+        if a[:3] == ["shell", "input", "keycombination"] and a[3:] == ["KEYCODE_ALT_LEFT", "KEYCODE_DPAD_DOWN"]:
+            self.cursor_to_text_end_presses += 1  # Alt+DPAD_DOWN = Compose KeyCommand.END: end of the whole text
             return ""
         if a[:3] == ["shell", "input", "text"] and self.focus == "lesson":
             self.feedback_box = False
@@ -95,6 +99,61 @@ class ClippedBoxFakeLessonApp(EditingFakeLessonApp):
         return super().adb(*args, timeout=timeout)
 
 
+class WrappedLineFakeLessonApp(EditingFakeLessonApp):
+    """Models the CI layout of run 50397886872 (PR #163): the explanation box wraps text A over two visual lines,
+    "I would check evidence first and" / "sources". Tapping the centre of the box puts the cursor on line 1, and
+    KEYCODE_MOVE_END moves the cursor only to the end of the CURRENT visual line (Compose KeyCommand.LINE_END), so on
+    line 1 it stops after "and". Only Alt+DPAD_DOWN (Compose KeyCommand.END) moves the cursor to the end of the whole
+    text. Typed text is inserted at the cursor."""
+
+    FIRST_LINE = "I would check evidence first and"
+
+    def __init__(self, *args, **kwargs):
+        self.cursor = 0
+        self.centre_taps = 0
+        super().__init__(*args, **kwargs)
+
+    def wraps(self):
+        return len(self.field) > len(self.FIRST_LINE) and self.field.startswith(self.FIRST_LINE)
+
+    def line_end(self):
+        if self.wraps() and self.cursor <= len(self.FIRST_LINE):
+            return len(self.FIRST_LINE)  # end of visual line 1, just after "and"
+        return len(self.field)
+
+    def adb(self, *args, timeout=35):
+        a = list(args)
+        if a[:3] == ["shell", "input", "tap"] and self.open:
+            row = int(a[4]) // 100
+            action = self.targets.get(row, (False, None))[1]
+            result = super().adb(*args, timeout=timeout)
+            if action == ("lesson-field",) and self.focus == "lesson":
+                self.centre_taps += 1
+                # Centre tap: on line 1 when the text wraps (as on the CI emulator), else inside the single line.
+                self.cursor = len(self.FIRST_LINE) // 2 if self.wraps() else len(self.field) // 2
+            elif action and action[0] != "lesson-field":
+                self.cursor = 0
+            return result
+        if a[:4] == ["shell", "input", "keyevent", "KEYCODE_MOVE_END"] and self.focus == "lesson":
+            self.move_end_presses += 1
+            self.cursor = self.line_end()
+            return ""
+        if a[:3] == ["shell", "input", "keycombination"] and self.focus == "lesson":
+            if a[3:] == ["KEYCODE_ALT_LEFT", "KEYCODE_DPAD_DOWN"]:
+                self.cursor_to_text_end_presses += 1
+                self.cursor = len(self.field)  # end of the whole text; focus stays in the box
+            return ""
+        if a[:3] == ["shell", "input", "text"] and self.focus == "lesson":
+            text = a[3].replace("%s", " ")
+            if self.drop_chars:
+                text, self.drop_chars = text[1:], self.drop_chars - 1
+            self.feedback_box = False
+            self.field = self.field[:self.cursor] + text + self.field[self.cursor:]
+            self.cursor += len(text)
+            return ""
+        return super().adb(*args, timeout=timeout)
+
+
 class PendingEditRunTest(unittest.TestCase):
     setUp, tearDown = base.FakeRunTest.setUp, base.FakeRunTest.tearDown
 
@@ -137,7 +196,9 @@ class PendingEditRunTest(unittest.TestCase):
         self.assertEqual(app.releases, 5, "three saves in lesson001_steps, then the saves of A and B")
         self.assertEqual(app.starts, 2, "two explanation saves started since the pending-edit barrier launch")
         self.assertFalse(app.token, "no release token left behind")
-        self.assertEqual(app.move_end_presses, 2, "the cursor is moved to the end before each edit")
+        self.assertEqual(app.cursor_to_text_end_presses, 2,
+                         "the cursor is moved to the end of the whole text (Alt+DPAD_DOWN) before each edit")
+        self.assertEqual(app.move_end_presses, 0, "KEYCODE_MOVE_END alone stops at the end of the current visual line")
 
 
     def test_a_box_clipped_by_the_scroll_viewport_is_scrolled_into_view_before_the_edit(self):
@@ -163,6 +224,45 @@ class PendingEditRunTest(unittest.TestCase):
             self.assertFalse(app.clipped(), "the box is unclipped after a swipe toward the end")
         finally:
             smoke.adb, smoke.time = saved_adb, saved_time
+
+    def test_a_wrapped_explanation_is_edited_at_the_end_of_the_whole_text(self):
+        app = self.run_with(WrappedLineFakeLessonApp())
+        self.assertEqual(app.field, smoke.LESSON_EXPLANATION_B)
+        self.assertEqual(app.saved_expl, smoke.LESSON_EXPLANATION_B)
+        self.assertEqual(app.cursor_to_text_end_presses, 2, "Alt+DPAD_DOWN before each edit")
+        self.assertGreaterEqual(app.centre_taps, 2)
+
+    def run_script_variant_with(self, app, old, new):
+        """Run lesson001_steps() + lesson001_pending_edit_steps() from a copy of the smoke script with `old` replaced by
+        `new`, against the fake app. The copy gets its own globals, so the fake is installed there."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertEqual(source.count(old), 1)
+        variant = dict(smoke.__dict__)
+        exec(compile(source.replace(old, new), str(SCRIPT), "exec"), variant)
+        variant.update(adb=app.adb, hierarchy=app.render, read_prefs=lambda **_: app.prefs(), history=lambda **_: LOOKUP,
+                       time=base._Clock())
+        out = io.StringIO()
+        self.before_edit_step = None
+        with contextlib.redirect_stdout(out):
+            try:
+                variant["lesson001_steps"](LOOKUP)
+                self.before_edit_step = out.getvalue()
+                variant["lesson001_pending_edit_steps"](LOOKUP)
+            finally:
+                self.output = out.getvalue()
+        return app
+
+    def test_the_wrapped_line_fake_reproduces_the_ci_failure_with_move_end_alone(self):
+        """Control: with the 9fd036b cursor step (KEYCODE_MOVE_END) the wrapped fake must fail exactly as CI did
+        (run 50397886872)."""
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_script_variant_with(
+                WrappedLineFakeLessonApp(),
+                'adb("shell", "input", "keycombination", "KEYCODE_ALT_LEFT", "KEYCODE_DPAD_DOWN")',
+                'adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")')
+        self.assertIsNotNone(self.before_edit_step, "the original lesson steps must still pass")
+        self.assertEqual(str(ctx.exception), "Explanation box shows 'I would check evidence first and too sources', "
+                                            "expected 'I would check evidence first and sources too' (edit not shown exactly)")
 
     def test_fixture_texts_extend_each_other(self):
         self.assertTrue(smoke.LESSON_EXPLANATION_A.startswith(smoke.LESSON_EXPLANATION + " "))
