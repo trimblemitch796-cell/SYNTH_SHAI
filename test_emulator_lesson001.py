@@ -157,8 +157,12 @@ class FakeLessonApp:
         return hier
 
     # --- adb
+    airplane = "1"  # global airplane_mode_on as the smoke reads it (EMU-06 follow-up: the lesson must start in airplane mode)
+
     def adb(self, *args, timeout=35):
         a = list(args)
+        if a == ["shell", "settings", "get", "global", "airplane_mode_on"]:
+            return self.airplane
         if a[:3] == ["shell", "am", "force-stop"]:
             self.start()
             return ""

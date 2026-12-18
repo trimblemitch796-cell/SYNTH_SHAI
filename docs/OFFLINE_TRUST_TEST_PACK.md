@@ -169,6 +169,21 @@ SHAI's three notes, applied in this tidy: (a) the EMU-06R2 scenario now says wha
 
 Unchanged follow-ups: exact progress strings, chat origins/draft comparisons, airplane mode before the lesson, and explanation A/B pending-edit coverage. EMU-05 (trust labels) is still NOT RUN.
 
+## 2m. EMU-06 follow-up: airplane mode before the lesson (14 Dec 2026, Muskegon, local only)
+
+The "airplane mode before the lesson" follow-up listed in 2j and 2l was looked at in the app source and in the emulator smoke script. No section 2m existed before this one, and the matrix rows (EMU-06, EMU-06R2, EMU-06R3) are unchanged because no emulator has run this change.
+
+| Question | Answer from the code (static, plus local tests) |
+|---|---|
+| Does starting Lesson 001 need a network, a permission or a connection check? | No. The manifest has no uses-permission entry (RTE-09), the app source has no connection or connectivity API (RTE-12, plus the new Lesson001OfflineTest), and the "Lesson 001" button is enabled by `!busy` and not source mode only, so it needs neither a model nor a connection. |
+| Does the lesson call a model or any endpoint? | No. All lesson text and feedback are fixed strings in Lesson001.kt; the Australian Museum source note is plain text, not fetched. |
+| What does the screen show offline? | The same as online. There is no connecting or loading state, no network-dependent text and no silent failure path: a failed save shows "Could not save on this phone — try again", which is about storage, not the network. Lesson texts and the lesson dialog are checked for connectivity words and spinner widgets. |
+| Do progress and the explanation save work offline? | They are SharedPreferences commits to app-private storage (L001-04), so they do not depend on a connection. |
+
+What was wrong with the test, not with the app: emulator_local_chat_smoke.py turned airplane mode on only after the no-model lookup and the Lesson 001 steps had finished, so the lesson ran on whatever network the emulator had. Local change: the smoke now records the emulator's airplane, Wi-Fi and mobile-data settings, turns airplane mode on (and Wi-Fi and data off) before the app is first launched, reads the setting back and stops if it is not 1, checks it again just before and just after the lesson steps (two new UI PASS lines), and restores the original settings when the script ends, pass or fail. Tests: test_emulator_lesson001_airplane.py (fake lesson app and a recording adb; no emulator).
+
+Still open: this is NOT an emulator run. Whether the CI emulator really cuts connectivity with `cmd connectivity airplane-mode enable` is not shown, and the smoke only reads the airplane_mode_on setting (it does not probe actual connectivity). Because the app holds no INTERNET permission, the lesson could not use a network in any case, so the new check strengthens the evidence rather than finding a defect. The follow-up stays open until a CI run shows the two new airplane UI PASS lines.
+
 ## 3. Route map: every way text reaches the user
 
 | # | Route | Guarded? | Evidence |
