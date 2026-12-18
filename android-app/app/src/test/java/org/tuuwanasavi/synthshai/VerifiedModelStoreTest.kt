@@ -71,4 +71,55 @@ class VerifiedModelStoreTest {
         store(dir).prepare(AtomicBoolean(false)) { data.inputStream() }
         assertTrue(other.exists()); assertFalse(File(dir, "model-import-old.part").exists())
     }
+    @Test fun securityExceptionHidesPrivatePathAndCleansPartial() = scenario { dir ->
+        try {
+            store(dir).prepare(AtomicBoolean(false)) { throw SecurityException("denied: " + dir.absolutePath) }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("Model access was denied. Select the downloaded GGUF again.", e.message)
+            assertFalse(e.message!!.contains(dir.absolutePath))
+        }
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+    @Test fun preStoppedPrepareDoesNotOpenSourceOrWritePartial() = scenario { dir ->
+        var opened = false
+        try {
+            store(dir).prepare(AtomicBoolean(true)) { opened = true; data.inputStream() }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("Stopped.", e.message)
+        }
+        assertFalse(opened)
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+    @Test fun stopDuringExistingCopyVerificationAbortsBeforeReuse() = scenario { dir ->
+        File(dir, "qwen-verified.gguf").writeBytes(data)
+        val stop = AtomicBoolean(false)
+        // Verify normal reuse first, then confirm stop=true aborts cleanly.
+        assertEquals(File(dir, "qwen-verified.gguf"), store(dir).prepare(stop) { error("Should reuse") })
+        stop.set(true)
+        var opened = false
+        try {
+            store(dir).prepare(stop) { opened = true; data.inputStream() }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("Stopped.", e.message)
+        }
+        assertFalse(opened)
+    }
+    @Test fun unrelatedPartFileIsPreservedDuringCleanup() = scenario { dir ->
+        val stale = File(dir, "model-import-123.part").apply { writeText("stale") }
+        val foreignPart = File(dir, "user-download.part").apply { writeText("keep-me") }
+        store(dir).prepare(AtomicBoolean(false)) { data.inputStream() }
+        assertFalse(stale.exists())
+        assertTrue(foreignPart.exists())
+        assertEquals("keep-me", foreignPart.readText())
+    }
+    @Test fun failedReplacementOfCorruptCopyLeavesNoPartialBehind() = scenario { dir ->
+        val ready = File(dir, "qwen-verified.gguf").apply { writeBytes(ByteArray(data.size)) }
+        val wrongBytes = ByteArray(data.size) { 7 }
+        fails { store(dir).prepare(AtomicBoolean(false)) { wrongBytes.inputStream() } }
+        assertFalse(dir.listFiles()!!.any { it.name.endsWith(".part") })
+        assertArrayEquals(ByteArray(data.size), ready.readBytes())
+    }
 }
