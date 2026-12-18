@@ -941,11 +941,32 @@ def lesson001_steps(saved_lookup):
     print("UI PASS: airplane mode was still on after the lesson steps (airplane_mode_on=1)", flush=True)
 
 
+def focus_lesson_explanation_box(swipes=6):
+    """Bring the explanation box fully into view before it is tapped for an edit. On the CI emulator the reopened lesson
+    with a saved explanation leaves the box clipped by the bottom of the scroll viewport (run 50239553243: box
+    [183,1575][897,1668], viewport ending at y=1605), so a tap on its centre lands outside the viewport, the box never gets
+    focus and the typed edit is lost. Scroll (bounded) until the box passes the same fully-visible check used before tapping
+    lesson controls, judged on a settled snapshot, and return that snapshot's view. Never taps."""
+    for attempt in range(swipes + 1):
+        root = settled_lesson_hierarchy()
+        dialog = dialog_root(root)
+        if dialog is None:
+            raise AssertionError("Lesson 001 closed unexpectedly while bringing the explanation box into view")
+        view = lesson_view(root)
+        if view["field_node"] is not None and lesson_control_fully_visible(dialog, view["field_node"]):
+            print("UI PASS: explanation box fully visible before the edit tap", flush=True)
+            return view
+        if attempt == swipes or not scroll_lesson(True, view):
+            break
+    raise AssertionError("Lesson 001 could not bring the explanation box fully into view before the edit; nothing tapped")
+
+
 def append_lesson_explanation(suffix, expected):
     """Type suffix at the END of the explanation box (the box may already hold text, so the cursor is moved to the end
     first) and check the box then shows exactly expected."""
     assert re.fullmatch(r"[A-Za-z0-9 ]+", suffix), "Fixture must be ASCII words/digits"
-    view = find_in_lesson(lambda v: v["field"] is not None, "explanation box on screen before the edit")
+    find_in_lesson(lambda v: v["field"] is not None, "explanation box on screen before the edit")
+    view = focus_lesson_explanation_box()
     tap(view["field_node"])
     adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
     for offset in range(0, len(suffix), 8):

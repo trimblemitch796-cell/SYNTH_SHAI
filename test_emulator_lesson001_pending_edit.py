@@ -7,6 +7,8 @@ The fake proves the script's logic only; it is NOT emulator evidence.
 Written and tested by Lil Sibling (Grok Bot) for Mitch.
 """
 import contextlib
+import re
+import xml.etree.ElementTree as ET
 import io
 import unittest
 
@@ -16,6 +18,7 @@ smoke = base.smoke
 SCRIPT = base.SCRIPT
 MAIN_ACTIVITY = base.LESSON_KT.with_name("MainActivity.kt")
 LOOKUP = base.LOOKUP
+APP = base.APP
 
 
 class EditingFakeLessonApp(base.FakeLessonApp):
@@ -34,6 +37,61 @@ class EditingFakeLessonApp(base.FakeLessonApp):
             return ""
         if a[:3] == ["shell", "input", "text"] and self.focus == "lesson":
             self.feedback_box = False
+        return super().adb(*args, timeout=timeout)
+
+
+class ClippedBoxFakeLessonApp(EditingFakeLessonApp):
+    """Models the CI layout of run 50239553243: once an explanation is saved, the reopened lesson leaves the explanation
+    box clipped by the bottom of the scroll viewport (box [183,1575][897,1668], viewport ending at y=1605), until the lesson
+    is scrolled to the end. A tap whose centre is outside the viewport does not focus the box, so typing is lost."""
+
+    def __init__(self, *args, **kwargs):
+        self.scrolled_to_end = False
+        self.clipped_taps = 0
+        super().__init__(*args, **kwargs)
+
+    def clipped(self):
+        return self.saved_expl is not None and not self.scrolled_to_end
+
+    def render(self):
+        hier = super().render()
+        parents = {c: p for p in hier.iter() for c in p}
+        for node in list(hier.iter("node")):
+            if node.get("class") == "android.widget.EditText" and parents[node].get("bounds") == "[50,300][1030,1700]":
+                dialog = parents[node]
+                scroll = ET.SubElement(dialog, "node", {"package": APP, "class": "android.widget.ScrollView",
+                                                        "scrollable": "true", "bounds": "[50,336][1030,1605]"})
+                for child in list(dialog):
+                    if child is not scroll and child.get("text") != smoke.LESSON_CLOSE:
+                        dialog.remove(child)
+                        scroll.append(child)
+                if self.clipped():
+                    node.set("bounds", "[50,1575][1030,1668]")
+                else:
+                    node.set("bounds", "[50,1400][1030,1493]")
+                self.field_bounds = node.get("bounds")
+        return hier
+
+    def adb(self, *args, timeout=35):
+        a = list(args)
+        if a[:3] == ["shell", "input", "swipe"]:
+            # swipe args: shell input swipe x1 y1 x2 y2 duration
+            y_start, y_end = int(a[4]), int(a[6])
+            self.scrolled_to_end = y_start > y_end  # scrolling towards the end moves content up
+            return ""
+        if a[:3] == ["shell", "input", "tap"] and self.open:
+            x, y = int(a[3]), int(a[4])
+            b = [int(v) for v in re.findall(r"-?\d+", getattr(self, "field_bounds", ""))]
+            if len(b) == 4 and b[0] <= x < b[2] and b[1] <= y < b[3]:
+                if y >= 1605:
+                    self.clipped_taps += 1  # outside the scroll viewport: the tap misses the box
+                    return ""
+                self.act(("lesson-field",))
+                return ""
+        if a[:3] == ["shell", "input", "text"] and self.focus != "lesson":
+            return ""  # typing into an unfocused box is lost, as on the emulator
+        if a[:3] == ["shell", "am", "force-stop"]:
+            self.scrolled_to_end = False
         return super().adb(*args, timeout=timeout)
 
 
@@ -80,6 +138,31 @@ class PendingEditRunTest(unittest.TestCase):
         self.assertEqual(app.starts, 2, "two explanation saves started since the pending-edit barrier launch")
         self.assertFalse(app.token, "no release token left behind")
         self.assertEqual(app.move_end_presses, 2, "the cursor is moved to the end before each edit")
+
+
+    def test_a_box_clipped_by_the_scroll_viewport_is_scrolled_into_view_before_the_edit(self):
+        app = self.run_with(ClippedBoxFakeLessonApp())
+        self.assertEqual(app.clipped_taps, 0, "the edit tap must not be sent to the clipped box")
+        self.assertEqual(app.saved_expl, smoke.LESSON_EXPLANATION_B)
+
+    def test_the_clipped_box_fake_unclips_only_when_the_swipe_scrolls_toward_the_end(self):
+        """Direction control for ClippedBoxFakeLessonApp: a swipe toward the end (scroll_lesson(True)) must unclip the
+        box, and a swipe toward the start (scroll_lesson(False)) must NOT."""
+        app = ClippedBoxFakeLessonApp()
+        app.saved_expl = smoke.LESSON_EXPLANATION_B
+        self.assertTrue(app.clipped(), "a saved explanation starts clipped in this fake")
+        saved_adb, saved_time = smoke.adb, smoke.time
+        smoke.adb, smoke.time = app.adb, base._Clock()
+        try:
+            view = {"scroll": {"bounds": "[50,336][1030,1605]"}}
+            self.assertTrue(smoke.scroll_lesson(False, view))
+            self.assertFalse(app.scrolled_to_end, "scrolling toward the start must not count as scrolled to the end")
+            self.assertTrue(app.clipped(), "the box stays clipped after a swipe toward the start")
+            self.assertTrue(smoke.scroll_lesson(True, view))
+            self.assertTrue(app.scrolled_to_end, "scrolling toward the end must count as scrolled to the end")
+            self.assertFalse(app.clipped(), "the box is unclipped after a swipe toward the end")
+        finally:
+            smoke.adb, smoke.time = saved_adb, saved_time
 
     def test_fixture_texts_extend_each_other(self):
         self.assertTrue(smoke.LESSON_EXPLANATION_A.startswith(smoke.LESSON_EXPLANATION + " "))
