@@ -154,6 +154,58 @@ class WrappedLineFakeLessonApp(EditingFakeLessonApp):
         return super().adb(*args, timeout=timeout)
 
 
+class FeedbackBelowFoldFakeLessonApp(EditingFakeLessonApp):
+    """Models the CI layout of PR #163 v3 (4dfeb6c): once text B is saved, 'Explanation saved — not reviewed', text B and
+    Save are on screen, but Save ends flush with the bottom of the scroll viewport ([215,1574][638,1605], viewport
+    [183,336][897,1605]), so the automatic-feedback label rendered directly below Save (MainActivity.kt) is below the
+    fold and missing from the hierarchy until the lesson is scrolled down. (The fake draws the viewport across its own
+    [50,…][1030,…] horizontal span, as ClippedBoxFakeLessonApp does.) Step 5's shorter text leaves the label on
+    screen, as in that CI run. The lesson is a ScrollView, as on the emulator."""
+
+    def __init__(self, *args, **kwargs):
+        self.scrolled_down = False
+        self.swipes_down = 0
+        self.label_hidden_dumps = 0
+        super().__init__(*args, **kwargs)
+
+    def label_below_fold(self):
+        return (self.feedback_box and self.field == smoke.LESSON_EXPLANATION_B
+                and self.saved_expl == smoke.LESSON_EXPLANATION_B and not self.scrolled_down)
+
+    def render(self):
+        hier = super().render()
+        parents = {c: p for p in hier.iter() for c in p}
+        hidden = self.label_below_fold()
+        for node in list(hier.iter("node")):
+            if node.get("class") == "android.widget.EditText" and parents[node].get("bounds") == "[50,300][1030,1700]":
+                dialog = parents[node]
+                scroll = ET.SubElement(dialog, "node", {"package": APP, "class": "android.widget.ScrollView",
+                                                        "scrollable": "true", "bounds": "[50,336][1030,1605]"})
+                for child in list(dialog):
+                    if child is not scroll and child.get("text") != smoke.LESSON_CLOSE:
+                        dialog.remove(child)
+                        scroll.append(child)
+            if hidden and node.get("text") == smoke.LESSON_EXPLAIN_LABEL:
+                next(p for p in hier.iter() if node in list(p)).remove(node)  # below the fold: not dumped, as in CI
+                self.label_hidden_dumps += 1
+        return hier
+
+    def adb(self, *args, timeout=35):
+        a = list(args)
+        if a[:3] == ["shell", "input", "swipe"]:
+            # swipe args: shell input swipe x1 y1 x2 y2 duration
+            y_start, y_end = int(a[4]), int(a[6])
+            if y_start > y_end:  # scrolling towards the end moves content up and reveals what is below
+                self.scrolled_down = True
+                self.swipes_down += 1
+            else:
+                self.scrolled_down = False
+            return ""
+        if a[:3] == ["shell", "am", "force-stop"]:
+            self.scrolled_down = False
+        return super().adb(*args, timeout=timeout)
+
+
 class PendingEditRunTest(unittest.TestCase):
     setUp, tearDown = base.FakeRunTest.setUp, base.FakeRunTest.tearDown
 
@@ -264,6 +316,68 @@ class PendingEditRunTest(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "Explanation box shows 'I would check evidence first and too sources', "
                                             "expected 'I would check evidence first and sources too' (edit not shown exactly)")
 
+    def test_the_feedback_label_below_the_fold_after_b_is_saved_is_scrolled_into_view(self):
+        app = self.run_with(FeedbackBelowFoldFakeLessonApp())
+        lines = [l for l in self.output.splitlines() if l.strip()]
+        self.assertTrue(any("text B saved: 'Explanation saved — not reviewed' shown with text B in the box" in l
+                            for l in lines), lines)
+        self.assertTrue(any("text B saved: the automatic-feedback label shown" in l for l in lines), lines)
+        self.assertGreater(app.label_hidden_dumps, 0, "the fake must really hide the label below the fold")
+        self.assertGreaterEqual(app.swipes_down, 1, "the label below the fold must be reached by scrolling down")
+        self.assertEqual(app.saved_expl, smoke.LESSON_EXPLANATION_B)
+        self.assertEqual(app.field, smoke.LESSON_EXPLANATION_B)
+        self.assertIn("pending-edit step left the saved chat unchanged", self.output)
+
+    def test_the_below_fold_fake_reveals_the_label_only_when_the_swipe_scrolls_down(self):
+        """Direction control: a swipe down the lesson (scroll_lesson(True)) reveals the label; a swipe up does not."""
+        app = FeedbackBelowFoldFakeLessonApp()
+        app.open, app.state, app.field = True, [2, True, 1], smoke.LESSON_EXPLANATION_B
+        app.saved_expl, app.feedback_box = smoke.LESSON_EXPLANATION_B, True
+        saved_adb, saved_time = smoke.adb, smoke.time
+        smoke.adb, smoke.time = app.adb, base._Clock()
+
+        def label_shown():
+            return smoke.LESSON_EXPLAIN_LABEL in {n.get("text") for n in app.render().iter("node")}
+
+        try:
+            self.assertFalse(label_shown(), "text B saved: the label starts below the fold")
+            view = {"scroll": {"bounds": "[183,336][897,1605]"}}
+            self.assertTrue(smoke.scroll_lesson(False, view))
+            self.assertFalse(label_shown(), "scrolling up must not reveal the label below the fold")
+            self.assertTrue(smoke.scroll_lesson(True, view))
+            self.assertTrue(label_shown(), "scrolling down must reveal the label below the fold")
+        finally:
+            smoke.adb, smoke.time = saved_adb, saved_time
+
+    CI_B_SAVED_TIMEOUT = ("Timed out: text B saved: 'Explanation saved — not reviewed' and the automatic-feedback label "
+                          "shown; visible=")
+
+    def test_the_below_fold_fake_reproduces_the_ci_timeout_on_the_unfixed_4dfeb6c_code(self):
+        """Negative control: the 4dfeb6c code (wait for 'Explanation saved' AND the label together, no scroll) must fail
+        on this layout with the same timeout CI reported."""
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_script_variant_with(FeedbackBelowFoldFakeLessonApp(),
+                                         NEW_B_SAVED_WAIT + NEW_B_SAVED_SCROLL, OLD_B_SAVED_WAIT)
+        self.assertIsNotNone(self.before_edit_step, "the original lesson steps must still pass")
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith(self.CI_B_SAVED_TIMEOUT), message)
+        visible = message[len(self.CI_B_SAVED_TIMEOUT):]
+        self.assertIn("'Explanation saved — not reviewed'", visible)
+        self.assertIn(repr(smoke.LESSON_EXPLANATION_B), visible)
+        self.assertNotIn(smoke.LESSON_EXPLAIN_LABEL, visible, "as in CI, the label is not among the visible texts")
+
+    def test_removing_the_scroll_step_fails_the_below_fold_regression(self):
+        """Mutation check: keeping the label requirement but checking it WITHOUT scrolling down must still fail."""
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_script_variant_with(
+                FeedbackBelowFoldFakeLessonApp(),
+                '    find_in_lesson(lambda v: v["explain_label"],\n',
+                '    wait_ui(lambda r: lesson_view(r).get("open") and lesson_view(r)["explain_label"],\n')
+        self.assertIsNotNone(self.before_edit_step, "the original lesson steps must still pass")
+        self.assertTrue(str(ctx.exception).startswith(
+            "Timed out: text B saved: the automatic-feedback label shown"), str(ctx.exception))
+        self.assertNotIn(smoke.LESSON_EXPLAIN_LABEL, str(ctx.exception).split("visible=", 1)[1])
+
     def test_fixture_texts_extend_each_other(self):
         self.assertTrue(smoke.LESSON_EXPLANATION_A.startswith(smoke.LESSON_EXPLANATION + " "))
         self.assertTrue(smoke.LESSON_EXPLANATION_B.startswith(smoke.LESSON_EXPLANATION_A + " "))
@@ -362,6 +476,12 @@ class PendingEditRunTest(unittest.TestCase):
         with self.assertRaises(AssertionError) as ctx:
             smoke.lesson001_pending_edit_steps(LOOKUP)
         self.assertIn("needs the saved explanation", str(ctx.exception))
+
+
+# Source snippets for the v4 negative control and mutation check (below-fold feedback label after B is saved).
+OLD_B_SAVED_WAIT = '    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"]\n                       and v["field"] == b)(lesson_view(r)),\n            "text B saved: \'Explanation saved — not reviewed\' and the automatic-feedback label shown")\n'
+NEW_B_SAVED_WAIT = '    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"]\n                       and v["field"] == b)(lesson_view(r)),\n            "text B saved: \'Explanation saved — not reviewed\' shown with text B in the box")\n'
+NEW_B_SAVED_SCROLL = '    # The automatic-feedback label is rendered directly below Save (MainActivity.kt). On the CI emulator after text B was\n    # saved (PR #163 v3, run of 4dfeb6c) Save sat at [215,1574][638,1605], flush with the bottom of the scroll viewport\n    # [183,336][897,1605], so the label was below the fold and missing from the hierarchy, although \'Explanation saved —\n    # not reviewed\' and text B were shown. Scroll down (bounded) until the label is on screen, then it is still required.\n    find_in_lesson(lambda v: v["explain_label"],\n                   "text B saved: the automatic-feedback label shown (scrolled into view if needed)")\n'
 
 
 class PendingEditStaticTest(unittest.TestCase):

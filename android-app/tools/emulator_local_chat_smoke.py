@@ -1050,9 +1050,15 @@ def lesson001_pending_edit_steps(saved_lookup):
     assert read_prefs().get("lesson001_explanation") == a, "Text B written while 'Saving…' was still shown"
     expect_save_starts(2, "Save tap for text B")
     release_lesson_save("save of text B")
-    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"] and v["explain_label"]
+    wait_ui(lambda r: (lambda v: v.get("open") and not v["saving"] and v["explanation_saved"]
                        and v["field"] == b)(lesson_view(r)),
-            "text B saved: 'Explanation saved — not reviewed' and the automatic-feedback label shown")
+            "text B saved: 'Explanation saved — not reviewed' shown with text B in the box")
+    # The automatic-feedback label is rendered directly below Save (MainActivity.kt). On the CI emulator after text B was
+    # saved (PR #163 v3, run of 4dfeb6c) Save sat at [215,1574][638,1605], flush with the bottom of the scroll viewport
+    # [183,336][897,1605], so the label was below the fold and missing from the hierarchy, although 'Explanation saved —
+    # not reviewed' and text B were shown. Scroll down (bounded) until the label is on screen, then it is still required.
+    find_in_lesson(lambda v: v["explain_label"],
+                   "text B saved: the automatic-feedback label shown (scrolled into view if needed)")
     stored = read_prefs().get("lesson001_explanation")
     if stored != b:
         raise AssertionError(f"Stored explanation is {stored!r}, expected text B {b!r}")
