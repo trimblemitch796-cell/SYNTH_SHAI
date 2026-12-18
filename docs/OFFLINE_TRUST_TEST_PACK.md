@@ -184,6 +184,15 @@ What was wrong with the test, not with the app: emulator_local_chat_smoke.py tur
 
 Still open: this is NOT an emulator run. Whether the CI emulator really cuts connectivity with `cmd connectivity airplane-mode enable` is not shown, and the smoke only reads the airplane_mode_on setting (it does not probe actual connectivity). Because the app holds no INTERNET permission, the lesson could not use a network in any case, so the new check strengthens the evidence rather than finding a defect. The follow-up stays open until a CI run shows the two new airplane UI PASS lines.
 
+## 2n. EMU-06 follow-ups after #141 and #144 (14 Dec 2026, status note by Lil Sibling, local only)
+
+Status note by Lil Sibling (Grok Bot) for Mitch. It records two later merges; the historical "still open" lists in 2j and 2l are left as written for their dates.
+
+- **Settle check (#141, Muskegon, merged 7683baa).** `tap_lesson_control`, and `tap_disabled_lesson_control` when it takes its own snapshot, wait for two consecutive UI dumps that agree on every lesson node's label, bounds, enabled and clickable values before choosing and tapping. A layout that never settles stops the smoke without a tap. Tests: `test_emulator_lesson001_settle.py` (12). Python and script only; not yet run on an emulator.
+- **Exact progress strings (#144, merged 0d8182c).** `lesson_progress()` now also requires the stored `lesson001` value to equal what `Lesson001.encode` writes for the decoded values, so non-canonical spellings such as leading zeros, negative zero and non-ASCII digits fail. Tests: two new checks in `test_emulator_lesson001.py`. Python only; not yet run on an emulator.
+
+Follow-ups still open: chat origins/draft comparisons, airplane mode before the lesson (local smoke change in 2m, still waiting for a CI emulator run), and explanation A/B pending-edit coverage. EMU-05 (trust labels) is still NOT RUN. No matrix row changes status from these merges, because neither has an emulator run yet.
+
 ## 3. Route map: every way text reaches the user
 
 | # | Route | Guarded? | Evidence |
