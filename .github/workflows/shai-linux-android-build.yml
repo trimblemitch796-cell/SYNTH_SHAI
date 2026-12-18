@@ -7,10 +7,12 @@ on:
       - 'review/**'
     paths:
       - 'android-app/**'
+      - 'shai_persona/**'
       - '.github/workflows/shai-linux-android-build.yml'
   pull_request:
     paths:
       - 'android-app/**'
+      - 'shai_persona/**'
       - '.github/workflows/shai-linux-android-build.yml'
   workflow_dispatch:
 

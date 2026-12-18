@@ -9,6 +9,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -138,12 +141,37 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
         val hash = context.assets.open("source_reader/$name.sha256").bufferedReader().use { it.readText() }
         return SourceReader.verify(name, bytes, hash)
     }
+    // Shared SHAI persona (shai_persona/SHAI_PERSONA.txt, copied into the assets at build time). Read on demand, like source.
+    fun readPersona(): String =
+        ShaiPersona.render(context.assets.open(ShaiPersona.ASSET_PATH).use { it.readBytes() }.decodeToString(throwOnInvalidSequence = true))
+    // "Speak reply": off by default. Android's built-in text-to-speech reads only replies OutputGuard ALLOWED (ReplySpeech).
+    var speakOn by remember { mutableStateOf(ReplySpeech.safeFlag { prefs.getBoolean("speak_reply", false) }) }
     val ready = model != null
     var status by remember { mutableStateOf(previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file") }
     var busy by remember { mutableStateOf(false) }
     val stop = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
+    // A speech notice means the speaker gave up: show it, and show the toggle as OFF (its real state). Turning it on
+    // again is the retry (a fresh engine, nothing old queued).
+    // speechNotice keeps a speech notice that arrives during work, so "Model ready" or "Chat cleared" cannot hide it (Hope R3).
+    var speechNotice by remember { mutableStateOf<String?>(null) }
+    val speaker = remember { TtsReplySpeaker(context) { message -> speechNotice = message; status = message; speakOn = false; prefs.edit().putBoolean("speak_reply", false).apply() } }
+    // Speech stops and pending playback is dropped when the app leaves the screen (pause or stop); replies that finish
+    // while paused are never spoken (ReplySpeech.mayAutoSpeak). The engine is shut down when the screen is disposed.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val screenPaused = remember { AtomicBoolean(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> { screenPaused.set(true); speaker.stop() }
+                Lifecycle.Event.ON_RESUME -> screenPaused.set(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); speaker.shutdown() }
+    }
     var draft by remember { mutableStateOf(prefs.getString("chat_draft", "").orEmpty().take(1000)) }
     val view = LocalView.current
     // Android honors this only while this view is visible. No wake-lock permission,
@@ -154,21 +182,24 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
     }
     val listState = rememberLazyListState()
     // Errors: a fixed friendly message plus a local error code on screen; the detail goes to the local log only.
+    // The app's ONE logcat call. Callers pass only a local code and exception class names, never a message or text.
+    fun logLocal(line: String) { android.util.Log.w("SYNTH_SHAI", line) }
     fun showError(error: UserError, e: Throwable) {
         status = error.status
         // Logcat only (no app log file exists). Every build logs only the error code and exception class (debug builds
         // also the cause's class). No exception message, prompt or model text is ever logged (round 4).
-        android.util.Log.w("SYNTH_SHAI", ErrorReport.logLine(error, e, BuildConfig.DEBUG))
+        logLocal(ErrorReport.logLine(error, e, BuildConfig.DEBUG))
     }
     fun runWork(label: String, work: suspend () -> Unit) {
         if (busy) return
         busy = true
         stop.set(false)
+        speechNotice = null
         status = label
         scope.launch {
             try {
                 work()
-                status = if (stop.get()) "Stopped" else "Model ready"
+                status = ReplySpeech.statusAfterWork(stop.get(), speechNotice)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: OutOfMemoryError) {
@@ -230,15 +261,25 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
         if (!ready) { if (!sourceMode) status = noModelHint; return }
         val selected = model ?: return
         val sourceLabel = if (sourceMode) "${SourceReader.files[sourceIndex]} section ${sourcePage + 1}" else null
+        val persona = try {
+            readPersona()
+        } catch (e: Exception) {
+            // Fail closed: never fall back to an unreviewed prompt.
+            status = "Persona unavailable; no answer generated."
+            return
+        }
         val prompt = if (sourceMode) {
             try {
-                SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed)
+                SourceReader.prompt(SourceReader.files[sourceIndex], sourcePage, readSource(), typed, persona)
+            } catch (e: SourceReader.QuestionTooLong) {
+                status = "This question is too long for the phone model with source. Please shorten it."
+                return
             } catch (e: Exception) {
                 showError(ErrorReport.forSource(e), e)
                 return
             }
         } else buildString {
-            append("<|im_start|>system\nYou are SHAI, a helpful offline text companion.<|im_end|>\n")
+            append("<|im_start|>system\n").append(persona).append("<|im_end|>\n")
             fun turn(role: String, text: String) {
                 append("<|im_start|>").append(role).append('\n')
                 append(text.replace("<|", "< |")).append("<|im_end|>\n")
@@ -264,6 +305,12 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                 // Every generated reply passes the fail-closed output guard before display or storage.
                 // A held reply is replaced by a 144 HOLD notice; the raw text is never shown or saved.
                 val shown = OutputGuard.displayGuarded(response, sourceLabel)
+                // Re-guards, then speaks only an ALLOWED reply, only in the foreground; a held reply stays silent. Speech is
+                // optional: offerSafely turns any failure into "no speech", so the reply below is still added and saved.
+                val foreground = ReplySpeech.mayAutoSpeak(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), screenPaused.get())
+                val spoken = ReplySpeech.offerSafely(shown, sourceLabel, speakOn, speaker, foreground,
+                    onFailure = { e -> logLocal("SPEECH-OFFER-01 " + e.javaClass.simpleName) })
+                speechNotice = ReplySpeech.noticeAfterOffer(spoken, speechNotice)
                 messages.add(ChatLine(nextId++, if (sourceLabel == null) typed else "[Source: $sourceLabel] $typed", true, LineOrigin.USER, "U"))
                 messages.add(ChatLine(nextId++, shown.text, false, if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL,
                     if (shown.held) "H:${shown.reason}/${shown.rule}" else "M"))
@@ -308,8 +355,8 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!busy) Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Select GGUF") }
-                if (busy) Button(onClick = { stop.set(true) }) { Text("Stop") }
-                if (!busy && messages.isNotEmpty()) Button(onClick = { messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = "Chat cleared" }) { Text("Clear chat") }
+                if (busy) Button(onClick = { stop.set(true); speaker.stop() }) { Text("Stop") }
+                if (!busy && messages.isNotEmpty()) Button(onClick = { speechNotice = null; speaker.stop(); messages.clear(); draft = ""; prefs.edit().remove("chat_history").remove("chat_origins").remove("chat_draft").commit(); status = speechNotice ?: "Chat cleared" }) { Text("Clear chat") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(enabled = !busy, onClick = { sourceMode = !sourceMode }) {
@@ -321,6 +368,12 @@ private fun ShaiOfflineScreen(lessonSaveBarrier: Lesson001SaveBarrier? = null) {
                     catch (e: Exception) { status = "Source unavailable; no answer generated." }
                 }) { Text("Choose section") }
             }
+            TextButton(onClick = {
+                speakOn = !speakOn
+                prefs.edit().putBoolean("speak_reply", speakOn).apply()
+                if (!speakOn) speaker.stop() else speaker.retry()
+            }) { Text(if (speakOn) "Speak reply: ON" else "Speak reply: OFF") }
+            Text(ReplySpeech.ACCURACY_NOTE, style = MaterialTheme.typography.labelSmall, color = secondaryText)
             if (sourceMode) Text(
                 "${SourceReader.files[sourceIndex]} · section ${sourcePage + 1} · read-only · question ≤300 characters. Previous chat is excluded.",
                 style = MaterialTheme.typography.labelSmall

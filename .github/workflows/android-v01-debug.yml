@@ -7,10 +7,12 @@ on:
       - research/android-qwen-v031-load-diagnostics
     paths:
       - 'android-app/**'
+      - 'shai_persona/**'
       - '.github/workflows/android-v01-debug.yml'
   pull_request:
     paths:
       - 'android-app/**'
+      - 'shai_persona/**'
       - '.github/workflows/android-v01-debug.yml'
 
 permissions:

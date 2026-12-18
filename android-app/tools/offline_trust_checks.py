@@ -22,7 +22,9 @@ KNOWN_DYNAMIC_STATUS = {
     "error.status",  # showError(): fixed friendly text + local error code from ErrorReport.kt (RTE-04 fix)
     'if (stop.get()) "Stopped" else showError(ErrorReport.forWork(e, label.startsWith("Preparing")), e)',
     'previousGenerationExit(context, prefs) ?: if (ready) "Model ready" else "Select the Qwen2.5-0.5B-Instruct Q4_K_M file"',
-    'if (stop.get()) "Stopped" else "Model ready"',
+    # ReplySpeech.statusAfterWork: a speech notice (only OfflineSpeaker's fixed notices or ReplySpeech.CHECK_TIMED_OUT_NOTICE,
+    # pinned by test_shai_persona.py) else the fixed "Stopped" / "Model ready".
+    "ReplySpeech.statusAfterWork(stop.get(), speechNotice)",
     "label",  # runWork(label): callers pass fixed strings such as "Generating on this phone…"
 }
 

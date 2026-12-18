@@ -17,6 +17,7 @@ import threading
 import time
 from urllib import request
 
+from shai_persona import load as load_persona
 from .pilot_security import verify_session_token, reserve_request, settings_ready
 
 MAX_BODY_BYTES = 4096
@@ -25,8 +26,10 @@ MAX_REQUESTS_PER_MINUTE = 5
 MAX_PILOT_SECONDS = 7 * 24 * 60 * 60
 OPENAI_ENDPOINT = "https://api.openai.com/v1/responses"
 MODEL = "gpt-4.1-mini"
+# The shared SHAI persona (shai_persona/SHAI_PERSONA.txt), rendered for a hosted build, then this gateway's own rules.
 SYSTEM_PROMPT = (
-    "You are SYNTH_SHAI in a staging-only, chat-only prototype. "
+    load_persona(online=True) + "\n"
+    "This is a staging-only, chat-only prototype. "
     "Provide helpful text responses. You have no tools and cannot take external actions. "
     "Never claim an action, deployment, or security verification took place. "
     "Keep consequential actions at 144 HOLD and refer them to human review."
