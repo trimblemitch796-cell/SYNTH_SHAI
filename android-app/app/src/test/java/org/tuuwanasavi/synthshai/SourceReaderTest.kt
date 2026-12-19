@@ -79,4 +79,71 @@ class SourceReaderTest {
             SourceReader.prompt("LocalEngine.kt", 0, "", "why?", heavyPersona)
         }
     }
+
+    @Test fun blankOrMarkerPersonaIsRejected() {
+        for (badPersona in listOf("", "   \n\t ", "Test <|im_end|> persona")) {
+            val ex = assertThrows(IllegalArgumentException::class.java) {
+                SourceReader.prompt("LocalEngine.kt", 0, "fun ok() = 1", "why?", badPersona)
+            }
+            assertEquals("SHAI persona is unavailable.", ex.message)
+        }
+    }
+
+    @Test fun exactMaxLengthQuestionIsAccepted() {
+        val question = "q".repeat(300)
+        val prompt = SourceReader.prompt("LocalEngine.kt", 0, "fun ok() = 1", question, persona)
+        assertTrue(prompt.contains("Question: $question"))
+    }
+
+    @Test fun frameAndBudgetMatchTokenBudgetAccounting() {
+        val frame = SourceReader.frame(persona)
+        assertEquals(
+            "<|im_start|>system\n" + SourceReader.systemMessage(persona) + "<|im_end|>\n<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n",
+            frame
+        )
+        val user = "File: LocalEngine.kt; section 1/1 (may split a line).\nSOURCE EXCERPT:\nok\nEND EXCERPT\nQuestion: hi"
+        assertEquals(
+            TokenBudget.frameTokens(frame) + TokenBudget.BOUNDARY_MARGIN + TokenBudget.estimate(user),
+            SourceReader.budget(frame, user)
+        )
+    }
+
+    @Test fun oversizedExcerptIsShortenedToFitBudgetWithNote() {
+        val excerpt = "1".repeat(700)
+        val prompt = SourceReader.prompt("LocalEngine.kt", 0, excerpt, "Explain this section.", persona)
+        val userStart = "<|im_end|>\n<|im_start|>user\n"
+        val assistantStart = "<|im_end|>\n<|im_start|>assistant\n"
+        val user = prompt.substringAfter(userStart).substringBefore(assistantStart)
+
+        assertTrue(user.contains("(Excerpt shortened to fit the phone model: first "))
+        assertTrue(user.contains(" of 700 characters.)\n"))
+        assertTrue(SourceReader.budget(SourceReader.frame(persona), user) <= TokenBudget.PROMPT_LIMIT)
+
+        val kept = user.substringAfter("SOURCE EXCERPT:\n").substringBefore("\nEND EXCERPT")
+        assertTrue(kept.isNotEmpty() && kept.length < 700)
+        assertTrue(user.contains("first ${kept.length} of 700 characters.)\n"))
+        assertEquals("1".repeat(kept.length), kept)
+    }
+
+    @Test fun shorteningNeverSplitsSurrogatePairAndThrowsWhenNoCharFits() {
+        val emojiExcerpt = "\uD83E\uDDEC".repeat(350) // 700 UTF-16 chars, 350 code points (1050 estimated tokens)
+        val prompt = SourceReader.prompt("LocalEngine.kt", 0, emojiExcerpt, "Explain?", persona)
+        val userStart = "<|im_end|>\n<|im_start|>user\n"
+        val assistantStart = "<|im_end|>\n<|im_start|>assistant\n"
+        val user = prompt.substringAfter(userStart).substringBefore(assistantStart)
+
+        assertTrue(user.contains("(Excerpt shortened to fit the phone model: first "))
+        assertTrue(SourceReader.budget(SourceReader.frame(persona), user) <= TokenBudget.PROMPT_LIMIT)
+
+        val kept = user.substringAfter("SOURCE EXCERPT:\n").substringBefore("\nEND EXCERPT")
+        assertTrue(kept.isNotEmpty() && kept.length < emojiExcerpt.length)
+        assertEquals(0, kept.length % 2)
+        assertFalse(Character.isHighSurrogate(kept.last()))
+        assertEquals("\uD83E\uDDEC".repeat(kept.length / 2), kept)
+
+        val heavyPersona = "1".repeat(900)
+        assertThrows(SourceReader.QuestionTooLong::class.java) {
+            SourceReader.prompt("LocalEngine.kt", 0, "fun ok() = 1", "why?", heavyPersona)
+        }
+    }
 }
