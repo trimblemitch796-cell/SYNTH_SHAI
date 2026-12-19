@@ -122,4 +122,112 @@ class VerifiedModelStoreTest {
         assertFalse(dir.listFiles()!!.any { it.name.endsWith(".part") })
         assertArrayEquals(ByteArray(data.size), ready.readBytes())
     }
+
+    @Test fun freeSpaceBoundaryRejectsOneByteShortAndAcceptsExactMinimum() = scenario { dir ->
+        val exactMin = data.size.toLong() + 32L
+        var opened = false
+        try {
+            store(dir, exactMin - 1L).prepare(AtomicBoolean(false)) { opened = true; data.inputStream() }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals(
+                "Not enough free storage for a private model copy. Free at least 525 MB, then try again. The original download is unchanged.",
+                e.message
+            )
+        }
+        assertFalse(opened)
+        assertTrue(dir.listFiles()!!.isEmpty())
+
+        val ready = store(dir, exactMin).prepare(AtomicBoolean(false)) { data.inputStream() }
+        assertArrayEquals(data, ready.readBytes())
+    }
+
+    @Test fun missingDirectoryIsCreatedAndFileAsDirectoryFailsClosed() = scenario { dir ->
+        val nested = File(dir, "nested/private-models")
+        assertFalse(nested.exists())
+        val ready = store(nested).prepare(AtomicBoolean(false)) { data.inputStream() }
+        assertTrue(nested.isDirectory)
+        assertArrayEquals(data, ready.readBytes())
+
+        val notADir = File(dir, "regular-file").apply { writeText("occupies path") }
+        var opened = false
+        try {
+            store(notADir).prepare(AtomicBoolean(false)) { opened = true; data.inputStream() }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("Cannot prepare private model storage.", e.message)
+        }
+        assertFalse(opened)
+    }
+
+    @Test fun zeroByteReadChunksAreSkippedWithoutCorruptingHash() = scenario { dir ->
+        val ready = store(dir).prepare(AtomicBoolean(false)) {
+            object : InputStream() {
+                private var offset = 0
+                private var step = 0
+                override fun read(): Int = if (offset < data.size) data[offset++].toInt() and 0xff else -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (offset >= data.size) return -1
+                    step++
+                    if (step % 2 == 1) return 0
+                    val take = minOf(5, data.size - offset, len)
+                    System.arraycopy(data, offset, b, off, take)
+                    offset += take
+                    return take
+                }
+            }
+        }
+        assertArrayEquals(data, ready.readBytes())
+        assertFalse(dir.listFiles()!!.any { it.name.endsWith(".part") })
+    }
+
+    @Test fun stopAfterFinalByteAbortsBeforeAtomicPromotion() = scenario { dir ->
+        val stop = AtomicBoolean(false)
+        try {
+            store(dir).prepare(stop) {
+                object : InputStream() {
+                    private var sent = false
+                    override fun read(): Int = -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!sent) {
+                            sent = true
+                            System.arraycopy(data, 0, b, off, data.size)
+                            return data.size
+                        }
+                        stop.set(true)
+                        return -1
+                    }
+                }
+            }
+            fail("Expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("Stopped.", e.message)
+        }
+        assertFalse(File(dir, "qwen-verified.gguf").exists())
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun exactSizeAndHashErrorMessagesAndWrongSizeExistingCopyReplaced() = scenario { dir ->
+        try {
+            store(dir).prepare(AtomicBoolean(false)) { (data + byteArrayOf(1)).inputStream() }
+            fail("Expected failure")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("Model size does not match the required Qwen GGUF.", e.message)
+        }
+        assertTrue(dir.listFiles()!!.isEmpty())
+
+        for (bad in listOf(data.copyOf(data.size - 1), ByteArray(data.size) { 3 })) {
+            try {
+                store(dir).prepare(AtomicBoolean(false)) { bad.inputStream() }
+                fail("Expected failure")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("Model verification failed. Select the official Qwen Q4_K_M GGUF.", e.message)
+            }
+            assertTrue(dir.listFiles()!!.isEmpty())
+        }
+
+        File(dir, "qwen-verified.gguf").writeBytes(data.copyOf(data.size - 2))
+        val ready = store(dir).prepare(AtomicBoolean(false)) { data.inputStream() }
+        assertArrayEquals(data, ready.readBytes())
+    }
 }
