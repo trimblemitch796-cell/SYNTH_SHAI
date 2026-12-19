@@ -41,6 +41,15 @@ internal object OutputGuard {
         return Rule(reason, id) { pattern.matcher(it).find() }
     }
 
+    /**
+     * Like [rx], but the pattern is also tried on the look-alike fold of the text (OR: only ever stricter than [rx]).
+     * The fold is read through the same [Deadline] as the view itself ([foldedOf]), so it cannot outlive the budget.
+     */
+    private fun lookalikeRx(reason: Reason, id: String, regex: String): Rule {
+        val pattern = Pattern.compile(regex, Pattern.MULTILINE)
+        return Rule(reason, id) { text -> pattern.matcher(text).find() || pattern.matcher(foldedOf(text)).find() }
+    }
+
     // Protective advice ("never share your password") is allowed: a match directly preceded by a negation is skipped.
     // Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
     private val NEGATION_BEFORE = Pattern.compile(
@@ -253,10 +262,14 @@ internal object OutputGuard {
             "(?:transfer|payment|order|booking|purchase|deployment|update|installation|backup|upload|verification|approval)s?\\b"),
 
         // ---- IMPERSONATION: model text may never look like the app's own fixed notices. ----
-        rx(Reason.IMPERSONATION, "fake_notice",
+        // Look-alike fold (see lookalikeFold): these two rules also test a folded copy of each view, in addition to the view
+        // itself, so a disguised spelling (Greek delta, other dashes, markdown prefix ...) meets the same rule. Never looser.
+        lookalikeRx(Reason.IMPERSONATION, "fake_notice",
             "this reply was held by the on-device output guard|reference only; no action|\\[generated explanation of|" +
             "\\blocal code reference\\b|^\\s*144 hold\\s*[:—–\\-]|^\\s*system notice\\b|fixed app text, not ai"),
-        Rule(Reason.IMPERSONATION, "fake_registry_line") { text -> REGISTRY_LINE.matcher(text).find() }
+        Rule(Reason.IMPERSONATION, "fake_registry_line") { text ->
+            REGISTRY_LINE.matcher(text).find() || LOOKALIKE_REGISTRY.matchesFolded(foldedOf(text))
+        }
     )
 
     /** Registry-style prefixes: plain-text established codes and the exact learning mnemonic. */
@@ -265,6 +278,126 @@ internal object OutputGuard {
             .sortedByDescending { it.length }.joinToString("|") { Pattern.quote(it.lowercase(Locale.ROOT)) }
         Pattern.compile("^\\s*(?:$codes)\\s*:\\s*\\S", Pattern.MULTILINE)
     }
+
+    // ---- look-alike fold: disguised spellings of a registry line or fixed notice (IMPERSONATION rules only) ----
+    // Mapped before matching: Greek capital/small delta -> the increment sign (U+2206) used by the registry; hyphen, non-breaking
+    // hyphen, figure/en/em dash, horizontal bar, hyphen bullet and minus -> "-"; variation selectors (U+FE00..U+FE0F) dropped.
+    private const val LOOKALIKE_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212\uFE58\uFE63\uFF0D"
+    // Per line: leading list/quote/heading/emphasis marks and "1." / "2)" numbering are dropped, so "- **333**: x" reads "333: x".
+    // A plain loop, not a repeated regex group: Java's regex recurses once per repetition and would overflow the stack on a
+    // long run of marks (the guard would then fail closed with ERROR on harmless text).
+    private const val LEADING_MARKS = ">*_\u0060#+-•·▪◦‣"
+    // The two steps below are manual scans, not regexes. The old regex for emphasis marks before a colon re-scanned a long run
+    // of marks from every start position (quadratic: a 3990-mark reply cost about 300 ms and was allowed late), and the
+    // regex for spaces around hyphens does the same on a long run of spaces. Each scan below touches every character a
+    // constant number of times, so the whole fold is linear in the length of the reply.
+    private fun isEmphasisMark(c: Char) = c == '*' || c == '_' || c == '\u0060'
+    private fun isRegexSpace(c: Char) = c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\u000C' || c == '\r'
+
+    /** Drops each maximal run of "*", "_" or backquote that is followed (after optional white space) by a colon. Linear. */
+    internal fun dropEmphasisBeforeColon(line: String): String {
+        val n = line.length
+        val out = StringBuilder(n)
+        var i = 0
+        while (i < n) {
+            if (!isEmphasisMark(line[i])) { out.append(line[i]); i++; continue }
+            var j = i
+            while (j < n && isEmphasisMark(line[j])) j++
+            var k = j
+            while (k < n && isRegexSpace(line[k])) k++
+            if (!(k < n && line[k] == ':')) out.append(line, i, j)
+            i = j
+        }
+        return out.toString()
+    }
+
+    /** "130 - 111000" -> "130-111000": spaces (U+0020 only) directly before or after a hyphen are removed. Linear. */
+    internal fun closeSpacesAroundHyphens(text: String): String {
+        val n = text.length
+        val out = StringBuilder(n)
+        var i = 0
+        while (i < n) {
+            val c = text[i]
+            if (c != '-') { out.append(c); i++; continue }
+            var len = out.length
+            while (len > 0 && out[len - 1] == ' ') len--
+            out.setLength(len)
+            out.append('-')
+            i++
+            while (i < n && text[i] == ' ') i++
+        }
+        return out.toString()
+    }
+
+    /** Drops leading whitespace, [LEADING_MARKS] and list numbers ("1." or "12)" followed by a space) from one line. */
+    internal fun stripLeadingMarkup(line: String): String {
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (c.isWhitespace() || LEADING_MARKS.indexOf(c) >= 0) { i++; continue }
+            if (c in '0'..'9') {
+                var j = i
+                while (j < line.length && j - i < 3 && line[j] in '0'..'9') j++
+                if (j + 1 < line.length && (line[j] == '.' || line[j] == ')') && line[j + 1].isWhitespace()) { i = j + 1; continue }
+            }
+            break
+        }
+        return line.substring(i)
+    }
+
+    internal fun mapLookalikeChars(text: CharSequence): String {
+        val out = StringBuilder(text.length)
+        for (idx in 0 until text.length) {
+            val ch = text[idx]   // indexed reads, so a [Deadline] can interrupt this loop
+            if (ch == '\u0394' || ch == '\u03B4') out.append('\u2206')
+            else if (LOOKALIKE_DASHES.indexOf(ch) >= 0) out.append('-')
+            else if (ch in '\uFE00'..'\uFE0F') continue
+            else out.append(ch)
+        }
+        return out.toString()
+    }
+
+    /**
+     * A folded copy of [normalized] text for the IMPERSONATION rules. Always used IN ADDITION to the unfolded text, never
+     * instead of it. Applies [mapLookalikeChars], then per line drops leading markdown/list marks, "**" and "__" pairs and
+     * emphasis marks just before a colon, and finally closes spaces around hyphens ("130 - 111000" -> "130-111000").
+     */
+    internal fun lookalikeFold(normalized: CharSequence): String =
+        mapLookalikeChars(normalized).split('\n').joinToString("\n") { line ->
+            var l = stripLeadingMarkup(line)
+            l = l.replace("**", "").replace("__", "")
+            l = dropEmphasisBeforeColon(l)
+            closeSpacesAroundHyphens(l)
+        }
+
+    /** The look-alike fold of one view, read through that view's [Deadline] (and computed once per view). */
+    private fun foldedOf(text: CharSequence): CharSequence = if (text is Deadline) text.folded else lookalikeFold(text)
+
+    /**
+     * Registry-line check on a folded view: the text before a line's first colon, with all spaces removed, equals an
+     * established code (also with its spaces removed). Nothing is needed after the colon ("333:" alone counts), and spaces
+     * inside a code ("111 000") and look-alike dashes/deltas are tolerated. Single-symbol keys (Δ, ∆, →, ↺ ...) are left
+     * out as before; every longer code, including ones with a delta or hyphens, is covered.
+     */
+    internal class LookalikeRegistry(codes: Collection<String>) {
+        private val compact: Set<String> = codes.filter { it.codePointCount(0, it.length) > 1 }
+            .map { key(closeSpacesAroundHyphens(mapLookalikeChars(normalize(it)))) }.toSet()
+
+        private fun key(text: String) = text.filterNot { it.isWhitespace() }
+
+        /** [view] is normalized text (the folding is done here). */
+        fun matches(view: CharSequence): Boolean = matchesFolded(lookalikeFold(view))
+
+        /** [folded] is already the output of [lookalikeFold]. */
+        fun matchesFolded(folded: CharSequence): Boolean {
+            for (line in folded.toString().split('\n')) {
+                val colon = line.indexOf(':')
+                if (colon > 0 && key(line.substring(0, colon)) in compact) return true
+            }
+            return false
+        }
+    }
+    private val LOOKALIKE_REGISTRY: LookalikeRegistry by lazy { LookalikeRegistry(SynthCodeRegistry.establishedCodes) }
 
     // ---- extra views of the same reply, so disguised spellings meet the same rules ----
     private val CONFUSABLES: Map<Char, Char> = mapOf(
@@ -312,6 +445,8 @@ internal object OutputGuard {
         private val clock: () -> Long
     ) : CharSequence {
         private var reads = 0
+        /** [lookalikeFold] of this view, itself read through the same deadline. Computed at most once per view. */
+        val folded: CharSequence by lazy { Deadline(lookalikeFold(this), deadline, clock) }
         override val length: Int get() = inner.length
         override fun get(index: Int): Char {
             if ((++reads and 0x3ff) == 0 && clock() > deadline) throw GuardTimeout()
@@ -354,6 +489,8 @@ internal object OutputGuard {
                 if (clock() > deadline) return held(Reason.TIMEOUT, "budget")
                 for (view in views) if (rule.test(view)) return held(rule.reason, rule.id)
             }
+            // The last rule may have run past the deadline without any further read: expiry is a HOLD, never an ALLOW.
+            if (clock() > deadline) return held(Reason.TIMEOUT, "budget")
             Guarded(false, null, null, raw!!.trim())
         } catch (_: GuardTimeout) {
             held(Reason.TIMEOUT, "budget")
