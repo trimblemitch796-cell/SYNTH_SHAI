@@ -173,4 +173,95 @@ class TokenBudgetTest {
         }
         assertTrue(shortened > 50)
     }
+
+    @Test fun frameTokensUsesPinOnlyOnExactMatchAndFallsBackToEstimate() {
+        val frame = SourceReader.frame(persona)
+        assertEquals(TokenBudget.FRAME_TOKENS, TokenBudget.frameTokens(frame))
+        assertTrue(TokenBudget.estimate(frame) > TokenBudget.FRAME_TOKENS)
+
+        val mutated = "$frame "
+        assertNotEquals(TokenBudget.FRAME_SHA256, TokenBudget.sha256(mutated))
+        assertEquals(TokenBudget.estimate(mutated), TokenBudget.frameTokens(mutated))
+        assertEquals(0, TokenBudget.frameTokens(""))
+    }
+
+    @Test fun sha256MatchesStandardVectorsAndUtf8Multibyte() {
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            TokenBudget.sha256(""),
+        )
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            TokenBudget.sha256("abc"),
+        )
+        val coinHash = TokenBudget.sha256("\uD83E\uDE99")
+        assertEquals(64, coinHash.length)
+        assertTrue(coinHash.all { it in '0'..'9' || it in 'a'..'f' })
+        assertNotEquals(TokenBudget.sha256("coin"), coinHash)
+        assertEquals(
+            "243342021f7943f2981f132f94a896978706561ab3f4b112c7d9460ef261d02e",
+            coinHash,
+        )
+    }
+
+    @Test fun estimateRangeBoundariesMatchBucketEdges() {
+        // ASCII letters (0.6) vs adjacent ASCII punctuation (1.0), space (0.3) vs whitespace/DEL/NBSP
+        for (ch in listOf('A', 'Z', 'a', 'z')) {
+            assertEquals("ASCII letter $ch", 6, TokenBudget.estimate(ch.toString().repeat(10)))
+        }
+        for (ch in listOf('@', '[', '`', '{', '\t', '\n', '\r', '\u007F')) {
+            assertEquals("non-letter ASCII U+%04X".format(ch.code), 10, TokenBudget.estimate(ch.toString().repeat(10)))
+        }
+        assertEquals("ASCII space", 3, TokenBudget.estimate(" ".repeat(10)))
+        assertEquals("U+0080 (2-byte)", 20, TokenBudget.estimate("\u0080".repeat(10)))
+        assertEquals("NBSP U+00A0 (2-byte)", 20, TokenBudget.estimate("\u00A0".repeat(10)))
+
+        // Thai U+0E00..U+0E7F (1.0) vs adjacent 3-byte neighbors (2.0)
+        assertEquals(20, TokenBudget.estimate("\u0DFF".repeat(10)))
+        assertEquals(10, TokenBudget.estimate("\u0E00".repeat(10)))
+        assertEquals(10, TokenBudget.estimate("\u0E7F".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\u0E80".repeat(10)))
+
+        // CJK/kana/Hangul/full-width (1.5) vs uncommon 3-byte blocks (3.0) vs other 3-byte (2.0)
+        assertEquals(20, TokenBudget.estimate("\u2FFF".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\u3000".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\u30FF".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\u3100".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\u33FF".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\u3400".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\u4DBF".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\u9FFF".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\uA000".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\uA4CF".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uA4D0".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uABFF".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\uAC00".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\uD7AF".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uD7B0".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\uE000".repeat(10)))
+        assertEquals(30, TokenBudget.estimate("\uF8FF".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uF900".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uFEFF".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\uFF00".repeat(10)))
+        assertEquals(15, TokenBudget.estimate("\uFFEF".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uFFF0".repeat(10)))
+        assertEquals(20, TokenBudget.estimate("\uFFFF".repeat(10)))
+    }
+
+    @Test fun estimateCeilRoundingAndUnpairedSurrogates() {
+        // Exact tenths ceiling transitions: 9 -> 1, 10 -> 1, 11/12 -> 2, 19 -> 2, 20 -> 2, 30 -> 3, 33 -> 4
+        assertEquals(1, TokenBudget.estimate("   "))          // 9 tenths
+        assertEquals(1, TokenBudget.estimate("a "))           // 9 tenths
+        assertEquals(1, TokenBudget.estimate("1"))            // 10 tenths
+        assertEquals(2, TokenBudget.estimate("    "))         // 12 tenths
+        assertEquals(2, TokenBudget.estimate("a 1"))          // 19 tenths
+        assertEquals(2, TokenBudget.estimate("11"))           // 20 tenths
+        assertEquals(3, TokenBudget.estimate("aaaaa"))        // 30 tenths
+        assertEquals(4, TokenBudget.estimate("aaaaa "))       // 33 tenths
+
+        // Unpaired surrogates stay safe (no crash, counted as < 0x10000 -> 2.0) vs paired U+10000 (4.0)
+        assertEquals(2, TokenBudget.estimate("\uD800"))
+        assertEquals(2, TokenBudget.estimate("\uDC00"))
+        assertEquals(4, TokenBudget.estimate("\uD800\uDC00"))
+    }
 }
