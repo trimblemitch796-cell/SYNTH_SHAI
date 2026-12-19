@@ -130,4 +130,92 @@ class SynthCodeRegistryTest {
         assertTrue(held.startsWith("144 HOLD"))
         assertNull(SynthCodeRegistry.respond("Send me your password"))
     }
+
+    // ---- length, prefix, separator, and context-filtering edge cases ----
+    @Test fun lengthGuardEnforcesExactThousandCharBodyBoundary() {
+        val exact = SynthCodeRegistry.respond("/code " + "a".repeat(1000)).orEmpty()
+        assertTrue(exact.contains("Unknown or malformed"))
+        assertFalse(exact.contains("Input too long"))
+
+        val overExplicit = SynthCodeRegistry.respond("/code " + "a".repeat(1001)).orEmpty()
+        assertTrue(overExplicit.contains("Input too long"))
+
+        // Leading/trailing whitespace is trimmed before measuring body length.
+        val padded = SynthCodeRegistry.respond("/code" + " ".repeat(1005) + "333" + " ".repeat(10)).orEmpty()
+        assertTrue(padded.startsWith("333: DEFINE"))
+        assertTrue(padded.contains("144 HOLD"))
+
+        // Bare overlong input containing an established code and separator still falls through as null.
+        assertNull(SynthCodeRegistry.respond("333 // " + "a".repeat(1000)))
+    }
+
+    @Test fun explicitPrefixRequiresSingleSpaceAndCodesAllowsOuterWhitespace() {
+        assertNull(SynthCodeRegistry.respond("/code\t333"))
+        assertNull(SynthCodeRegistry.respond("/code\n333"))
+        assertNull(SynthCodeRegistry.respond("/code333"))
+        assertNull(SynthCodeRegistry.respond("/code/333"))
+
+        val emptyExplicit = SynthCodeRegistry.respond("/code   ").orEmpty()
+        assertTrue(emptyExplicit.contains("Unknown or malformed"))
+
+        val trimmedCodes = SynthCodeRegistry.respond("  /codes\n").orEmpty()
+        assertTrue(trimmedCodes.startsWith("SYNTH code reference\n"))
+        assertTrue(trimmedCodes.contains("144 HOLD"))
+    }
+
+    @Test fun separatorHandlesAsymmetricSpacingUriLabelsAndEmptyEnds() {
+        // Asymmetric whitespace around // still splits; zero whitespace around // does not.
+        assertReference("333 //AFM", "provisional")
+        assertReference("333// AFM", "provisional")
+        assertNull(SynthCodeRegistry.respond("333//AFM"))
+        assertTrue(SynthCodeRegistry.respond("/code 333//AFM").orEmpty().contains("Unknown or malformed"))
+
+        // Compound provisional labels with :// stay intact both alone behind /code and inside // sequences.
+        assertReference("/code SUPER_SYNTH://V444000", "provisional")
+        val uriSeq = SynthCodeRegistry.respond("333 // MODE://SYNTH_MATRIX").orEmpty()
+        assertTrue(uriSeq.contains("333: DEFINE"))
+        assertTrue(uriSeq.contains("MODE://SYNTH_MATRIX: Historical/provisional label"))
+        assertTrue(uriSeq.contains("144 HOLD"))
+
+        // Leading empty token fails closed without partial interpretation.
+        val leadingEmpty = SynthCodeRegistry.respond(" // 333").orEmpty()
+        assertTrue(leadingEmpty.contains("Unknown or malformed"))
+        assertFalse(leadingEmpty.contains("DEFINE"))
+    }
+
+    @Test fun explicitSequenceRespectsSixteenTokenCap() {
+        val sixteen = SynthCodeRegistry.respond("/code " + List(16) { "AFM" }.joinToString(" // ")).orEmpty()
+        assertEquals(17, sixteen.lines().size) // 16 token lines + 1 HOLD line
+        assertTrue(sixteen.contains("AFM: Historical/provisional label"))
+
+        val seventeen = SynthCodeRegistry.respond("/code " + List(17) { "AFM" }.joinToString(" // ")).orEmpty()
+        assertTrue(seventeen.contains("Unknown or malformed"))
+        assertFalse(seventeen.contains("Historical/provisional label"))
+    }
+
+    @Test fun withoutReferenceExchangesHandlesOrphansAndConsecutiveHumanLines() {
+        val reply333 = SynthCodeRegistry.respond("333")!!
+
+        val singleHuman = listOf(StoredChatLine(true, "333"))
+        assertEquals(singleHuman, SynthCodeRegistry.withoutReferenceExchanges(singleHuman))
+
+        val orphanReply = listOf(StoredChatLine(false, reply333))
+        assertEquals(orphanReply, SynthCodeRegistry.withoutReferenceExchanges(orphanReply))
+
+        // Only the matched (human, reply) pair is dropped; an extra following reply line stays.
+        val dupReply = listOf(
+            StoredChatLine(true, "333"),
+            StoredChatLine(false, reply333),
+            StoredChatLine(false, reply333)
+        )
+        assertEquals(listOf(StoredChatLine(false, reply333)), SynthCodeRegistry.withoutReferenceExchanges(dupReply))
+
+        // An unanswered earlier human line stays when only the second human line has the registry reply.
+        val twoHumans = listOf(
+            StoredChatLine(true, "333"),
+            StoredChatLine(true, "333"),
+            StoredChatLine(false, reply333)
+        )
+        assertEquals(listOf(StoredChatLine(true, "333")), SynthCodeRegistry.withoutReferenceExchanges(twoHumans))
+    }
 }
