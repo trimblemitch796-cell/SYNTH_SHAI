@@ -188,4 +188,86 @@ class Lesson001Test {
         assertEquals(SaveStatus.SAVED, ExplanationSave.fromSaved("earlier text").status)
         assertEquals(SaveStatus.NONE, ExplanationSave.fromSaved("earlier text").edited("earlier text2").status)
     }
+
+    @Test fun decodeEnforcesBoundsAndMalformedFallbacks() {
+        assertEquals(Lesson001.State(0, false, -1), Lesson001.decode("0,0,-1"))
+        // v2 (SHAI F2): lower bounds whose decoded state differs from the fallback State(), so a fallback cannot pass.
+        assertEquals(Lesson001.State(0, false, 1), Lesson001.decode("0,0,1"))
+        assertEquals(Lesson001.State(1, false, -1), Lesson001.decode("1,0,-1"))
+        assertEquals(Lesson001.State(1000, true, 2), Lesson001.decode("1000,1,2"))
+        for (bad in listOf(null, "", "1,1", "1,1,1,1", "x,0,0", "-1,0,0", "1001,0,0", "1,-1,0", "1,2,0", "1,0,-2", "1,0,3")) {
+            assertEquals("bad=$bad", Lesson001.State(), Lesson001.decode(bad))
+        }
+    }
+
+    @Test fun answerBoundsStickyPassAndNullInitialFeedback() {
+        assertNull(Lesson001.feedbackFor(Lesson001.State()))
+        assertThrows(IllegalArgumentException::class.java) { Lesson001.answer(Lesson001.State(), -1) }
+        assertThrows(IllegalArgumentException::class.java) { Lesson001.answer(Lesson001.State(), Lesson001.options.size) }
+        val passed = Lesson001.answer(Lesson001.State(), Lesson001.CORRECT)
+        assertTrue(passed.passed)
+        val afterWrong = Lesson001.answer(passed, 0)
+        assertTrue("passed stays true after a later wrong retry", afterWrong.passed)
+        assertEquals(2, afterWrong.attempts)
+        assertEquals(0, afterWrong.lastChoice)
+        assertEquals(Lesson001.feedback[0], Lesson001.feedbackFor(afterWrong))
+    }
+
+    @Test fun statusesTrimReviewerAndGateOnExplanationSaved() {
+        val passed = Lesson001.State(1, true, Lesson001.CORRECT)
+        assertEquals(
+            listOf(Lesson001.STATUS_QUIZ_DONE, Lesson001.STATUS_SAVED),
+            Lesson001.statuses(passed, explanationSaved = true, reviewer = "   ")
+        )
+        assertEquals(
+            listOf(Lesson001.STATUS_QUIZ_DONE, "Explanation reviewed by Mitch"),
+            Lesson001.statuses(passed, explanationSaved = true, reviewer = "  Mitch  ")
+        )
+        assertEquals(
+            listOf(Lesson001.STATUS_QUIZ_DONE),
+            Lesson001.statuses(passed, explanationSaved = false, reviewer = "Mitch")
+        )
+        assertEquals(
+            listOf(Lesson001.STATUS_SAVING, Lesson001.STATUS_SAVE_FAILED),
+            Lesson001.statuses(Lesson001.State(), explanationSaved = false, reviewer = null, saveFailed = true, saving = true)
+        )
+    }
+
+    @Test fun explanationFeedbackCoversBlankAndDismissiveVariants() {
+        for (blank in listOf("", "   ", "\n\t ")) {
+            assertEquals("Write a sentence or two first.", Lesson001.explanationFeedback(blank))
+        }
+        for (s in listOf(
+            "You should never check an AI answer.",
+            "Don't verify it, it is always correct.",
+            // v2 (SHAI F1): the curly apostrophe (U+2019) alone, not masked by "cannot be wrong".
+            "SHAI can’t be wrong.",
+            "SHAI cannot be wrong.",
+            "It doesn't need any proof or sources."
+        )) {
+            assertTrue(s, Lesson001.explanationFeedback(s).contains("seems to say checking is not needed"))
+        }
+    }
+
+    @Test fun explanationSaveFromSavedTruncationAndProgressSaveFailureRecovery() {
+        assertEquals(SaveStatus.NONE, ExplanationSave.fromSaved(null).status)
+        assertEquals(SaveStatus.NONE, ExplanationSave.fromSaved("   ").status)
+        val longText = "a".repeat(550)
+        val restored = ExplanationSave.fromSaved(longText)
+        assertEquals(500, restored.current.length)
+        assertEquals(SaveStatus.SAVED, restored.status)
+
+        val (p1, enc1) = ProgressSave().tap(0)
+        assertNotNull(enc1)
+        assertEquals(1, p1.pending)
+        assertNull("second tap while pending is refused", p1.tap(1).second)
+        val failed = p1.finished(false)
+        assertEquals(0, failed.pending)
+        assertTrue(failed.failed)
+        val (p2, enc2) = failed.tap(Lesson001.CORRECT)
+        assertNotNull(enc2)
+        assertFalse("new tap clears prior failure flag", p2.failed)
+        assertTrue(p2.state.passed)
+        assertEquals(2, p2.state.attempts)
+    }
 }
