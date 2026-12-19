@@ -114,4 +114,102 @@ class AndroidPkcePreflightTest {
         val a = flow.begin(redirect)!!
         assertNotNull(flow.consumeCallback(query(a.state)))
     }
+
+    @Test fun beginRejectsInvalidRedirectShapesWithoutClearingPending() {
+        val active = flow.begin(redirect)!!
+        val badRedirects = listOf(
+            "not a uri with spaces",
+            "https:opaque/callback",
+            "https:///android/callback",
+            "https://user@login.example.invalid/android/callback",
+            "https://login.example.invalid",
+            "HTTPS://login.example.invalid/android/callback",
+            "myapp://login.example.invalid/android/callback",
+            redirect + "?preexisting=1"
+        )
+        for (bad in badRedirects) {
+            assertNull(bad, flow.begin(bad))
+        }
+        // Failed begin() calls must not discard an already-pending transaction.
+        assertNotNull(flow.consumeCallback(query(active.state)))
+    }
+
+    @Test fun exactAgeAndSecondBeginOverwriteBoundaries() {
+        val first = flow.begin(redirect)!!
+        val second = flow.begin(redirect)!!
+        assertNotEquals(first.state, second.state)
+        // Second begin() replaces the first pending transaction; first state fails and burns second.
+        assertNull(flow.consumeCallback(query(first.state)))
+        assertNull(flow.consumeCallback(query(second.state)))
+
+        val atZero = flow.begin(redirect)!!
+        assertNotNull(flow.consumeCallback(query(atZero.state)))
+
+        val atLimit = flow.begin(redirect)!!
+        now += 300
+        assertNotNull(flow.consumeCallback(query(atLimit.state)))
+
+        val rolledBack = flow.begin(redirect)!!
+        now -= 1
+        assertNull(flow.consumeCallback(query(rolledBack.state)))
+    }
+
+    @Test fun reversedQueryOrderAndAuthorityMismatchRules() {
+        val reversed = flow.begin(redirect)!!
+        val reversedUrl = redirect + "?code=order-ok&state=" + URLEncoder.encode(reversed.state, "UTF-8")
+        val done = flow.consumeCallback(reversedUrl)
+        assertNotNull(done)
+        assertEquals("order-ok", done!!.authorizationCode)
+
+        val portMismatch = flow.begin(redirect)!!
+        assertNull(flow.consumeCallback("https://login.example.invalid:8443/android/callback?state=" + portMismatch.state + "&code=x"))
+        assertNull(flow.consumeCallback(query(portMismatch.state)))
+
+        val userInfo = flow.begin(redirect)!!
+        assertNull(flow.consumeCallback("https://user@login.example.invalid/android/callback?state=" + userInfo.state + "&code=x"))
+        assertNull(flow.consumeCallback(query(userInfo.state)))
+    }
+
+    @Test fun codeLengthAsciiAndCallbackUrlLengthBoundaries() {
+        val exactMaxCode = "!" + "a".repeat(2046) + "~"
+        assertEquals(2048, exactMaxCode.length)
+        val okMax = flow.begin(redirect)!!
+        val done = flow.consumeCallback(redirect + "?state=" + okMax.state + "&code=" + URLEncoder.encode(exactMaxCode, "UTF-8"))
+        assertNotNull(done)
+        assertEquals(exactMaxCode, done!!.authorizationCode)
+
+        val overMaxCode = "a".repeat(2049)
+        val tooLongCode = flow.begin(redirect)!!
+        assertNull(flow.consumeCallback(query(tooLongCode.state, overMaxCode)))
+
+        for (badEncodedCode in listOf("%20", "a%20b", "%7F", "%0A", "%C3%A9")) {
+            val bad = flow.begin(redirect)!!
+            assertNull(badEncodedCode, flow.consumeCallback(redirect + "?state=" + bad.state + "&code=" + badEncodedCode))
+            assertNull(flow.consumeCallback(query(bad.state)))
+        }
+
+        // Exact 4096 vs 4097 total callback URL length boundary using a long valid redirect path.
+        val longPathPrefix = "https://login.example.invalid/" + "p".repeat(3900)
+        val startOk = flow.begin(longPathPrefix)!!
+        val baseQuery = longPathPrefix + "?state=" + startOk.state + "&code="
+        val padOk = "c".repeat(4096 - baseQuery.length)
+        assertEquals(4096, (baseQuery + padOk).length)
+        assertNotNull(flow.consumeCallback(baseQuery + padOk))
+
+        val startOver = flow.begin(longPathPrefix)!!
+        val baseOver = longPathPrefix + "?state=" + startOver.state + "&code="
+        val padOver = "c".repeat(4097 - baseOver.length)
+        assertEquals(4097, (baseOver + padOver).length)
+        assertNull(flow.consumeCallback(baseOver + padOver))
+    }
+
+    @Test fun malformedTwoPartQueryKeysAreRejected() {
+        val dupStateOnly = flow.begin(redirect)!!
+        assertNull(flow.consumeCallback(redirect + "?state=" + dupStateOnly.state + "&state=" + dupStateOnly.state))
+        assertNull(flow.consumeCallback(query(dupStateOnly.state)))
+
+        val missingEquals = flow.begin(redirect)!!
+        assertNull(flow.consumeCallback(redirect + "?state&code=x"))
+        assertNull(flow.consumeCallback(query(missingEquals.state)))
+    }
 }
