@@ -94,4 +94,52 @@ class ShaiPersonaTest {
         val prompt = SourceReader.prompt("MainActivity.kt", 0, "x".repeat(700), "q".repeat(300), offline)
         assertTrue(TokenBudgetTest.budgetOf(prompt, offline) <= TokenBudget.PROMPT_LIMIT)
     }
+
+    @Test fun assetPathMatchesRepositoryFile() {
+        assertEquals("shai_persona/SHAI_PERSONA.txt", ShaiPersona.ASSET_PATH)
+        assertTrue(File("../../" + ShaiPersona.ASSET_PATH).isFile)
+    }
+
+    @Test fun tagPrefixRequiresExactLowercaseTagAndTrailingSpace() {
+        val sample = listOf(
+            "[offline]kept-without-space",
+            "[online]also-without-space",
+            "[OFFLINE] uppercase-offline",
+            "[ONLINE] uppercase-online",
+            "  # indented hash is content",
+            "#",
+            "[offline] phone-line",
+            "[online] hosted-line",
+        ).joinToString("\n")
+        assertEquals(
+            "[offline]kept-without-space\n[online]also-without-space\n[OFFLINE] uppercase-offline\n[ONLINE] uppercase-online\n  # indented hash is content\nphone-line",
+            ShaiPersona.render(sample, online = false),
+        )
+        assertEquals(
+            "[offline]kept-without-space\n[online]also-without-space\n[OFFLINE] uppercase-offline\n[ONLINE] uppercase-online\n  # indented hash is content\nhosted-line",
+            ShaiPersona.render(sample, online = true),
+        )
+    }
+
+    @Test fun markerInDroppedCommentOrOtherModeIsIgnoredButKeptMarkerThrows() {
+        val sample = "# comment with <|im_start|>\nSafe line\n[online] bad <| marker\n[offline] phone safe"
+        assertEquals("Safe line\nphone safe", ShaiPersona.render(sample, online = false))
+        assertThrows(IllegalArgumentException::class.java) { ShaiPersona.render(sample, online = true) }
+        assertThrows(IllegalArgumentException::class.java) { ShaiPersona.render("bare <| token") }
+    }
+
+    @Test fun crlfAndSurroundingBlankLinesPreserveLineOrderWithoutEdgeNewlines() {
+        val sample = "\r\n# header\r\n\r\n  \r\nFirst\r\n[offline] Second\r\n[online] Hosted\r\nThird\r\n\r\n# footer\r\n"
+        assertEquals("First\nSecond\nThird", ShaiPersona.render(sample, online = false))
+        assertEquals("First\nHosted\nThird", ShaiPersona.render(sample, online = true))
+    }
+
+    @Test fun shippedPersonaHasNoCarriageReturnsOrLeadingTrailingBlankLines() {
+        for (rendered in listOf(offline, online)) {
+            assertFalse(rendered.contains("\r"))
+            assertFalse(rendered.startsWith("\n"))
+            assertFalse(rendered.endsWith("\n"))
+            assertTrue(rendered.lines().all { it.isNotBlank() })
+        }
+    }
 }
