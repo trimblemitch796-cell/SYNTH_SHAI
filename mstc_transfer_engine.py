@@ -20,10 +20,21 @@ What MSTC-001 does (beginner summary):
 Kept separate from MSTC-002 (credit classification) on purpose: this engine
 only moves credits; it never creates or classifies them.
 Standard library only.
+
+Device read views (single-engine simulation of disconnected devices):
+  * pending_transfers(): authoritative reconciliation view (everything pending).
+  * device_pending_transfers() / device_visible_pending_nu(): SINGLE-ENGINE
+    DEVICE-SCOPED FILTERING only. The caller passes device_id without proving
+    device identity, so this is NOT authenticated device isolation.
+  * authenticated_device_pending_transfers() /
+    authenticated_device_visible_pending_nu(): same filtered view, but the caller
+    must present the registered device's simulation device_token (possession of
+    the token, not hardware-backed remote attestation).
 """
 
 import hashlib
 import hmac
+import errno
 import json
 import os
 import tempfile
@@ -609,8 +620,53 @@ class AuditCheckpointAnchor:
             return path
         raise CheckpointError(f"checkpoint path must be an exact str or Path, got {type(path).__name__}.")
 
+    @staticmethod
+    def _fsync_directory(parent_dir):
+        """Best-effort fsync of a directory so a completed os.replace() survives a crash.
+
+        Opens the directory read-only (with O_DIRECTORY where available), fsyncs it and
+        always closes the descriptor. Platforms or filesystems that do not support
+        directory fsync (AttributeError, or OSError with EINVAL, EBADF, EPERM, EACCES,
+        ENOTSUP or EOPNOTSUPP) are skipped cleanly; any other I/O error propagates.
+        Returns True if the directory was fsynced, False if unsupported.
+        """
+        unsupported = {errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES, errno.ENOTSUP,
+                       getattr(errno, "EOPNOTSUPP", errno.EINVAL)}
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        try:
+            dir_fd = os.open(str(parent_dir), flags)
+        except AttributeError:
+            return False
+        except OSError as exc:
+            if exc.errno in unsupported:
+                return False
+            raise
+        try:
+            os.fsync(dir_fd)
+        except AttributeError:
+            return False
+        except OSError as exc:
+            if exc.errno in unsupported:
+                return False
+            raise
+        finally:
+            os.close(dir_fd)
+        return True
+
     def save_checkpoint_file(self, path, checkpoint):
-        """Atomically persist a signed checkpoint as canonical JSON (temp file + fsync + os.replace)."""
+        """Atomically persist a signed checkpoint as canonical JSON.
+
+        Writes a temp file in the same directory, flushes and fsyncs it, replaces the
+        target with os.replace(), then fsyncs the containing directory (see
+        _fsync_directory). If writing, fsyncing or replacing fails, the previous
+        checkpoint file stays intact and the temp file is removed.
+
+        Durability limits: on POSIX, the directory fsync makes the rename durable;
+        some filesystems, network mounts and Windows do not support directory fsync
+        (then only the file's own fsync applies), and hardware disk write caches can
+        still lose recently written data on power loss. The anchor signing key must
+        be persisted separately from the engine process.
+        """
         assert_safety_invariants()
         target = self._checkpoint_path(path)
         self._check_signature(checkpoint)
@@ -633,10 +689,11 @@ class AuditCheckpointAnchor:
             except OSError:
                 pass
             raise
+        self._fsync_directory(directory)
         return str(target)
 
     def load_checkpoint_file(self, path):
-        """Load and verify a persisted checkpoint file. Any tampering raises AuditIntegrityError."""
+        """Load and verify a persisted checkpoint file. Any tampering raises CheckpointError."""
         assert_safety_invariants()
         target = self._checkpoint_path(path)
         try:
@@ -677,8 +734,11 @@ class MSTCTransferEngine:
     Offline devices are a SINGLE-ENGINE SIMULATION of disconnected devices: all
     devices' pending transfers live in this one engine. pending_transfers() is the
     authoritative reconciliation view (everything pending). device_pending_transfers()
-    enforces the device-scoped visibility boundary: one disconnected device sees only
-    connected pending transfers and its own pending transfers.
+    and device_visible_pending_nu() are SINGLE-ENGINE DEVICE-SCOPED FILTERING, not
+    authenticated device isolation (the caller passes device_id without proving
+    device identity). authenticated_device_pending_transfers() and
+    authenticated_device_visible_pending_nu() additionally require the registered
+    device's simulation device_token.
 
     All state-changing operations run under one re-entrant lock, verify the
     whole ledger first, validate everything before touching state, and roll
@@ -756,7 +816,14 @@ class MSTCTransferEngine:
             return tuple(self._pending)
 
     def device_pending_transfers(self, account_id, device_id):
-        """Device-scoped view: pending transfers of account_id visible to its registered device_id.
+        """SINGLE-ENGINE DEVICE-SCOPED FILTERING (not authenticated device isolation).
+
+        The caller passes device_id without proving device identity, so this only
+        filters the single engine's pending list; it does not authenticate the device.
+        Use authenticated_device_pending_transfers() when the caller must prove
+        possession of the registered device's simulation token.
+
+        Device-scoped view: pending transfers of account_id visible to its registered device_id.
 
         Returns only connected pending transfers of account_id plus pending transfers
         submitted by this specific device_id. Never returns another disconnected
@@ -773,9 +840,78 @@ class MSTCTransferEngine:
                          if p.sender == account_id and (p.connected is True or p.device_id == device_id))
 
     def device_visible_pending_nu(self, account_id, device_id):
-        """Total NU of the pending transfers visible to this registered device."""
+        """SINGLE-ENGINE DEVICE-SCOPED FILTERING (not authenticated device isolation).
+
+        Total NU of the pending transfers returned by device_pending_transfers().
+        The caller passes device_id without proving device identity.
+        """
         assert_safety_invariants()
         return sum(p.amount_nu for p in self.device_pending_transfers(account_id, device_id))
+
+    def _device_read_token(self, account_id, device_id):
+        key = self._devices.get((account_id, device_id))
+        if type(key) is not bytes:
+            return None
+        return hmac.new(key, _canonical({"kind": "MSTC-DEVICE-READ-TOKEN", "account_id": account_id,
+                                         "device_id": device_id}), "sha256").hexdigest()
+
+    def device_read_token(self, account_id, device_id, device_secret):
+        """Simulation helper: the device's read token, issued only to a caller holding device_secret."""
+        assert_safety_invariants()
+        with self._lock:
+            self._require_account(account_id, "account_id")
+            _require_id(device_id, "device_id")
+            key = self._devices.get((account_id, device_id))
+            if type(key) is not bytes:
+                raise AuthenticationError(f"device {device_id!r} is not registered for {account_id!r}.")
+            try:
+                given = _require_secret(device_secret)
+            except AuthenticationError:
+                raise AuthenticationError("device_secret is missing or invalid.")
+            if not hmac.compare_digest(given, key):
+                raise AuthenticationError("device_secret does not match the registered device.")
+            return self._device_read_token(account_id, device_id)
+
+    def _authenticated_device_view(self, account_id, device_id, device_token):
+        self.verify_audit_log()
+        if type(account_id) is not str:
+            raise InvalidAccountError("account_id must be text.")
+        if type(device_id) is not str:
+            raise InvalidAccountError("device_id must be text.")
+        self._require_account(account_id, "account_id")
+        _require_id(device_id, "device_id")
+        expected = self._device_read_token(account_id, device_id)
+        if expected is None:
+            raise AuthenticationError(f"device {device_id!r} is not registered for {account_id!r}.")
+        if type(device_token) is not str or re.fullmatch(r"\A[0-9a-f]{64}\Z", device_token) is None:
+            raise AuthenticationError("device_token is missing or malformed.")
+        if not hmac.compare_digest(expected, device_token):
+            raise AuthenticationError("device_token does not match this registered device.")
+        return tuple(p for p in self._pending
+                     if p.sender == account_id and (p.connected is True or p.device_id == device_id))
+
+    def authenticated_device_pending_transfers(self, account_id, device_id, device_token):
+        """Authenticated device-bound read of the device-scoped pending transfers.
+
+        Binds single-engine read access to the simulation device_token issued for the
+        registered device (device_read_token()): it proves possession of that token,
+        not hardware-backed remote attestation. Wrong, foreign, malformed or
+        non-text tokens raise AuthenticationError (the same error type used for
+        invalid device authentication on offline device transfers).
+        """
+        assert_safety_invariants()
+        with self._lock:
+            return self._authenticated_device_view(account_id, device_id, device_token)
+
+    def authenticated_device_visible_pending_nu(self, account_id, device_id, device_token):
+        """Authenticated device-bound read: total NU visible to the registered device.
+
+        Binds single-engine read access to the simulation device_token (possession of
+        the token, not hardware-backed remote attestation).
+        """
+        assert_safety_invariants()
+        with self._lock:
+            return sum(p.amount_nu for p in self._authenticated_device_view(account_id, device_id, device_token))
 
     def quarantined_transfers(self):
         assert_safety_invariants()

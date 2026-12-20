@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -992,7 +993,7 @@ class V2Muskegon2VerifyLockTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 1)
         self.assertIs(type(results[0]), dict, results)
-        self.assertTrue(results[0]["ok"])
+        self.assertIs(results[0]["ok"], True)
         self.assertEqual(e.balance_nu("sim_user_1"), 30_000)
 
     def test_verify_blocks_until_transfer_rolls_back(self):
@@ -1022,7 +1023,7 @@ class V2Muskegon2VerifyLockTests(unittest.TestCase):
         e.set_fault_hook_for_tests(None)
         self.assertEqual(len(results), 1)
         self.assertIs(type(results[0]), dict, results)
-        self.assertTrue(results[0]["ok"])
+        self.assertIs(results[0]["ok"], True)
         self.assertEqual(e.balance_nu("sim_user_1"), 35_000)
 
     @staticmethod
@@ -1385,6 +1386,9 @@ class V2G1D1SafetyFirstTests(unittest.TestCase):
             "accounts": lambda: e.accounts(),
             "registered_devices": lambda: e.registered_devices(),
             "device_pending_transfers": lambda: e.device_pending_transfers(bad, bad),
+            "device_read_token": lambda: e.device_read_token(bad, bad, bad),
+            "authenticated_device_pending_transfers": lambda: e.authenticated_device_pending_transfers(bad, bad, bad),
+            "authenticated_device_visible_pending_nu": lambda: e.authenticated_device_visible_pending_nu(bad, bad, bad),
             "device_visible_pending_nu": lambda: e.device_visible_pending_nu(bad, bad),
             "records": lambda: e.records,
             "all_balances_nu": lambda: e.all_balances_nu(),
@@ -1820,6 +1824,302 @@ class V3A1DeviceScopedReadTests(unittest.TestCase):
         self.assertIn("SINGLE-ENGINE SIMULATION", m.MSTCTransferEngine.__doc__)
         self.assertIn("device_pending_transfers()", m.MSTCTransferEngine.__doc__)
         self.assertIn("Authoritative reconciliation view", m.MSTCTransferEngine.pending_transfers.__doc__)
+
+
+
+
+# ----------------------------------------------------------------------
+# MSTC-001 v4 - SHAI Round 3 repairs + Hope/Pluto nits (regression tests)
+# ----------------------------------------------------------------------
+
+import errno
+from unittest import mock
+
+
+class V4F1CheckpointDurabilityTests(unittest.TestCase):
+    def setup_saved(self, d):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        path = Path(d) / "checkpoint.json"
+        anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+        return e, anchor, path
+
+    def assertIntact(self, anchor, path, original, d):
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(anchor.load_checkpoint_file(path).record_count, 3)
+        self.assertEqual(sorted(f.name for f in Path(d).iterdir()), ["checkpoint.json"])
+
+    def test_write_failure_keeps_original_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, anchor, path = self.setup_saved(d)
+            original = path.read_bytes()
+            online(e, "sim_user_1", "sim_user_2", 1, "D-1")
+            real_fdopen = os.fdopen
+
+            class FailingWriter:
+                def __init__(self, fh):
+                    self.fh = fh
+
+                def write(self, data):
+                    self.fh.write(data[:5])
+                    raise OSError(errno.EIO, "injected write failure")
+
+                def __getattr__(self, name):
+                    return getattr(self.fh, name)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self.fh.close()
+                    return False
+
+            with mock.patch("os.fdopen", lambda fd, mode: FailingWriter(real_fdopen(fd, mode))):
+                with self.assertRaises(OSError):
+                    anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertIntact(anchor, path, original, d)
+
+    def test_temp_fsync_failure_keeps_original_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, anchor, path = self.setup_saved(d)
+            original = path.read_bytes()
+            online(e, "sim_user_1", "sim_user_2", 1, "D-1")
+
+            def failing_fsync(fd):
+                raise OSError(errno.EIO, "injected fsync failure")
+
+            with mock.patch("os.fsync", failing_fsync):
+                with self.assertRaises(OSError):
+                    anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertIntact(anchor, path, original, d)
+
+    def test_replace_failure_keeps_original_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, anchor, path = self.setup_saved(d)
+            original = path.read_bytes()
+            online(e, "sim_user_1", "sim_user_2", 1, "D-1")
+
+            def failing_replace(src, dst):
+                raise OSError(errno.EIO, "injected replace failure")
+
+            with mock.patch("os.replace", failing_replace):
+                with self.assertRaises(OSError):
+                    anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertIntact(anchor, path, original, d)
+
+    def test_directory_fsync_runs_after_replace(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = baseline()
+            anchor = m.AuditCheckpointAnchor()
+            path = Path(d) / "checkpoint.json"
+            events = []
+            real_replace, real_dir = os.replace, m.AuditCheckpointAnchor._fsync_directory
+
+            def spy_replace(src, dst):
+                events.append("replace")
+                return real_replace(src, dst)
+
+            def spy_dir(parent):
+                events.append(("dir_fsync", str(parent)))
+                return real_dir(parent)
+
+            with mock.patch("os.replace", spy_replace), \
+                    mock.patch.object(m.AuditCheckpointAnchor, "_fsync_directory", staticmethod(spy_dir)):
+                anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertEqual(events, ["replace", ("dir_fsync", d)])
+            self.assertTrue(anchor.verify_engine_against_file(e, path)["ok"])
+
+    def test_directory_fsync_really_fsyncs_a_directory_fd(self):
+        import stat
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+            real_fsync = os.fsync
+
+            def spy(fd):
+                seen.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+                return real_fsync(fd)
+
+            with mock.patch("os.fsync", spy):
+                self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), True)
+            self.assertEqual(seen, [True])
+
+    def test_unsupported_directory_fsync_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            for code in (errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES, errno.ENOTSUP):
+                def failing(fd, code=code):
+                    raise OSError(code, "unsupported")
+                with mock.patch("os.fsync", failing):
+                    self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
+
+            def failing_open(*a, **k):
+                raise OSError(errno.EACCES, "unsupported")
+            with mock.patch("os.open", failing_open):
+                self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
+
+    def test_unexpected_directory_fsync_error_propagates_and_closes_fd(self):
+        with tempfile.TemporaryDirectory() as d:
+            closed = []
+            real_close = os.close
+
+            def failing(fd):
+                raise OSError(errno.EIO, "disk error")
+
+            def spy_close(fd):
+                closed.append(fd)
+                return real_close(fd)
+            with mock.patch("os.fsync", failing), mock.patch("os.close", spy_close):
+                with self.assertRaises(OSError):
+                    m.AuditCheckpointAnchor._fsync_directory(Path(d))
+            self.assertEqual(len(closed), 1)
+
+    def test_durability_limits_documented(self):
+        doc = m.AuditCheckpointAnchor.save_checkpoint_file.__doc__
+        for phrase in ("Durability limits", "Windows", "write caches", "separately"):
+            self.assertIn(phrase, doc)
+
+
+class V4F1RecoveryWithNewAnchorTests(unittest.TestCase):
+    def test_new_anchor_with_preserved_key_recovers_checkpoint(self):
+        preserved_key = b"preserved anchor signing key 0123"
+        e = baseline()
+        early = (list(e._records), dict(e._balances_nu), set(e._tx_ids))  # 3 seed records
+        online(e, "sim_user_1", "sim_user_2", 5, "R-NEW")
+        anchor = m.AuditCheckpointAnchor(signing_key=preserved_key)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "checkpoint.json"
+            anchor.save_checkpoint_file(path, anchor.checkpoint(e))  # anchors 4 records
+            del anchor
+            online(e, "sim_user_2", "sim_user_3", 5, "R-NEW-2")
+            fresh = m.AuditCheckpointAnchor(signing_key=preserved_key)
+            loaded = fresh.load_checkpoint_file(path)
+            self.assertEqual(loaded.record_count, 4)
+            self.assertTrue(fresh.verify_engine_against_file(e, path)["ok"])
+            with self.assertRaises(m.CheckpointError):
+                m.AuditCheckpointAnchor(signing_key=b"a different anchor key 0123456").load_checkpoint_file(path)
+
+            # rollback to before the checkpoint, detected by the new anchor
+            saved = (list(e._records), dict(e._balances_nu), set(e._tx_ids))
+            e._records, e._balances_nu, e._tx_ids = early
+            self.assertTrue(e.verify_audit_log()["ok"])
+            with self.assertRaises(m.CheckpointError):
+                fresh.verify_engine_against_file(e, path)
+            e._records, e._balances_nu, e._tx_ids = saved
+
+            # rewrite inside the checkpointed prefix, detected by the new anchor
+            idx = [r.tx_id for r in e._records].index("R-NEW")
+            recs = list(e._records)
+            recs[idx] = dataclasses.replace(recs[idx], timestamp_utc="1999-01-01T00:00:00Z")
+            prev = "0" * 64
+            for i, r in enumerate(recs):
+                r = dataclasses.replace(r, index=i, prev_hash=prev, record_hash="")
+                r = dataclasses.replace(r, record_hash=r.compute_hash())
+                recs[i] = r
+                prev = r.record_hash
+            e._records = recs
+            self.assertTrue(e.verify_audit_log()["ok"])
+            with self.assertRaises(m.CheckpointError):
+                fresh.verify_engine_against_file(e, path)
+
+
+class V4A1AuthenticatedDeviceReadTests(unittest.TestCase):
+    DEVICES = {
+        ("alice", "phone_a"): b"alice phone_a device secret",
+        ("alice", "phone_b"): b"alice phone_b device secret",
+        ("bob", "bob_phone"): b"bob bob_phone device secret 1",
+    }
+
+    def setUp(self):
+        e = self.e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        for (acct, dev), secret in self.DEVICES.items():
+            e.register_device(acct, dev, secret)
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+        self.tok_a = e.device_read_token("alice", "phone_a", self.DEVICES[("alice", "phone_a")])
+        self.tok_b = e.device_read_token("alice", "phone_b", self.DEVICES[("alice", "phone_b")])
+        self.tok_bob = e.device_read_token("bob", "bob_phone", self.DEVICES[("bob", "bob_phone")])
+
+    def test_positive_authenticated_reads(self):
+        e = self.e
+        self.assertEqual([p.tx_id for p in e.authenticated_device_pending_transfers("alice", "phone_a", self.tok_a)],
+                         ["PA-1"])
+        self.assertEqual([p.tx_id for p in e.authenticated_device_pending_transfers("alice", "phone_b", self.tok_b)],
+                         ["PB-1"])
+        self.assertEqual(e.authenticated_device_visible_pending_nu("alice", "phone_a", self.tok_a), 7_000)
+        self.assertEqual(e.authenticated_device_pending_transfers("alice", "phone_a", self.tok_a),
+                         e.device_pending_transfers("alice", "phone_a"))
+
+    def test_cannot_request_other_devices_view(self):
+        e = self.e
+        with self.assertRaises(m.AuthenticationError):
+            e.authenticated_device_pending_transfers("alice", "phone_b", self.tok_a)
+        with self.assertRaises(m.AuthenticationError):
+            e.authenticated_device_visible_pending_nu("alice", "phone_b", self.tok_a)
+
+    def test_wrong_cross_account_forged_and_bad_type_tokens_rejected(self):
+        e = self.e
+        tampered = ("0" if self.tok_a[0] != "0" else "1") + self.tok_a[1:]
+        bad_tokens = (self.tok_b, self.tok_bob, tampered, "0" * 64, "", self.tok_a.upper(), self.tok_a[:-1],
+                      None, b"0" * 64, 5, EvilStr(self.tok_a),
+                      e.sign_device("alice", "phone_a", "PA-1", "alice", "bob", 7))
+        for tok in bad_tokens:
+            with self.assertRaises(m.AuthenticationError, msg=repr(tok)):
+                e.authenticated_device_pending_transfers("alice", "phone_a", tok)
+            with self.assertRaises(m.AuthenticationError, msg=repr(tok)):
+                e.authenticated_device_visible_pending_nu("alice", "phone_a", tok)
+
+    def test_unregistered_and_invalid_ids_rejected(self):
+        e = self.e
+        with self.assertRaises(m.AuthenticationError):
+            e.authenticated_device_pending_transfers("alice", "phone_z", self.tok_a)
+        with self.assertRaises(m.AuthenticationError):
+            e.authenticated_device_pending_transfers("bob", "phone_a", self.tok_a)
+        for bad in (None, 3, EvilStr("alice"), "bad id"):
+            with self.assertRaises(m.InvalidAccountError):
+                e.authenticated_device_pending_transfers(bad, "phone_a", self.tok_a)
+            with self.assertRaises(m.InvalidAccountError):
+                e.authenticated_device_pending_transfers("alice", bad, self.tok_a)
+
+    def test_device_read_token_requires_device_secret(self):
+        e = self.e
+        for secret in (self.DEVICES[("alice", "phone_b")], b"wrong secret wrong secret", None, "text"):
+            with self.assertRaises(m.AuthenticationError, msg=repr(secret)):
+                e.device_read_token("alice", "phone_a", secret)
+        with self.assertRaises(m.AuthenticationError):
+            e.device_read_token("alice", "phone_z", self.DEVICES[("alice", "phone_a")])
+
+    def test_safety_violation_rejected(self):
+        e = self.e
+        for flag, value in SAFETY_MUTATIONS:
+            old = getattr(m, flag)
+            setattr(m, flag, value)
+            try:
+                with self.assertRaises(m.SafetyViolationError):
+                    e.authenticated_device_pending_transfers("alice", "phone_a", self.tok_a)
+                with self.assertRaises(m.SafetyViolationError):
+                    e.authenticated_device_visible_pending_nu("alice", "phone_a", self.tok_a)
+                with self.assertRaises(m.SafetyViolationError):
+                    e.device_read_token("alice", "phone_a", self.DEVICES[("alice", "phone_a")])
+            finally:
+                setattr(m, flag, old)
+
+    def test_corrupted_ledger_rejected(self):
+        e = self.e
+        e._balances_nu["alice"] = 1
+        with self.assertRaises(m.AuditIntegrityError):
+            e.authenticated_device_pending_transfers("alice", "phone_a", self.tok_a)
+
+    def test_filtering_vs_authenticated_reads_documented(self):
+        for doc in (m.__doc__, m.MSTCTransferEngine.device_pending_transfers.__doc__,
+                    m.MSTCTransferEngine.device_visible_pending_nu.__doc__):
+            self.assertIn("SINGLE-ENGINE", doc)
+            self.assertIn("DEVICE-SCOPED FILTERING", doc)
+        self.assertIn("NOT authenticated device isolation", m.__doc__)
+        self.assertIn("SINGLE-ENGINE SIMULATION", m.MSTCTransferEngine.__doc__)
+        for doc in (m.MSTCTransferEngine.authenticated_device_pending_transfers.__doc__,
+                    m.MSTCTransferEngine.authenticated_device_visible_pending_nu.__doc__):
+            self.assertIn("not hardware-backed remote attestation", doc)
+        self.assertIn("raises CheckpointError", m.AuditCheckpointAnchor.load_checkpoint_file.__doc__)
 
 
 if __name__ == "__main__":
