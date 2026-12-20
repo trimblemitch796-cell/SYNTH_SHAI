@@ -6,15 +6,26 @@ Simulation only. 144 HOLD preserved. Standard library only.
 import dataclasses
 import hashlib
 import hmac
+import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 import mstc_transfer_engine as m
 import synth_token_credit as stc
 
 
-AUTHORITY = m.ApprovalAuthority()
-AUTHORITY.register_operator("Mitch")
+ENROL_SECRET = b"test enrolment secret 0123456789"
+AUTHORITY = m.ApprovalAuthority(enrolment_secret=ENROL_SECRET)
+
+
+def enrol(authority, operator_id, secret=ENROL_SECRET):
+    return authority.register_operator(
+        operator_id, m.ApprovalAuthority.sign_operator_enrolment(secret, operator_id))
+
+
+enrol(AUTHORITY, "Mitch")
 
 
 def baseline(**kw):
@@ -1011,6 +1022,7 @@ class V2Muskegon2VerifyLockTests(unittest.TestCase):
         e.set_fault_hook_for_tests(None)
         self.assertEqual(len(results), 1)
         self.assertIs(type(results[0]), dict, results)
+        self.assertTrue(results[0]["ok"])
         self.assertEqual(e.balance_nu("sim_user_1"), 35_000)
 
     @staticmethod
@@ -1057,8 +1069,8 @@ class V2B1F2ApprovalTests(unittest.TestCase):
     def test_forged_or_tampered_approval_rejected(self):
         e = quarantined_pair()
         good = approve("DEV-A", "cancel")
-        other = m.ApprovalAuthority()
-        other.register_operator("Mitch")
+        other = m.ApprovalAuthority(initial_operators=("Mitch",))
+        other
         forged = other.issue_approval("Mitch", "DEV-A", "cancel")
         cases = (
             forged,
@@ -1097,8 +1109,8 @@ class V2B1F2ApprovalTests(unittest.TestCase):
 
     def test_expired_approval_rejected(self):
         clock = [1_000_000.0]
-        authority = m.ApprovalAuthority(clock=lambda: clock[0])
-        authority.register_operator("Mitch")
+        authority = m.ApprovalAuthority(clock=lambda: clock[0], initial_operators=("Mitch",))
+        authority
         e = quarantined_pair_with(authority)
         token = authority.issue_approval("Mitch", "DEV-A", "cancel", ttl_seconds=60)
         clock[0] += 61
@@ -1372,6 +1384,8 @@ class V2G1D1SafetyFirstTests(unittest.TestCase):
             "audit_records": lambda: e.audit_records(),
             "accounts": lambda: e.accounts(),
             "registered_devices": lambda: e.registered_devices(),
+            "device_pending_transfers": lambda: e.device_pending_transfers(bad, bad),
+            "device_visible_pending_nu": lambda: e.device_visible_pending_nu(bad, bad),
             "records": lambda: e.records,
             "all_balances_nu": lambda: e.all_balances_nu(),
             "get_balance_nu": lambda: e.get_balance_nu(bad),
@@ -1409,6 +1423,7 @@ class V2G1D1SafetyFirstTests(unittest.TestCase):
         authority_calls = {
             "now": lambda: AUTHORITY.now(),
             "register_operator": lambda: AUTHORITY.register_operator(None),
+            "sign_operator_enrolment": lambda: m.ApprovalAuthority.sign_operator_enrolment(None, None),
             "operators": lambda: AUTHORITY.operators(),
             "issue_approval": lambda: AUTHORITY.issue_approval(None, None, None),
             "verify_approval": lambda: AUTHORITY.verify_approval(None, None, None),
@@ -1418,6 +1433,9 @@ class V2G1D1SafetyFirstTests(unittest.TestCase):
             "sign_checkpoint": lambda: anchor.sign_checkpoint(None, None, None),
             "checkpoint": lambda: anchor.checkpoint(None),
             "verify_engine": lambda: anchor.verify_engine(None, None),
+            "save_checkpoint_file": lambda: anchor.save_checkpoint_file(None, None),
+            "load_checkpoint_file": lambda: anchor.load_checkpoint_file(None),
+            "verify_engine_against_file": lambda: anchor.verify_engine_against_file(None, None),
             "__init__": lambda: m.AuditCheckpointAnchor(signing_key=b"short"),
         }
         # every public method is covered by this test
@@ -1558,6 +1576,250 @@ class V2Suigin3AllowanceDomainTests(unittest.TestCase):
         with self.assertRaises(m.MSTCError):
             e.sign("sim_user_1", "AL-F", "ALLOWANCE", "sim_user_1", "", 1)
         self.assertTrue(e.verify_audit_log()["ok"])
+
+
+
+
+# ----------------------------------------------------------------------
+# MSTC-001 v3 - SHAI Round 2 repairs (regression tests)
+# ----------------------------------------------------------------------
+
+class V3B1OperatorEnrolmentTests(unittest.TestCase):
+    def setUp(self):
+        self.secret = b"v3 enrolment secret 0123456789ab"
+        self.auth = m.ApprovalAuthority(signing_key=b"v3 approval signing key 01234567",
+                                        enrolment_secret=self.secret)
+
+    def test_unauthenticated_enrolment_rejected(self):
+        for proof in (None, "", "0" * 64, b"0" * 64, 5, True, EvilStr("0" * 64)):
+            with self.assertRaises(m.AuthenticationError, msg=repr(proof)):
+                self.auth.register_operator("Mallory", proof)
+        with self.assertRaises(m.AuthenticationError):
+            self.auth.register_operator("Mallory")  # proof is required
+        self.assertEqual(self.auth.operators(), ())
+        with self.assertRaises(m.ApprovalError):
+            self.auth.issue_approval("Mallory", "DEV-A", "cancel")
+
+    def test_wrong_key_or_wrong_operator_proof_rejected(self):
+        wrong_key = m.ApprovalAuthority.sign_operator_enrolment(b"some other enrolment secret!!", "Mallory")
+        with self.assertRaises(m.AuthenticationError):
+            self.auth.register_operator("Mallory", wrong_key)
+        signing_key_proof = m.ApprovalAuthority.sign_operator_enrolment(b"v3 approval signing key 01234567", "Mallory")
+        with self.assertRaises(m.AuthenticationError):
+            self.auth.register_operator("Mallory", signing_key_proof)
+        # a proof issued for another operator cannot be reused for Mallory
+        reused = m.ApprovalAuthority.sign_operator_enrolment(self.secret, "Mitch")
+        with self.assertRaises(m.AuthenticationError):
+            self.auth.register_operator("Mallory", reused)
+        self.assertEqual(self.auth.operators(), ())
+
+    def test_authenticated_enrolment_succeeds(self):
+        proof = m.ApprovalAuthority.sign_operator_enrolment(self.secret, "Mitch")
+        self.assertTrue(self.auth.register_operator("Mitch", proof))
+        self.assertEqual(self.auth.operators(), ("Mitch",))
+        token = self.auth.issue_approval("Mitch", "DEV-A", "cancel")
+        self.assertEqual(self.auth.verify_approval(token, "DEV-A", "cancel"), "Mitch")
+        with self.assertRaises(m.ApprovalError):
+            self.auth.register_operator("Mitch", proof)  # already enrolled
+
+    def test_enrolment_secret_rules(self):
+        key = b"v3 approval signing key 01234567"
+        for bad in (key, b"short", "v3 enrolment secret 0123456789ab"):
+            with self.assertRaises(m.AuthenticationError, msg=repr(bad)):
+                m.ApprovalAuthority(signing_key=key, enrolment_secret=bad)
+
+        class BytesSub(bytes):
+            pass
+        with self.assertRaises(m.AuthenticationError):
+            m.ApprovalAuthority(signing_key=key, enrolment_secret=BytesSub(b"x" * 32))
+
+    def test_initial_operators_pre_enrolled(self):
+        auth = m.ApprovalAuthority(initial_operators=("Mitch", "Hope"))
+        self.assertEqual(auth.operators(), ("Hope", "Mitch"))
+        with self.assertRaises(m.MSTCError):
+            m.ApprovalAuthority(initial_operators=["Mitch"])
+        with self.assertRaises(m.InvalidAccountError):
+            m.ApprovalAuthority(initial_operators=("bad id",))
+
+    def test_docstring_labels_simulation_grade_test_authority(self):
+        doc = m.ApprovalAuthority.__doc__
+        self.assertIn("SIMULATION-GRADE TRUSTED TEST AUTHORITY", doc)
+        self.assertIn("NOT live external human identity", doc)
+
+
+class V3F1CheckpointFileTests(unittest.TestCase):
+    def rechain(self, records):
+        prev = "0" * 64
+        out = []
+        for i, r in enumerate(records):
+            r = dataclasses.replace(r, index=i, prev_hash=prev, record_hash="")
+            r = dataclasses.replace(r, record_hash=r.compute_hash())
+            out.append(r)
+            prev = r.record_hash
+        return out
+
+    def test_save_load_verify_passes(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "checkpoint.json"
+            cp = anchor.checkpoint(e)
+            anchor.save_checkpoint_file(path, cp)
+            anchor.save_checkpoint_file(str(path), cp)  # str path also accepted
+            loaded = anchor.load_checkpoint_file(path)
+            self.assertIs(type(loaded), m.AuditCheckpoint)
+            self.assertEqual(loaded, cp)
+            del cp  # in-memory checkpoint discarded
+            online(e, "sim_user_1", "sim_user_2", 5, "F-1")
+            self.assertTrue(anchor.verify_engine_against_file(e, path)["ok"])
+            self.assertEqual([f.name for f in Path(d).iterdir()], ["checkpoint.json"])  # no temp files left
+
+    def test_rollback_caught_by_file(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        early = (list(e._records), dict(e._balances_nu), set(e._tx_ids))
+        online(e, "sim_user_1", "sim_user_2", 5, "F-1")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "checkpoint.json"
+            anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            e._records, e._balances_nu, e._tx_ids = early
+            self.assertTrue(e.verify_audit_log()["ok"])
+            with self.assertRaises(m.AuditIntegrityError):
+                anchor.verify_engine_against_file(e, path)
+
+    def test_full_rewrite_caught_by_file(self):
+        e = baseline()
+        online(e, "sim_user_1", "sim_user_2", 5, "F-1")
+        anchor = m.AuditCheckpointAnchor()
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "checkpoint.json"
+            anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            idx = [r.tx_id for r in e._records].index("F-1")
+            recs = list(e._records)
+            recs[idx] = dataclasses.replace(recs[idx], timestamp_utc="1999-01-01T00:00:00Z")
+            e._records = self.rechain(recs)
+            self.assertTrue(e.verify_audit_log()["ok"])
+            with self.assertRaises(m.AuditIntegrityError):
+                anchor.verify_engine_against_file(e, path)
+
+    def test_tampered_truncated_or_missing_file_rejected(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "checkpoint.json"
+            anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            good = path.read_bytes()
+            data = json.loads(good)
+            variants = []
+            for key, value in (("record_count", 1), ("head_hash", "f" * 64), ("total_supply_nu", 5),
+                               ("signature", "0" * 64), ("schema_version", 2), ("kind", "OTHER"),
+                               ("record_count", True), ("head_hash", 5)):
+                tampered = dict(data)
+                tampered[key] = value
+                variants.append(json.dumps(tampered, sort_keys=True, separators=(",", ":")).encode())
+            extra = dict(data)
+            extra["extra"] = 1
+            variants.append(json.dumps(extra, sort_keys=True, separators=(",", ":")).encode())
+            variants += [good[: len(good) // 2], b"", b"not json", b"[]", good + b" ",
+                         json.dumps(data, indent=2).encode()]
+            for raw in variants:
+                path.write_bytes(raw)
+                with self.assertRaises(m.AuditIntegrityError, msg=repr(raw[:60])):
+                    anchor.load_checkpoint_file(path)
+                with self.assertRaises(m.AuditIntegrityError):
+                    anchor.verify_engine_against_file(e, path)
+            path.write_bytes(good)
+            with self.assertRaises(m.AuditIntegrityError):
+                m.AuditCheckpointAnchor().load_checkpoint_file(path)  # different anchor key
+            path.unlink()
+            with self.assertRaises(m.AuditIntegrityError):
+                anchor.load_checkpoint_file(path)
+
+    def test_path_and_checkpoint_types(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        cp = anchor.checkpoint(e)
+
+        class PathSub(type(Path())):
+            pass
+
+        class StrSub(str):
+            pass
+        with tempfile.TemporaryDirectory() as d:
+            for bad in (None, 5, StrSub(str(Path(d) / "c.json")), PathSub(Path(d) / "c.json"), b"c.json", ""):
+                with self.assertRaises(m.CheckpointError, msg=repr(bad)):
+                    anchor.save_checkpoint_file(bad, cp)
+                with self.assertRaises(m.CheckpointError, msg=repr(bad)):
+                    anchor.load_checkpoint_file(bad)
+            with self.assertRaises(m.CheckpointError):
+                anchor.save_checkpoint_file(Path(d) / "c.json", dataclasses.replace(cp, signature="0" * 64))
+            with self.assertRaises(m.CheckpointError):
+                anchor.save_checkpoint_file(Path(d) / "c.json", dataclasses.asdict(cp))
+
+    def test_recovery_procedure_documented(self):
+        doc = m.AuditCheckpointAnchor.__doc__
+        for phrase in ("recovery procedure", "save_checkpoint_file", "verify_engine_against_file",
+                       "OUTSIDE the engine process memory"):
+            self.assertIn(phrase, doc)
+
+
+class V3A1DeviceScopedReadTests(unittest.TestCase):
+    def setUp(self):
+        self.e = alice_engine()
+        e = self.e
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+
+    def test_device_sees_only_its_own_pending(self):
+        e = self.e
+        self.assertEqual([p.tx_id for p in e.device_pending_transfers("alice", "phone_a")], ["PA-1"])
+        self.assertEqual([p.tx_id for p in e.device_pending_transfers("alice", "phone_b")], ["PB-1"])
+        self.assertEqual(e.device_visible_pending_nu("alice", "phone_a"), 7_000)
+        self.assertEqual(sorted(p.tx_id for p in e.pending_transfers()), ["PA-1", "PB-1"])
+
+    def test_device_sees_connected_pending_but_not_other_devices(self):
+        e = self.e
+        e.register_device("alice", "phone_c", b"alice phone_c device secret 1")
+        self.assertEqual(e.device_pending_transfers("alice", "phone_c"), ())
+        # connected submissions are impossible while devices are over the allowance, so reconcile first
+        e.reconcile_offline_transfers()
+        self.assertEqual(e.device_pending_transfers("alice", "phone_a"), ())
+
+    def test_connected_pending_visible_to_each_device(self):
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 2, "CONN-1")
+        offline(e, "alice", "carol", 3, "PA-1", device="phone_a")
+        offline(e, "alice", "bob", 3, "PB-1", device="phone_b")
+        self.assertEqual([p.tx_id for p in e.device_pending_transfers("alice", "phone_a")], ["CONN-1", "PA-1"])
+        self.assertEqual([p.tx_id for p in e.device_pending_transfers("alice", "phone_b")], ["CONN-1", "PB-1"])
+
+    def test_unregistered_cross_account_and_bad_ids_rejected(self):
+        e = self.e
+        e.register_device("bob", "bob_phone", b"bob bob_phone device secret 1")
+        with self.assertRaises(m.AuthenticationError):
+            e.device_pending_transfers("alice", "phone_z")  # unregistered
+        with self.assertRaises(m.AuthenticationError):
+            e.device_pending_transfers("alice", "bob_phone")  # registered to bob, not alice
+        with self.assertRaises(m.AuthenticationError):
+            e.device_visible_pending_nu("bob", "phone_a")
+        with self.assertRaises(m.InvalidAccountError):
+            e.device_pending_transfers("ghost", "phone_a")
+        for bad in (None, "bad id", EvilStr("phone_a"), 3):
+            with self.assertRaises(m.InvalidAccountError):
+                e.device_pending_transfers("alice", bad)
+
+    def test_corrupted_state_raises_on_device_read(self):
+        e = self.e
+        e._balances_nu["alice"] = 99_000
+        with self.assertRaises(m.AuditIntegrityError):
+            e.device_pending_transfers("alice", "phone_a")
+
+    def test_single_engine_simulation_documented(self):
+        self.assertIn("SINGLE-ENGINE SIMULATION", m.MSTCTransferEngine.__doc__)
+        self.assertIn("device_pending_transfers()", m.MSTCTransferEngine.__doc__)
+        self.assertIn("Authoritative reconciliation view", m.MSTCTransferEngine.pending_transfers.__doc__)
 
 
 if __name__ == "__main__":

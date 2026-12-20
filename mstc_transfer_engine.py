@@ -25,6 +25,9 @@ Standard library only.
 import hashlib
 import hmac
 import json
+import os
+import tempfile
+from pathlib import Path
 import re
 import secrets
 import time
@@ -361,25 +364,50 @@ class HumanApprovalToken:
         }
 
 
-class ApprovalAuthority:
-    """Separate human-approval authority with its own HMAC-SHA256 signing key.
+def _enrolment_message(operator_id):
+    return _canonical({"kind": "OPERATOR_ENROLMENT", "operator_id": operator_id})
 
-    Simulation-grade external authority pattern: the signing key and operator
-    registry live outside MSTCTransferEngine's account-key map and mutable state.
-    A real deployment would keep this key in an HSM or other external storage and
-    require real operator authentication before issuing a token.
+
+class ApprovalAuthority:
+    """SIMULATION-GRADE TRUSTED TEST AUTHORITY for human approvals.
+
+    This is NOT live external human identity: an "operator" here is a simulation
+    label, and the authority only proves that an approval was issued by whoever
+    holds this authority's keys. It has its own HMAC-SHA256 signing key (for
+    approval tokens) and a separate enrolment_secret (for enrolling operators).
+    Both live outside MSTCTransferEngine's account-key map and mutable state.
+    A real deployment would keep these keys in an HSM or other external storage
+    and require real operator authentication before enrolling or approving.
     """
 
-    def __init__(self, signing_key=None, clock=None):
+    def __init__(self, signing_key=None, clock=None, enrolment_secret=None, initial_operators=()):
         assert_safety_invariants()
         if signing_key is None:
             key = secrets.token_bytes(32)
         else:
             key = _require_secret(signing_key)
+        if enrolment_secret is None:
+            enrol = secrets.token_bytes(32)
+        elif type(enrolment_secret) is not bytes:
+            raise AuthenticationError(
+                f"enrolment_secret must be bytes, got {type(enrolment_secret).__name__}.")
+        elif len(enrolment_secret) < 16:
+            raise AuthenticationError("enrolment_secret must be at least 16 bytes long.")
+        else:
+            enrol = enrolment_secret
+        if hmac.compare_digest(enrol, key):
+            raise AuthenticationError("enrolment_secret must be different from signing_key.")
         if clock is not None and not callable(clock):
             raise MSTCError("clock must be callable or None.")
+        if type(initial_operators) is not tuple and type(initial_operators) is not set                 and type(initial_operators) is not frozenset:
+            raise MSTCError("initial_operators must be a plain tuple, set or frozenset.")
+        operators = set()
+        for op in initial_operators:
+            _require_id(op, "initial operator_id")
+            operators.add(op)
         self.__signing_key = key
-        self._operators = set()
+        self.__enrolment_secret = enrol
+        self._operators = operators
         self._clock = time.time if clock is None else clock
         self._counter = 0
 
@@ -390,9 +418,28 @@ class ApprovalAuthority:
             raise MSTCError("clock must return a number.")
         return value
 
-    def register_operator(self, operator_id):
+    @staticmethod
+    def sign_operator_enrolment(enrolment_secret, operator_id):
+        """Simulation helper: HMAC-SHA256 enrolment proof for operator_id made with enrolment_secret."""
+        assert_safety_invariants()
+        if type(enrolment_secret) is not bytes or len(enrolment_secret) == 0:
+            raise AuthenticationError("enrolment_secret must be non-empty bytes.")
+        _require_id(operator_id, "operator_id")
+        return hmac.new(enrolment_secret, _enrolment_message(operator_id), "sha256").hexdigest()
+
+    def register_operator(self, operator_id, enrolment_proof=None):
+        """Enrol operator_id, only with a valid enrolment proof made with this authority's enrolment_secret."""
         assert_safety_invariants()
         _require_id(operator_id, "operator_id")
+        if type(enrolment_proof) is not str or re.fullmatch(r"\A[0-9a-f]{64}\Z", enrolment_proof) is None:
+            raise AuthenticationError("operator enrolment needs a valid enrolment_proof (64 lowercase hex).")
+        expected = hmac.new(self.__enrolment_secret, _enrolment_message(operator_id), "sha256").hexdigest()
+        if not hmac.compare_digest(expected, enrolment_proof):
+            raise AuthenticationError("operator enrolment proof does not verify (unauthenticated enrolment).")
+        if type(self._operators) is not set:
+            raise ApprovalError("operator registry is not a plain set.")
+        if operator_id in self._operators:
+            raise ApprovalError(f"operator {operator_id!r} is already enrolled.")
         self._operators.add(operator_id)
         return True
 
@@ -470,6 +517,20 @@ class AuditCheckpointAnchor:
     ledger history (or a rollback to an earlier state) cannot also forge a new
     checkpoint. A real deployment would store the anchor key and the checkpoints
     in an HSM or external append-only storage.
+
+    Durable checkpoint storage and recovery procedure (simulation-grade):
+      1. Keep the anchor signing key OUTSIDE the engine process memory (separate
+         file, HSM or external service), never inside MSTCTransferEngine.
+      2. After a verified state, call checkpoint(engine) and persist it with
+         save_checkpoint_file(path), where path is OUTSIDE the engine's mutable
+         memory (a separate file, ideally on external or append-only storage).
+      3. On restart or suspected tampering, call verify_engine_against_file(engine, path)
+         (or load_checkpoint_file(path) then verify_engine()). Resume operations only
+         if it returns ok; otherwise stop and restore the ledger from a trusted copy.
+      4. After new verified work, write a new checkpoint file.
+    The persisted file catches a full in-memory history rewrite or rollback even
+    when the in-memory checkpoint object was discarded, as long as the file and
+    the anchor key were not both rewritten by the attacker.
     """
 
     def __init__(self, signing_key=None):
@@ -538,9 +599,86 @@ class AuditCheckpointAnchor:
         return {"ok": True, "record_count": checkpoint.record_count}
 
 
+    @staticmethod
+    def _checkpoint_path(path):
+        if type(path) is str:
+            if path == "":
+                raise CheckpointError("checkpoint path must not be empty.")
+            return Path(path)
+        if type(path) is type(Path()):
+            return path
+        raise CheckpointError(f"checkpoint path must be an exact str or Path, got {type(path).__name__}.")
+
+    def save_checkpoint_file(self, path, checkpoint):
+        """Atomically persist a signed checkpoint as canonical JSON (temp file + fsync + os.replace)."""
+        assert_safety_invariants()
+        target = self._checkpoint_path(path)
+        self._check_signature(checkpoint)
+        data = _canonical({
+            "kind": "MSTC-AUDIT-CHECKPOINT-FILE", "schema_version": 1,
+            "record_count": checkpoint.record_count, "head_hash": checkpoint.head_hash,
+            "total_supply_nu": checkpoint.total_supply_nu, "signature": checkpoint.signature,
+        })
+        directory = target.parent if str(target.parent) != "" else Path(".")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(directory))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, str(target))
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return str(target)
+
+    def load_checkpoint_file(self, path):
+        """Load and verify a persisted checkpoint file. Any tampering raises AuditIntegrityError."""
+        assert_safety_invariants()
+        target = self._checkpoint_path(path)
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise CheckpointError(f"checkpoint file could not be read: {exc}")
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise CheckpointError(f"checkpoint file is not valid JSON: {exc}")
+        keys = {"kind", "schema_version", "record_count", "head_hash", "total_supply_nu", "signature"}
+        if type(data) is not dict or set(data) != keys:
+            raise CheckpointError("checkpoint file has missing or unknown fields")
+        if type(data["kind"]) is not str or data["kind"] != "MSTC-AUDIT-CHECKPOINT-FILE":
+            raise CheckpointError("checkpoint file kind is wrong")
+        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            raise CheckpointError("checkpoint file schema_version is wrong")
+        if (type(data["record_count"]) is not int or type(data["total_supply_nu"]) is not int
+                or type(data["head_hash"]) is not str or type(data["signature"]) is not str):
+            raise CheckpointError("checkpoint file fields have the wrong types")
+        checkpoint = AuditCheckpoint(data["record_count"], data["head_hash"], data["total_supply_nu"],
+                                     data["signature"])
+        self._check_signature(checkpoint)
+        if _canonical(data) != raw:
+            raise CheckpointError("checkpoint file is not in canonical form")
+        return checkpoint
+
+    def verify_engine_against_file(self, engine, path):
+        """Load the persisted checkpoint file and verify engine against it."""
+        assert_safety_invariants()
+        checkpoint = self.load_checkpoint_file(path)
+        return self.verify_engine(engine, checkpoint)
+
 
 class MSTCTransferEngine:
     """Simulation-only MSTC-001 transfer engine.
+
+    Offline devices are a SINGLE-ENGINE SIMULATION of disconnected devices: all
+    devices' pending transfers live in this one engine. pending_transfers() is the
+    authoritative reconciliation view (everything pending). device_pending_transfers()
+    enforces the device-scoped visibility boundary: one disconnected device sees only
+    connected pending transfers and its own pending transfers.
 
     All state-changing operations run under one re-entrant lock, verify the
     whole ledger first, validate everything before touching state, and roll
@@ -611,10 +749,33 @@ class MSTCTransferEngine:
         return format_nu_as_stc(self.total_supply_nu())
 
     def pending_transfers(self):
+        """Authoritative reconciliation view: every pending offline transfer (single-engine simulation)."""
         assert_safety_invariants()
         with self._lock:
             self.verify_audit_log()
             return tuple(self._pending)
+
+    def device_pending_transfers(self, account_id, device_id):
+        """Device-scoped view: pending transfers of account_id visible to its registered device_id.
+
+        Returns only connected pending transfers of account_id plus pending transfers
+        submitted by this specific device_id. Never returns another disconnected
+        device's pending transfers.
+        """
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            self._require_account(account_id, "account_id")
+            _require_id(device_id, "device_id")
+            if (account_id, device_id) not in self._devices:
+                raise AuthenticationError(f"device {device_id!r} is not registered for {account_id!r}.")
+            return tuple(p for p in self._pending
+                         if p.sender == account_id and (p.connected is True or p.device_id == device_id))
+
+    def device_visible_pending_nu(self, account_id, device_id):
+        """Total NU of the pending transfers visible to this registered device."""
+        assert_safety_invariants()
+        return sum(p.amount_nu for p in self.device_pending_transfers(account_id, device_id))
 
     def quarantined_transfers(self):
         assert_safety_invariants()
