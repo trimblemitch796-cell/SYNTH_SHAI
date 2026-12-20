@@ -27,6 +27,7 @@ import hmac
 import json
 import re
 import secrets
+import time
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -111,6 +112,18 @@ class SimulatedCrashError(MSTCError):
 
 class AuditIntegrityError(MSTCError):
     """Raised by verify_audit_log() when the ledger or its audit log does not check out."""
+
+
+class ApprovalError(AuthenticationError):
+    """Raised when a human approval token is missing, forged, expired, reused or mismatched."""
+
+
+class ReservedTransactionIdError(DuplicateTransactionError):
+    """Raised when a user-supplied tx_id uses the reserved derived-ID namespace (S-/Q-/R- + 32 hex)."""
+
+
+class CheckpointError(AuditIntegrityError):
+    """Raised when the ledger does not match an independently signed audit checkpoint."""
 
 
 # ------------------------------------------------------------------
@@ -218,6 +231,33 @@ def _compute_auth(secret, tx_id, mode, sender, receiver, amount_nu):
     return hmac.new(secret, _auth_message(tx_id, mode, sender, receiver, amount_nu), "sha256").hexdigest()
 
 
+def _device_bound_message(kind, tx_id, sender, receiver, amount_nu, device_id):
+    """Canonical bytes for OFFLINE_DEVICE signatures; device_id is bound into the payload."""
+    canonical = json.dumps(
+        {"kind": kind, "tx_id": tx_id, "mode": "OFFLINE_DEVICE", "sender": sender, "receiver": receiver,
+         "amount_nu": amount_nu, "device_id": device_id},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+    return canonical.encode("utf-8")
+
+
+def _compute_device_owner_auth(secret, tx_id, sender, receiver, amount_nu, device_id):
+    """Account owner's authorisation of an OFFLINE_DEVICE transfer (binds device_id)."""
+    return hmac.new(secret, _device_bound_message("MSTC-OWNER-DEVICE-AUTH", tx_id, sender, receiver,
+                                                  amount_nu, device_id), "sha256").hexdigest()
+
+
+def _compute_device_auth(device_secret, tx_id, sender, receiver, amount_nu, device_id):
+    """Registered device's own signature of an OFFLINE_DEVICE transfer (binds device_id)."""
+    return hmac.new(device_secret, _device_bound_message("MSTC-DEVICE-AUTH", tx_id, sender, receiver,
+                                                         amount_nu, device_id), "sha256").hexdigest()
+
+
+def _is_reserved_tx_id(tx_id):
+    """True for the reserved derived-ID namespace: S-, Q- or R- followed by 32 lowercase hex chars."""
+    return type(tx_id) is str and re.fullmatch(r"\A[SQR]-[0-9a-f]{32}\Z", tx_id) is not None
+
+
 # ------------------------------------------------------------------
 # Audit record
 # ------------------------------------------------------------------
@@ -241,6 +281,11 @@ class MSTCTransferRecord:
     amount_stc: int
     amount_nu: int
     auth_token: str
+    device_auth_token: str
+    approval_id: str
+    approved_by: str
+    approval_expires_at: int
+    approval_signature: str
     timestamp_utc: str
     prev_hash: str
     record_hash: str
@@ -268,6 +313,7 @@ class _PendingOffline:
     device_id: str
     amount_nu: int
     auth_token: str
+    device_auth_token: str
     connected: bool
 
 
@@ -281,7 +327,216 @@ class _Quarantined:
     device_id: str
     amount_nu: int
     auth_token: str
+    device_auth_token: str
     reason: str
+
+
+def _canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class HumanApprovalToken:
+    """A frozen, signed human approval for exactly one quarantine decision.
+
+    Bound to (approval_id, tx_id, decision, operator_id, expires_at_epoch) by an
+    HMAC-SHA256 signature made by the separate ApprovalAuthority.
+    """
+
+    approval_id: str
+    tx_id: str
+    decision: str
+    operator_id: str
+    expires_at_epoch: int
+    signature: str
+
+    def signed_fields(self):
+        return {
+            "kind": "MSTC-HUMAN-APPROVAL",
+            "approval_id": self.approval_id,
+            "tx_id": self.tx_id,
+            "decision": self.decision,
+            "operator_id": self.operator_id,
+            "expires_at_epoch": self.expires_at_epoch,
+        }
+
+
+class ApprovalAuthority:
+    """Separate human-approval authority with its own HMAC-SHA256 signing key.
+
+    Simulation-grade external authority pattern: the signing key and operator
+    registry live outside MSTCTransferEngine's account-key map and mutable state.
+    A real deployment would keep this key in an HSM or other external storage and
+    require real operator authentication before issuing a token.
+    """
+
+    def __init__(self, signing_key=None, clock=None):
+        assert_safety_invariants()
+        if signing_key is None:
+            key = secrets.token_bytes(32)
+        else:
+            key = _require_secret(signing_key)
+        if clock is not None and not callable(clock):
+            raise MSTCError("clock must be callable or None.")
+        self.__signing_key = key
+        self._operators = set()
+        self._clock = time.time if clock is None else clock
+        self._counter = 0
+
+    def now(self):
+        assert_safety_invariants()
+        value = self._clock()
+        if type(value) is not int and type(value) is not float:
+            raise MSTCError("clock must return a number.")
+        return value
+
+    def register_operator(self, operator_id):
+        assert_safety_invariants()
+        _require_id(operator_id, "operator_id")
+        self._operators.add(operator_id)
+        return True
+
+    def operators(self):
+        assert_safety_invariants()
+        return tuple(sorted(self._operators)) if type(self._operators) is set else ()
+
+    def _signature(self, token):
+        return hmac.new(self.__signing_key, _canonical(HumanApprovalToken.signed_fields(token)), "sha256").hexdigest()
+
+    def issue_approval(self, operator_id, tx_id, decision, ttl_seconds=300, approval_id=None):
+        """Issue a single-use approval for operator_id to apply decision to the quarantined tx_id."""
+        assert_safety_invariants()
+        if type(self._operators) is not set:
+            raise ApprovalError("operator registry is not a plain set.")
+        _require_id(operator_id, "operator_id")
+        if operator_id not in self._operators:
+            raise ApprovalError(f"operator {operator_id!r} is not registered.")
+        _require_id(tx_id, "tx_id")
+        if type(decision) is not str or decision not in ("settle", "cancel"):
+            raise MSTCError('decision must be "settle" or "cancel".')
+        _require_positive_int(ttl_seconds, "ttl_seconds")
+        if approval_id is None:
+            self._counter += 1
+            approval_id = f"APPR-{self._counter}-{secrets.token_hex(8)}"
+        _require_id(approval_id, "approval_id")
+        expires = int(self.now()) + ttl_seconds
+        draft = HumanApprovalToken(approval_id, tx_id, decision, operator_id, expires, "")
+        return HumanApprovalToken(approval_id, tx_id, decision, operator_id, expires, self._signature(draft))
+
+    def verify_approval(self, token, tx_id, decision):
+        """Verify an approval token for this exact tx_id and decision. Returns the operator_id."""
+        assert_safety_invariants()
+        if type(token) is not HumanApprovalToken:
+            raise ApprovalError(
+                f"approval must be an exact HumanApprovalToken issued by the ApprovalAuthority, "
+                f"got {type(token).__name__}.")
+        for name in ("approval_id", "tx_id", "operator_id"):
+            if not _is_valid_id(getattr(token, name)):
+                raise ApprovalError(f"approval {name} is invalid.")
+        if type(token.decision) is not str or token.decision not in ("settle", "cancel"):
+            raise ApprovalError("approval decision is invalid.")
+        if type(token.expires_at_epoch) is not int:
+            raise ApprovalError("approval expiry must be a whole number.")
+        if not _is_hash(token.signature):
+            raise ApprovalError("approval signature is malformed.")
+        if not hmac.compare_digest(self._signature(token), token.signature):
+            raise ApprovalError("approval signature does not verify (forged or tampered approval).")
+        if type(self._operators) is not set or token.operator_id not in self._operators:
+            raise ApprovalError(f"approving operator {token.operator_id!r} is not registered.")
+        if token.tx_id != tx_id:
+            raise ApprovalError("approval is bound to a different tx_id.")
+        if token.decision != decision:
+            raise ApprovalError("approval is bound to a different decision.")
+        if not (self.now() <= token.expires_at_epoch):
+            raise ApprovalError("approval has expired.")
+        return token.operator_id
+
+
+@dataclass(frozen=True)
+class AuditCheckpoint:
+    """A frozen, independently signed anchor: (record_count, head_hash, total_supply_nu)."""
+
+    record_count: int
+    head_hash: str
+    total_supply_nu: int
+    signature: str
+
+
+class AuditCheckpointAnchor:
+    """Independent signed audit checkpoint anchor with its own signing key.
+
+    Simulation-grade external anchor pattern: the key is held outside the
+    MSTCTransferEngine's mutable state, so an in-memory rewrite of the whole
+    ledger history (or a rollback to an earlier state) cannot also forge a new
+    checkpoint. A real deployment would store the anchor key and the checkpoints
+    in an HSM or external append-only storage.
+    """
+
+    def __init__(self, signing_key=None):
+        assert_safety_invariants()
+        self.__signing_key = secrets.token_bytes(32) if signing_key is None else _require_secret(signing_key)
+
+    def sign_checkpoint(self, record_count, head_hash, total_supply_nu):
+        assert_safety_invariants()
+        _require_non_negative_int(record_count, "record_count")
+        if not _is_hash(head_hash):
+            raise CheckpointError("head_hash must be a 64-character lowercase hex SHA-256.")
+        _require_non_negative_int(total_supply_nu, "total_supply_nu")
+        sig = hmac.new(self.__signing_key, _canonical({
+            "kind": "MSTC-AUDIT-CHECKPOINT", "record_count": record_count,
+            "head_hash": head_hash, "total_supply_nu": total_supply_nu}), "sha256").hexdigest()
+        return AuditCheckpoint(record_count, head_hash, total_supply_nu, sig)
+
+    def _check_signature(self, checkpoint):
+        if type(checkpoint) is not AuditCheckpoint:
+            raise CheckpointError("checkpoint must be an exact AuditCheckpoint.")
+        if (type(checkpoint.record_count) is not int or checkpoint.record_count < 0
+                or not _is_hash(checkpoint.head_hash) or type(checkpoint.total_supply_nu) is not int
+                or not _is_hash(checkpoint.signature)):
+            raise CheckpointError("checkpoint fields are malformed.")
+        expected = hmac.new(self.__signing_key, _canonical({
+            "kind": "MSTC-AUDIT-CHECKPOINT", "record_count": checkpoint.record_count,
+            "head_hash": checkpoint.head_hash, "total_supply_nu": checkpoint.total_supply_nu}),
+            "sha256").hexdigest()
+        if not hmac.compare_digest(expected, checkpoint.signature):
+            raise CheckpointError("checkpoint signature does not verify.")
+
+    def checkpoint(self, engine):
+        """Sign the engine's current (record_count, head_hash, total_supply_nu)."""
+        assert_safety_invariants()
+        if type(engine) is not MSTCTransferEngine:
+            raise CheckpointError("engine must be an exact MSTCTransferEngine.")
+        with engine._lock:
+            engine.verify_audit_log()
+            records = engine._records
+            head = records[-1].record_hash if records else "0" * 64
+            return self.sign_checkpoint(len(records), head, sum(engine._balances_nu.values()))
+
+    def verify_engine(self, engine, checkpoint):
+        """Check that engine still contains the signed checkpoint as a prefix of its history."""
+        assert_safety_invariants()
+        if type(engine) is not MSTCTransferEngine:
+            raise CheckpointError("engine must be an exact MSTCTransferEngine.")
+        self._check_signature(checkpoint)
+        with engine._lock:
+            engine.verify_audit_log()
+            records = engine._records
+            if len(records) < checkpoint.record_count:
+                raise CheckpointError(
+                    f"ledger has {len(records)} records but the checkpoint anchors {checkpoint.record_count}: "
+                    "history was rolled back.")
+            if checkpoint.record_count == 0:
+                head = "0" * 64
+                supply = 0
+            else:
+                head = records[checkpoint.record_count - 1].record_hash
+                supply = sum(r.amount_nu for r in records[:checkpoint.record_count] if r.action == "SEED")
+            if head != checkpoint.head_hash:
+                raise CheckpointError("ledger history does not match the checkpoint head hash (rewritten).")
+            if supply != checkpoint.total_supply_nu:
+                raise CheckpointError("supply at the checkpoint does not match.")
+        return {"ok": True, "record_count": checkpoint.record_count}
+
 
 
 class MSTCTransferEngine:
@@ -292,72 +547,135 @@ class MSTCTransferEngine:
     back completely if anything goes wrong.
     """
 
-    def __init__(self):
+    def __init__(self, approval_authority=None):
         assert_safety_invariants()
         self._lock = threading.RLock()
+        if approval_authority is not None and type(approval_authority) is not ApprovalAuthority:
+            raise MSTCError("approval_authority must be an exact ApprovalAuthority or None.")
+        self._approval_authority = approval_authority
         self._accounts = {}          # account_id -> secret key (bytes)
+        self._devices = {}           # (account_id, device_id) -> device secret key (bytes)
         self._balances_nu = {}       # account_id -> balance in NU
         self._allowances_nu = {}     # account_id -> reserved offline allowance in NU
         self._pending = []           # list of _PendingOffline
         self._quarantine = []        # list of _Quarantined
         self._records = []           # list of MSTCTransferRecord
         self._tx_ids = set()         # every tx_id ever used
+        self._used_approval_ids = set()  # single-use human approval ids already consumed
         self._seeded_nu = 0          # total NU seeded (the supply transfers must conserve)
         self._fault_after_debit = None  # test-only crash hook (callable or None)
 
-    # ---------------- read-only views ----------------
+    # ---------------- verified authoritative reads ----------------
+    # Every authoritative read takes the engine lock and verifies the whole ledger
+    # first, so corrupted live state raises AuditIntegrityError instead of
+    # returning corrupted figures.
 
-    @property
-    def records(self):
-        """Read-only view of the audit log (a tuple)."""
+    def _verified_account(self, account_id):
+        self.verify_audit_log()
+        _require_id(account_id, "account_id")
+        if account_id not in self._balances_nu:
+            raise InvalidAccountError(f"unknown account {account_id!r}")
+
+    def balance_nu(self, account_id):
+        assert_safety_invariants()
         with self._lock:
-            return tuple(self._records) if type(self._records) is list else self._records
+            self._verified_account(account_id)
+            return self._balances_nu[account_id]
+
+    def balance_stc(self, account_id):
+        assert_safety_invariants()
+        return format_nu_as_stc(self.balance_nu(account_id))
+
+    def available_balance_nu(self, account_id):
+        """Balance the account may spend online: balance minus reserved offline allowance."""
+        assert_safety_invariants()
+        with self._lock:
+            self._verified_account(account_id)
+            return self._balances_nu[account_id] - self._allowances_nu.get(account_id, 0)
+
+    def offline_allowance_nu(self, account_id):
+        """Offline allowance still reserved for this account (NU)."""
+        assert_safety_invariants()
+        with self._lock:
+            self._verified_account(account_id)
+            return self._allowances_nu.get(account_id, 0)
+
+    def total_supply_nu(self):
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            return sum(self._balances_nu.values())
+
+    def total_supply_stc(self):
+        assert_safety_invariants()
+        return format_nu_as_stc(self.total_supply_nu())
+
+    def pending_transfers(self):
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            return tuple(self._pending)
+
+    def quarantined_transfers(self):
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            return tuple(self._quarantine)
+
+    def audit_records(self):
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            return tuple(self._records)
 
     def accounts(self):
+        assert_safety_invariants()
         with self._lock:
-            return tuple(sorted(self._accounts)) if type(self._accounts) is dict else ()
+            self.verify_audit_log()
+            return tuple(sorted(self._accounts))
+
+    def registered_devices(self):
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            return tuple(sorted(self._devices))
+
+    # v1 read names kept as verified aliases
+    @property
+    def records(self):
+        """Read-only verified view of the audit log (a tuple)."""
+        assert_safety_invariants()
+        return self.audit_records()
 
     def all_balances_nu(self):
+        assert_safety_invariants()
         with self._lock:
+            self.verify_audit_log()
             return dict(self._balances_nu)
 
     def get_balance_nu(self, account_id):
-        _require_id(account_id, "account_id")
-        with self._lock:
-            if account_id not in self._balances_nu:
-                raise InvalidAccountError(f"unknown account {account_id!r}")
-            return self._balances_nu[account_id]
+        assert_safety_invariants()
+        return self.balance_nu(account_id)
 
     def get_balance_stc(self, account_id):
-        return format_nu_as_stc(self.get_balance_nu(account_id))
+        assert_safety_invariants()
+        return self.balance_stc(account_id)
 
     def get_allowance_nu(self, account_id):
-        """Offline allowance still reserved for this account (NU)."""
-        _require_id(account_id, "account_id")
-        with self._lock:
-            if account_id not in self._balances_nu:
-                raise InvalidAccountError(f"unknown account {account_id!r}")
-            return self._allowances_nu.get(account_id, 0)
+        assert_safety_invariants()
+        return self.offline_allowance_nu(account_id)
 
     def get_available_nu(self, account_id):
-        """Balance the account may spend online: balance minus reserved offline allowance."""
-        _require_id(account_id, "account_id")
-        with self._lock:
-            if account_id not in self._balances_nu:
-                raise InvalidAccountError(f"unknown account {account_id!r}")
-            return self._balances_nu[account_id] - self._allowances_nu.get(account_id, 0)
-
-    def total_supply_nu(self):
-        with self._lock:
-            return sum(self._balances_nu.values())
+        assert_safety_invariants()
+        return self.available_balance_nu(account_id)
 
     def pending_offline(self):
-        with self._lock:
-            return tuple(self._pending)
+        assert_safety_invariants()
+        return self.pending_transfers()
 
     def quarantined(self):
-        with self._lock:
-            return tuple(self._quarantine)
+        assert_safety_invariants()
+        return self.quarantined_transfers()
 
     # ---------------- internal helpers ----------------
 
@@ -365,26 +683,30 @@ class MSTCTransferEngine:
         """Exact container types for every internal container (subclasses/tuples rejected)."""
         for name, value, expected in (
             ("accounts", self._accounts, dict),
+            ("devices", self._devices, dict),
             ("balances", self._balances_nu, dict),
             ("allowances", self._allowances_nu, dict),
             ("pending offline list", self._pending, list),
             ("quarantine ledger", self._quarantine, list),
             ("audit log", self._records, list),
             ("tx_id index", self._tx_ids, set),
+            ("used approval id set", self._used_approval_ids, set),
         ):
             if type(value) is not expected:
                 raise AuditIntegrityError(f"{name} is not a plain {expected.__name__}")
 
     def _snapshot(self):
         return (
-            dict(self._accounts), dict(self._balances_nu), dict(self._allowances_nu),
+            dict(self._accounts), dict(self._devices), dict(self._balances_nu), dict(self._allowances_nu),
             list(self._pending), list(self._quarantine), list(self._records),
-            set(self._tx_ids), self._seeded_nu,
+            set(self._tx_ids), set(self._used_approval_ids), self._seeded_nu,
         )
 
     def _restore(self, snap):
-        (accounts, balances, allowances, pending, quarantine, records, tx_ids, seeded) = snap
+        (accounts, devices, balances, allowances, pending, quarantine, records, tx_ids, used, seeded) = snap
         self._accounts = accounts
+        self._devices = devices
+        self._used_approval_ids = used
         self._balances_nu = balances
         self._allowances_nu = allowances
         self._pending = pending
@@ -394,7 +716,8 @@ class MSTCTransferEngine:
         self._seeded_nu = seeded
 
     def _append_record(self, tx_id, action, mode, sender, receiver, device_id, amount_nu, auth_token,
-                       ref_tx_id=""):
+                       ref_tx_id="", device_auth_token="", approval_id="", approved_by="",
+                       approval_expires_at=0, approval_signature=""):
         prev_hash = self._records[-1].record_hash if self._records else "0" * 64
         fields = dict(
             index=len(self._records),
@@ -408,6 +731,11 @@ class MSTCTransferEngine:
             amount_stc=amount_nu // 1000,
             amount_nu=amount_nu,
             auth_token=auth_token,
+            device_auth_token=device_auth_token,
+            approval_id=approval_id,
+            approved_by=approved_by,
+            approval_expires_at=approval_expires_at,
+            approval_signature=approval_signature,
             timestamp_utc=_utc_now_iso(),
             prev_hash=prev_hash,
         )
@@ -441,6 +769,10 @@ class MSTCTransferEngine:
 
     def _require_unused_tx(self, tx_id):
         _require_id(tx_id, "tx_id")
+        if _is_reserved_tx_id(tx_id):
+            raise ReservedTransactionIdError(
+                f"tx_id {tx_id!r} is reserved for settlement/quarantine/resolution records; nothing was changed."
+            )
         if tx_id in self._tx_ids:
             raise DuplicateTransactionError(f"tx_id {tx_id!r} already exists; nothing was changed.")
         return tx_id
@@ -457,6 +789,7 @@ class MSTCTransferEngine:
 
     def set_fault_hook_for_tests(self, hook):
         """TEST ONLY: call hook() right after the debit, to prove full rollback on a crash."""
+        assert_safety_invariants()
         if hook is not None and not callable(hook):
             raise MSTCError("fault hook must be callable or None.")
         with self._lock:
@@ -499,8 +832,34 @@ class MSTCTransferEngine:
                 raise
             return record
 
+    def register_device(self, account_id, device_id, device_secret):
+        """Register a device credential for account_id, separate from the account owner's secret.
+
+        OFFLINE_DEVICE transfers must carry both the owner's device-bound authorisation and
+        a signature made with this device credential.
+        """
+        assert_safety_invariants()
+        with self._lock:
+            self.verify_audit_log()
+            self._require_account(account_id, "account_id")
+            _require_id(device_id, "device_id")
+            key = _require_secret(device_secret)
+            if (account_id, device_id) in self._devices:
+                raise InvalidAccountError(f"device {device_id!r} is already registered for {account_id!r}")
+            if any(hmac.compare_digest(k, key) for k in self._accounts.values() if type(k) is bytes):
+                raise AuthenticationError("device_secret must be different from every account secret.")
+            if any(hmac.compare_digest(k, key) for k in self._devices.values() if type(k) is bytes):
+                raise AuthenticationError("device_secret is already used by another device.")
+            self._devices[(account_id, device_id)] = key
+            try:
+                self.verify_audit_log()
+            except BaseException:
+                del self._devices[(account_id, device_id)]
+                raise
+            return True
+
     @classmethod
-    def from_v10_baseline(cls, secret_keys=None):
+    def from_v10_baseline(cls, secret_keys=None, approval_authority=None):
         """Seed a new engine from the verified STC v10 baseline (100 STC / 100,000 NU).
 
         Rebuilds the v10 ledger exactly as the v10 Step 2/3 demos do (read-only use of
@@ -526,7 +885,7 @@ class MSTCTransferEngine:
             secret_keys = {}
         if type(secret_keys) is not dict:
             raise MSTCError("secret_keys must be a plain dict")
-        engine = cls()
+        engine = cls(approval_authority=approval_authority)
         for account_id in ("sim_user_1", "sim_user_2", "sim_user_3"):
             engine.register_account(
                 account_id,
@@ -539,26 +898,54 @@ class MSTCTransferEngine:
         engine.verify_audit_log()
         return engine
 
-    def sign(self, signer, tx_id, mode, sender, receiver, amount_stc):
-        """Simulation helper: make signer's HMAC-SHA256 token for a transfer (amount in whole STC)."""
+    def sign(self, signer, tx_id, mode, sender, receiver, amount_stc, device_id=None):
+        """Simulation helper: make signer's HMAC-SHA256 token for a transfer (amount in whole STC).
+
+        Modes: ONLINE, OFFLINE, OFFLINE_DEVICE (requires device_id, which is bound into the
+        signed payload), ALLOWANCE_ALLOCATE and ALLOWANCE_RELEASE (separate domains).
+        """
         assert_safety_invariants()
         with self._lock:
             self._require_account(signer, "signer")
             _require_id(tx_id, "tx_id")
-            if type(mode) is not str or mode not in ("ONLINE", "OFFLINE", "OFFLINE_DEVICE", "ALLOWANCE"):
-                raise MSTCError("mode must be ONLINE, OFFLINE, OFFLINE_DEVICE or ALLOWANCE.")
+            if type(mode) is not str or mode not in (
+                    "ONLINE", "OFFLINE", "OFFLINE_DEVICE", "ALLOWANCE_ALLOCATE", "ALLOWANCE_RELEASE"):
+                raise MSTCError(
+                    "mode must be ONLINE, OFFLINE, OFFLINE_DEVICE, ALLOWANCE_ALLOCATE or ALLOWANCE_RELEASE.")
             _require_id(sender, "sender")
             if type(receiver) is not str:
                 raise InvalidAccountError("receiver must be text.")
             if receiver != "":
                 _require_id(receiver, "receiver")
             amount_nu = stc_to_nu(amount_stc)
+            if mode == "OFFLINE_DEVICE":
+                _require_id(device_id, "device_id")
+                return _compute_device_owner_auth(self._accounts[signer], tx_id, sender, receiver,
+                                                  amount_nu, device_id)
+            if device_id is not None:
+                raise MSTCError("device_id is only used with mode OFFLINE_DEVICE.")
             return _compute_auth(self._accounts[signer], tx_id, mode, sender, receiver, amount_nu)
+
+    def sign_device(self, account_id, device_id, tx_id, sender, receiver, amount_stc):
+        """Simulation helper: make the registered device's HMAC-SHA256 token for an OFFLINE_DEVICE transfer."""
+        assert_safety_invariants()
+        with self._lock:
+            self._require_account(account_id, "account_id")
+            _require_id(device_id, "device_id")
+            _require_id(tx_id, "tx_id")
+            _require_id(sender, "sender")
+            _require_id(receiver, "receiver")
+            amount_nu = stc_to_nu(amount_stc)
+            key = self._devices.get((account_id, device_id))
+            if type(key) is not bytes:
+                raise AuthenticationError(f"device {device_id!r} is not registered for {account_id!r}.")
+            return _compute_device_auth(key, tx_id, sender, receiver, amount_nu, device_id)
 
     # ---------------- online authoritative transfer ----------------
 
     def share_credit(self, sender, receiver, amount, *, tx_id, auth_token):
         """Online atomic transfer of whole STC from sender to receiver (see transfer_online)."""
+        assert_safety_invariants()
         return self.transfer_online(sender, receiver, amount, tx_id=tx_id, auth_token=auth_token)
 
     def transfer_online(self, sender, receiver, amount, *, tx_id, auth_token):
@@ -636,7 +1023,7 @@ class MSTCTransferEngine:
             self._require_account(account_id, "account_id")
             amount_nu = stc_to_nu(amount)
             self._require_unused_tx(tx_id)
-            self._verify_auth(account_id, auth_token, tx_id, "ALLOWANCE", account_id, "", amount_nu)
+            self._verify_auth(account_id, auth_token, tx_id, "ALLOWANCE_ALLOCATE", account_id, "", amount_nu)
             available = self._balances_nu[account_id] - self._allowances_nu.get(account_id, 0)
             if available < amount_nu:
                 raise InsufficientBalanceError(
@@ -662,7 +1049,7 @@ class MSTCTransferEngine:
             self._require_account(account_id, "account_id")
             amount_nu = stc_to_nu(amount)
             self._require_unused_tx(tx_id)
-            self._verify_auth(account_id, auth_token, tx_id, "ALLOWANCE", account_id, "", amount_nu)
+            self._verify_auth(account_id, auth_token, tx_id, "ALLOWANCE_RELEASE", account_id, "", amount_nu)
             free = (self._allowances_nu.get(account_id, 0) - self._pending_nu_for(account_id)
                     - self._quarantined_nu_for(account_id))
             if free < amount_nu:
@@ -681,7 +1068,23 @@ class MSTCTransferEngine:
                 raise
             return record
 
-    def _submit_offline(self, sender, receiver, amount, tx_id, auth_token, device_id, connected):
+    def _verify_device_auth(self, account_id, device_id, device_auth_token, tx_id, sender, receiver, amount_nu):
+        """Check the registered device's HMAC-SHA256 token (device_id bound into the payload)."""
+        key = self._devices.get((account_id, device_id))
+        if type(key) is not bytes:
+            raise AuthenticationError(f"device {device_id!r} is not registered for {account_id!r}.")
+        if type(device_auth_token) is not str:
+            raise AuthenticationError(
+                f"device authentication token must be text, got {type(device_auth_token).__name__}.")
+        if re.fullmatch(r"\A[0-9a-f]{64}\Z", device_auth_token) is None:
+            raise AuthenticationError("device authentication token is not a 64-character lowercase hex HMAC.")
+        expected = _compute_device_auth(key, tx_id, sender, receiver, amount_nu, device_id)
+        if not hmac.compare_digest(expected, device_auth_token):
+            raise AuthenticationError("device authentication failed: token does not match this device/transfer.")
+        return True
+
+    def _submit_offline(self, sender, receiver, amount, tx_id, auth_token, device_id, connected,
+                        device_auth_token=""):
         assert_safety_invariants()
         with self._lock:
             self.verify_audit_log()
@@ -693,38 +1096,57 @@ class MSTCTransferEngine:
             _require_id(device_id, "device_id")
             self._require_unused_tx(tx_id)
             mode = "OFFLINE" if connected else "OFFLINE_DEVICE"
-            self._verify_auth(sender, auth_token, tx_id, mode, sender, receiver, amount_nu)
+            if connected:
+                if device_auth_token != "":
+                    raise AuthenticationError("device_auth_token is only used for OFFLINE_DEVICE transfers.")
+                self._verify_auth(sender, auth_token, tx_id, "OFFLINE", sender, receiver, amount_nu)
+            else:
+                # Device-bound: the owner's authorisation binds device_id, AND the registered
+                # device must sign with its own separate credential.
+                if type(auth_token) is not str or re.fullmatch(r"\A[0-9a-f]{64}\Z", auth_token) is None:
+                    raise AuthenticationError("authentication token is missing or malformed.")
+                expected = _compute_device_owner_auth(self._accounts[sender], tx_id, sender, receiver,
+                                                      amount_nu, device_id)
+                if not hmac.compare_digest(expected, auth_token):
+                    raise AuthenticationError("authentication failed: token does not match this device transfer.")
+                self._verify_device_auth(sender, device_id, device_auth_token, tx_id, sender, receiver, amount_nu)
 
             allowance = self._allowances_nu.get(sender, 0)
+            balance = self._balances_nu[sender]
             if connected:
                 # Connected submission: the authoritative ledger sees every pending transfer.
                 remaining = allowance - self._pending_nu_for(sender) - self._quarantined_nu_for(sender)
+                if remaining < amount_nu:
+                    raise OfflineAllowanceError(
+                        f"{sender} has {max(0, remaining)} NU of offline allowance left but tried to send "
+                        f"{amount_nu} NU offline; nothing was changed."
+                    )
+                if balance < self._pending_nu_for(sender) + amount_nu:
+                    raise InsufficientBalanceError(f"{sender} balance cannot back this offline transfer.")
             else:
-                # Disconnected device: it only knows its own local pending transfers, so it
-                # can only enforce its own local limit. Conflicts with other devices are
-                # detected later, at reconciliation.
-                # It does see transfers already recorded while connected (and its own), but not
-                # transfers made by other disconnected devices.
-                visible = sum(p.amount_nu for p in self._pending
-                              if p.sender == sender and (p.connected or p.device_id == device_id))
-                remaining = allowance - visible - self._quarantined_nu_for(sender)
-            if remaining < amount_nu:
-                raise OfflineAllowanceError(
-                    f"{sender} has {remaining} NU of offline allowance left but tried to send "
-                    f"{amount_nu} NU offline; nothing was changed."
-                )
-            # The reserved allowance is backed by the balance (checked by the audit replay too).
-            if self._balances_nu[sender] < self._pending_nu_for(sender) + amount_nu:
-                raise InsufficientBalanceError(f"{sender} balance cannot back this offline transfer.")
+                # Disconnected device: strict local visibility. It sees only its own pending
+                # transfers on this device, never those of other disconnected devices.
+                # Aggregate checks across devices happen only in reconcile_offline_transfers().
+                own_pending = self._pending_nu_for(sender, device_id)
+                if own_pending + amount_nu > allowance:
+                    raise OfflineAllowanceError(
+                        f"{sender} device {device_id} has {max(0, allowance - own_pending)} NU of offline "
+                        f"allowance left locally but tried to send {amount_nu} NU; nothing was changed."
+                    )
+                if own_pending + amount_nu > balance:
+                    raise InsufficientBalanceError(
+                        f"{sender} balance cannot back this offline transfer on device {device_id}.")
 
             snap = self._snapshot()
             try:
                 self._pending.append(_PendingOffline(
                     tx_id=tx_id, sender=sender, receiver=receiver, device_id=device_id,
-                    amount_nu=amount_nu, auth_token=auth_token, connected=connected,
+                    amount_nu=amount_nu, auth_token=auth_token, device_auth_token=device_auth_token,
+                    connected=connected,
                 ))
                 record = self._append_record(
-                    tx_id, "OFFLINE_PENDING", mode, sender, receiver, device_id, amount_nu, auth_token
+                    tx_id, "OFFLINE_PENDING", mode, sender, receiver, device_id, amount_nu, auth_token,
+                    device_auth_token=device_auth_token,
                 )
                 self.verify_audit_log()
             except BaseException:
@@ -734,17 +1156,22 @@ class MSTCTransferEngine:
 
     def submit_offline_transfer(self, sender, receiver, amount, *, tx_id, auth_token, device_id="local"):
         """Record a signed offline transfer while connected to the authoritative ledger (pending)."""
+        assert_safety_invariants()
         return self._submit_offline(sender, receiver, amount, tx_id, auth_token, device_id, True)
 
-    def record_device_offline_transfer(self, sender, receiver, amount, *, tx_id, auth_token, device_id):
-        """Record a signed offline transfer made by a disconnected device (pending).
+    def record_device_offline_transfer(self, sender, receiver, amount, *, tx_id, auth_token, device_id,
+                                       device_auth_token):
+        """Record a signed offline transfer made by a disconnected, registered device (pending).
 
-        The device can only check its own local spending against the allowance, so
-        two disconnected devices may together exceed it. reconcile_offline_transfers()
-        detects that and quarantines the conflicting transfers.
+        Requires the owner's device-bound authorisation (auth_token) and the registered
+        device's own signature (device_auth_token). The device can only check its own
+        local spending against the allowance and balance, so two disconnected devices may
+        together exceed them. reconcile_offline_transfers() detects that and quarantines
+        the conflicting transfers.
         """
-        _require_id(device_id, "device_id")
-        return self._submit_offline(sender, receiver, amount, tx_id, auth_token, device_id, False)
+        assert_safety_invariants()
+        return self._submit_offline(sender, receiver, amount, tx_id, auth_token, device_id, False,
+                                    device_auth_token)
 
     def _settle_pending(self, p, new_tx_id):
         self._balances_nu[p.sender] -= p.amount_nu
@@ -753,18 +1180,19 @@ class MSTCTransferEngine:
         self._pending.remove(p)
         return self._append_record(
             new_tx_id, "OFFLINE_SETTLED", "OFFLINE", p.sender, p.receiver, p.device_id, p.amount_nu, p.auth_token,
-            ref_tx_id=p.tx_id,
+            ref_tx_id=p.tx_id, device_auth_token=p.device_auth_token,
         )
 
     def _quarantine_pending(self, p, new_tx_id, reason):
         self._pending.remove(p)
         self._quarantine.append(_Quarantined(
             tx_id=p.tx_id, sender=p.sender, receiver=p.receiver, device_id=p.device_id,
-            amount_nu=p.amount_nu, auth_token=p.auth_token, reason=reason,
+            amount_nu=p.amount_nu, auth_token=p.auth_token, device_auth_token=p.device_auth_token,
+            reason=reason,
         ))
         return self._append_record(
             new_tx_id, "OFFLINE_QUARANTINED", "OFFLINE", p.sender, p.receiver, p.device_id, p.amount_nu,
-            p.auth_token, ref_tx_id=p.tx_id,
+            p.auth_token, ref_tx_id=p.tx_id, device_auth_token=p.device_auth_token,
         )
 
     @staticmethod
@@ -818,22 +1246,31 @@ class MSTCTransferEngine:
                 raise
             return {"settled": settled, "quarantined": quarantined}
 
-    def resolve_quarantine(self, tx_id, *, decision, human_approved, approved_by):
+    def resolve_quarantine(self, tx_id, decision=None, approval=None, **caller_asserted):
         """Human decision on a quarantined offline transfer: "settle" or "cancel".
 
-        Needs explicit human approval (human_approved=True and a non-empty approved_by).
+        Needs an authenticated, transaction-bound, single-use HumanApprovalToken issued by
+        the separate ApprovalAuthority registered with this engine. Caller-asserted flags
+        such as human_approved=True / approved_by="..." are rejected.
+        The approval_id and verified operator_id are written into the audit record.
         Settling still requires the transfer to fit the sender's allowance and balance.
         """
         assert_safety_invariants()
         with self._lock:
+            if caller_asserted:
+                raise ApprovalError(
+                    "caller-asserted approval (e.g. human_approved/approved_by) is not accepted; "
+                    "pass a signed HumanApprovalToken as approval=.")
             self.verify_audit_log()
-            if human_approved is not True:
-                raise MSTCError("Resolving quarantine needs human_approved=True.")
-            if type(approved_by) is not str or not approved_by.strip():
-                raise MSTCError("Resolving quarantine needs a non-empty approved_by.")
             if type(decision) is not str or decision not in ("settle", "cancel"):
                 raise MSTCError('decision must be "settle" or "cancel".')
             _require_id(tx_id, "tx_id")
+            authority = self._approval_authority
+            if type(authority) is not ApprovalAuthority:
+                raise ApprovalError("no ApprovalAuthority is registered with this engine.")
+            operator_id = ApprovalAuthority.verify_approval(authority, approval, tx_id, decision)
+            if approval.approval_id in self._used_approval_ids:
+                raise ApprovalError(f"approval {approval.approval_id!r} was already used (single-use).")
             match = [q for q in self._quarantine if q.tx_id == tx_id]
             if not match:
                 raise MSTCError(f"no quarantined offline transfer with tx_id {tx_id!r}")
@@ -841,8 +1278,12 @@ class MSTCTransferEngine:
             new_id = self._derived_id("R", q.tx_id)
             if new_id in self._tx_ids:
                 raise MSTCError("quarantined transfer was already resolved")
+            evidence = dict(device_auth_token=q.device_auth_token, approval_id=approval.approval_id,
+                            approved_by=operator_id, approval_expires_at=approval.expires_at_epoch,
+                            approval_signature=approval.signature)
             snap = self._snapshot()
             try:
+                self._used_approval_ids.add(approval.approval_id)
                 if decision == "settle":
                     others_held = self._pending_nu_for(q.sender) + self._quarantined_nu_for(q.sender) - q.amount_nu
                     if (self._allowances_nu.get(q.sender, 0) - others_held < q.amount_nu
@@ -853,16 +1294,23 @@ class MSTCTransferEngine:
                     self._balances_nu[q.receiver] += q.amount_nu
                     self._allowances_nu[q.sender] -= q.amount_nu
                     self._append_record(new_id, "OFFLINE_SETTLED", "OFFLINE", q.sender, q.receiver,
-                                        q.device_id, q.amount_nu, q.auth_token, ref_tx_id=q.tx_id)
+                                        q.device_id, q.amount_nu, q.auth_token, ref_tx_id=q.tx_id, **evidence)
                 else:
                     self._quarantine.remove(q)
                     self._append_record(new_id, "OFFLINE_CANCELLED", "OFFLINE", q.sender, q.receiver,
-                                        q.device_id, q.amount_nu, q.auth_token, ref_tx_id=q.tx_id)
+                                        q.device_id, q.amount_nu, q.auth_token, ref_tx_id=q.tx_id, **evidence)
                 self.verify_audit_log()
             except BaseException:
                 self._restore(snap)
                 raise
             return new_id
+
+    def verify_against_checkpoint(self, checkpoint, anchor):
+        """Verify this ledger still contains the independently signed checkpoint (see AuditCheckpointAnchor)."""
+        assert_safety_invariants()
+        if type(anchor) is not AuditCheckpointAnchor:
+            raise CheckpointError("anchor must be an exact AuditCheckpointAnchor.")
+        return AuditCheckpointAnchor.verify_engine(anchor, self, checkpoint)
 
     # ---------------- audit verification ----------------
 
@@ -871,8 +1319,14 @@ class MSTCTransferEngine:
 
         Fail-closed: any corrupted in-memory state ends in AuditIntegrityError,
         never an uncaught TypeError/AttributeError.
+        Holds the engine's re-entrant lock, so a concurrent reader never sees a
+        half-finished (torn) transfer.
         """
         assert_safety_invariants()
+        with self._lock:
+            return self._verify_audit_log_locked()
+
+    def _verify_audit_log_locked(self):
         try:
             errors = self._audit_errors()
         except Exception as exc:  # last-resort guard
@@ -885,12 +1339,14 @@ class MSTCTransferEngine:
         errors = []
         for name, value, expected in (
             ("accounts", self._accounts, dict),
+            ("devices", self._devices, dict),
             ("balances", self._balances_nu, dict),
             ("allowances", self._allowances_nu, dict),
             ("pending offline list", self._pending, list),
             ("quarantine ledger", self._quarantine, list),
             ("audit log", self._records, list),
             ("tx_id index", self._tx_ids, set),
+            ("used approval id set", self._used_approval_ids, set),
         ):
             if type(value) is not expected:
                 errors.append(f"{name} is not a plain {expected.__name__}")
@@ -903,6 +1359,15 @@ class MSTCTransferEngine:
                 errors.append("accounts: invalid account id")
             if type(key) is not bytes or len(key) < 16:
                 errors.append(f"accounts: bad key for {acc!r}")
+        for pair, key in self._devices.items():
+            if (type(pair) is not tuple or len(pair) != 2 or not _is_valid_id(pair[0])
+                    or not _is_valid_id(pair[1])):
+                errors.append("devices: invalid (account_id, device_id) key")
+            elif pair[0] not in accounts:
+                errors.append("devices: device registered for an unknown account")
+            if type(key) is not bytes or len(key) < 16:
+                errors.append("devices: bad device key")
+        approvals_seen = set()
 
         balances = {}
         allowances = {}
@@ -922,15 +1387,57 @@ class MSTCTransferEngine:
 
         def same_transfer(entry, rec):
             return (entry["sender"], entry["receiver"], entry["device_id"], entry["amount_nu"],
-                    entry["auth_token"]) == (rec.sender, rec.receiver, rec.device_id, rec.amount_nu,
-                                             rec.auth_token)
+                    entry["auth_token"], entry["device_auth_token"]) == (
+                rec.sender, rec.receiver, rec.device_id, rec.amount_nu, rec.auth_token, rec.device_auth_token)
 
         def auth_ok(rec, signed_tx_id, mode):
             key = accounts.get(rec.sender)
             if type(key) is not bytes or not _is_hash(rec.auth_token) or type(signed_tx_id) is not str:
                 return False
-            expected = _compute_auth(key, signed_tx_id, mode, rec.sender, rec.receiver, rec.amount_nu)
+            if mode == "OFFLINE_DEVICE":
+                if type(rec.device_id) is not str:
+                    return False
+                expected = _compute_device_owner_auth(key, signed_tx_id, rec.sender, rec.receiver,
+                                                      rec.amount_nu, rec.device_id)
+            else:
+                expected = _compute_auth(key, signed_tx_id, mode, rec.sender, rec.receiver, rec.amount_nu)
             return hmac.compare_digest(expected, rec.auth_token)
+
+        def device_auth_ok(rec, signed_tx_id):
+            key = self._devices.get((rec.sender, rec.device_id))
+            if type(key) is not bytes or not _is_hash(rec.device_auth_token) or type(signed_tx_id) is not str:
+                return False
+            expected = _compute_device_auth(key, signed_tx_id, rec.sender, rec.receiver, rec.amount_nu,
+                                            rec.device_id)
+            return hmac.compare_digest(expected, rec.device_auth_token)
+
+        def approval_problem(rec, resolution):
+            """Check the human-approval evidence recorded on a resolution record."""
+            if not resolution:
+                if (rec.approval_id != "" or rec.approved_by != "" or rec.approval_expires_at != 0
+                        or rec.approval_signature != ""):
+                    return "unexpected human-approval evidence"
+                return None
+            if not _is_valid_id(rec.approval_id) or not _is_valid_id(rec.approved_by):
+                return "resolution record lacks valid approval_id / approved_by"
+            if rec.approval_id in approvals_seen:
+                return "approval_id reused"
+            approvals_seen.add(rec.approval_id)
+            authority = self._approval_authority
+            if type(authority) is not ApprovalAuthority:
+                return "no ApprovalAuthority registered to verify the recorded approval"
+            decision = "cancel" if rec.action == "OFFLINE_CANCELLED" else "settle"
+            token = HumanApprovalToken(rec.approval_id, rec.ref_tx_id, decision, rec.approved_by,
+                                       rec.approval_expires_at, rec.approval_signature)
+            try:
+                expected = ApprovalAuthority._signature(authority, token)
+            except Exception:
+                return "recorded approval could not be checked"
+            if not _is_hash(rec.approval_signature) or not hmac.compare_digest(expected, rec.approval_signature):
+                return "recorded approval signature does not verify"
+            if type(authority._operators) is not set or rec.approved_by not in authority._operators:
+                return "recorded approving operator is not registered"
+            return None
 
         for i, rec in enumerate(self._records):
             if type(rec) is not MSTCTransferRecord:
@@ -970,10 +1477,14 @@ class MSTCTransferEngine:
             # field types
             text_ok = True
             for fname in ("action", "mode", "sender", "receiver", "device_id", "ref_tx_id",
-                          "auth_token", "timestamp_utc"):
+                          "auth_token", "device_auth_token", "approval_id", "approved_by",
+                          "approval_signature", "timestamp_utc"):
                 if type(getattr(rec, fname)) is not str:
                     errors.append(f"{where}: {fname} must be text")
                     text_ok = False
+            if type(rec.approval_expires_at) is not int:
+                errors.append(f"{where}: approval_expires_at must be a whole number")
+                text_ok = False
             amount_ok = type(rec.amount_nu) is int and type(rec.amount_stc) is int
             if not amount_ok:
                 errors.append(f"{where}: amounts must be whole numbers")
@@ -997,8 +1508,29 @@ class MSTCTransferEngine:
                 if not _is_valid_id(rec.ref_tx_id):
                     errors.append(f"{where}: invalid ref_tx_id")
                     continue
-            elif rec.ref_tx_id != "":
-                errors.append(f"{where}: ref_tx_id must be empty for {action}")
+                if type(rec.tx_id) is str and not _is_reserved_tx_id(rec.tx_id):
+                    errors.append(f"{where}: derived record tx_id is outside the reserved namespace")
+            else:
+                if rec.ref_tx_id != "":
+                    errors.append(f"{where}: ref_tx_id must be empty for {action}")
+                if _is_reserved_tx_id(rec.tx_id):
+                    errors.append(f"{where}: user record uses a reserved derived tx_id")
+
+            # device signature only on OFFLINE_DEVICE pending records and records derived from them
+            if rec.device_auth_token != "" and not _is_hash(rec.device_auth_token):
+                errors.append(f"{where}: device_auth_token is malformed")
+            if action not in ("OFFLINE_PENDING", "OFFLINE_SETTLED", "OFFLINE_QUARANTINED",
+                              "OFFLINE_CANCELLED") and rec.device_auth_token != "":
+                errors.append(f"{where}: unexpected device_auth_token")
+            if action == "OFFLINE_PENDING" and rec.mode == "OFFLINE" and rec.device_auth_token != "":
+                errors.append(f"{where}: connected OFFLINE record must not carry a device_auth_token")
+            if action == "OFFLINE_PENDING" and rec.mode == "OFFLINE_DEVICE" and rec.device_auth_token == "":
+                errors.append(f"{where}: OFFLINE_DEVICE record is missing its device_auth_token")
+
+            if not derived or action == "OFFLINE_QUARANTINED":
+                problem = approval_problem(rec, False)
+                if problem:
+                    errors.append(f"{where}: {problem}")
 
             if action == "SEED":
                 if rec.mode != "INTERNAL" or rec.sender != "" or rec.device_id != "" or rec.auth_token != "":
@@ -1037,7 +1569,7 @@ class MSTCTransferEngine:
             elif action in ("ALLOWANCE_ALLOCATE", "ALLOWANCE_RELEASE"):
                 if rec.mode != "ALLOWANCE" or rec.receiver != "" or rec.device_id != "":
                     errors.append(f"{where}: malformed allowance record")
-                if not auth_ok(rec, rec.tx_id, "ALLOWANCE"):
+                if not auth_ok(rec, rec.tx_id, action):
                     errors.append(f"{where}: authentication token does not verify")
                 if action == "ALLOWANCE_ALLOCATE":
                     if balances[rec.sender] - allowances[rec.sender] < rec.amount_nu:
@@ -1068,19 +1600,27 @@ class MSTCTransferEngine:
                     errors.append(f"{where}: authentication token does not verify")
                 if rec.mode == "OFFLINE":
                     remaining = allowances[rec.sender] - pend_sum(rec.sender) - quar_sum(rec.sender)
+                    if remaining < rec.amount_nu:
+                        errors.append(f"{where}: offline transfer exceeds the offline allowance")
+                        continue
+                    if balances[rec.sender] < pend_sum(rec.sender) + rec.amount_nu:
+                        errors.append(f"{where}: offline transfer is not backed by the sender balance")
+                        continue
                 else:
-                    visible = sum(p["amount_nu"] for p in pending if p["sender"] == rec.sender
-                                  and (p["connected"] or p["device_id"] == rec.device_id))
-                    remaining = allowances[rec.sender] - visible - quar_sum(rec.sender)
-                if remaining < rec.amount_nu:
-                    errors.append(f"{where}: offline transfer exceeds the offline allowance")
-                    continue
-                if balances[rec.sender] < pend_sum(rec.sender) + rec.amount_nu:
-                    errors.append(f"{where}: offline transfer is not backed by the sender balance")
-                    continue
+                    # strict local visibility: only this device's own pending transfers
+                    own = pend_sum(rec.sender, rec.device_id)
+                    if own + rec.amount_nu > allowances[rec.sender]:
+                        errors.append(f"{where}: offline transfer exceeds the offline allowance")
+                        continue
+                    if own + rec.amount_nu > balances[rec.sender]:
+                        errors.append(f"{where}: offline transfer is not backed by the sender balance")
+                        continue
+                    if not device_auth_ok(rec, rec.tx_id):
+                        errors.append(f"{where}: device authentication token does not verify")
                 entry = {"tx_id": rec.tx_id, "sender": rec.sender, "receiver": rec.receiver,
                          "device_id": rec.device_id, "amount_nu": rec.amount_nu,
-                         "auth_token": rec.auth_token, "connected": rec.mode == "OFFLINE",
+                         "auth_token": rec.auth_token, "device_auth_token": rec.device_auth_token,
+                         "connected": rec.mode == "OFFLINE",
                          "mode": rec.mode}
                 pending.append(entry)
                 originals[rec.tx_id] = entry
@@ -1097,6 +1637,14 @@ class MSTCTransferEngine:
                 # the original signature (made over the original offline tx_id and its mode)
                 if not auth_ok(rec, rec.ref_tx_id, entry["mode"]):
                     errors.append(f"{where}: authentication token does not verify")
+                if entry["mode"] == "OFFLINE_DEVICE":
+                    if not device_auth_ok(rec, rec.ref_tx_id):
+                        errors.append(f"{where}: device authentication token does not verify")
+                elif rec.device_auth_token != "":
+                    errors.append(f"{where}: unexpected device_auth_token")
+                problem = approval_problem(rec, False)
+                if problem:
+                    errors.append(f"{where}: {problem}")
                 pending.remove(entry)
                 quarantine.append(entry)
 
@@ -1107,11 +1655,13 @@ class MSTCTransferEngine:
                 if entry is None or not same_transfer(entry, rec):
                     errors.append(f"{where}: OFFLINE_SETTLED without a matching offline transfer")
                     continue
+                resolution = False
                 if entry in pending:
                     if rec.tx_id != MSTCTransferEngine._derived_id("S", rec.ref_tx_id):
                         errors.append(f"{where}: settlement tx_id is not derived from ref_tx_id")
                     pending.remove(entry)
                 elif entry in quarantine:
+                    resolution = True
                     if rec.tx_id != MSTCTransferEngine._derived_id("R", rec.ref_tx_id):
                         errors.append(f"{where}: resolution tx_id is not derived from ref_tx_id")
                     quarantine.remove(entry)
@@ -1120,6 +1670,14 @@ class MSTCTransferEngine:
                     continue
                 if not auth_ok(rec, rec.ref_tx_id, entry["mode"]):
                     errors.append(f"{where}: authentication token does not verify")
+                if entry["mode"] == "OFFLINE_DEVICE":
+                    if not device_auth_ok(rec, rec.ref_tx_id):
+                        errors.append(f"{where}: device authentication token does not verify")
+                elif rec.device_auth_token != "":
+                    errors.append(f"{where}: unexpected device_auth_token")
+                problem = approval_problem(rec, resolution)
+                if problem:
+                    errors.append(f"{where}: {problem}")
                 if rec.receiver not in balances:
                     errors.append(f"{where}: unknown receiver")
                     continue
@@ -1142,6 +1700,14 @@ class MSTCTransferEngine:
                     errors.append(f"{where}: resolution tx_id is not derived from ref_tx_id")
                 if not auth_ok(rec, rec.ref_tx_id, entry["mode"]):
                     errors.append(f"{where}: authentication token does not verify")
+                if entry["mode"] == "OFFLINE_DEVICE":
+                    if not device_auth_ok(rec, rec.ref_tx_id):
+                        errors.append(f"{where}: device authentication token does not verify")
+                elif rec.device_auth_token != "":
+                    errors.append(f"{where}: unexpected device_auth_token")
+                problem = approval_problem(rec, True)
+                if problem:
+                    errors.append(f"{where}: {problem}")
                 quarantine.remove(entry)
 
         # ---- compare replay with live state ----
@@ -1151,6 +1717,10 @@ class MSTCTransferEngine:
                     errors.append(f"{name}: invalid account id")
                 if type(v) is not int or v < 0:
                     errors.append(f"{name}: value for {k!r} must be a whole number >= 0")
+        if any(type(a) is not str for a in self._used_approval_ids):
+            errors.append("used approval id set contains a non-text id")
+        elif approvals_seen != self._used_approval_ids:
+            errors.append("used approval ids do not match the audit log")
         if any(type(t) is not str for t in self._tx_ids):
             errors.append("tx_id index contains a non-text tx_id")
         elif seen != self._tx_ids:
@@ -1176,14 +1746,16 @@ class MSTCTransferEngine:
                 errors.append("pending offline list contains a non-exact entry")
                 continue
             if (type(p.amount_nu) is not int or type(p.connected) is not bool
-                    or any(type(x) is not str for x in (p.tx_id, p.sender, p.receiver, p.device_id, p.auth_token))):
+                    or any(type(x) is not str for x in (p.tx_id, p.sender, p.receiver, p.device_id, p.auth_token,
+                                                       p.device_auth_token))):
                 errors.append("pending offline entry has a field of the wrong type")
                 continue
             live_pending.append({"tx_id": p.tx_id, "sender": p.sender, "receiver": p.receiver,
                                  "device_id": p.device_id, "amount_nu": p.amount_nu,
-                                 "auth_token": p.auth_token, "connected": p.connected})
+                                 "auth_token": p.auth_token, "device_auth_token": p.device_auth_token,
+                                 "connected": p.connected})
         replay_pending = [{k: p[k] for k in ("tx_id", "sender", "receiver", "device_id", "amount_nu",
-                                             "auth_token", "connected")} for p in pending]
+                                             "auth_token", "device_auth_token", "connected")} for p in pending]
         if live_pending != replay_pending:
             errors.append("pending offline transfers do not match the audit log")
         live_quar = []
@@ -1193,11 +1765,13 @@ class MSTCTransferEngine:
                 continue
             if (type(q.amount_nu) is not int
                     or any(type(x) is not str for x in (q.tx_id, q.sender, q.receiver, q.device_id,
-                                                       q.auth_token, q.reason))):
+                                                       q.auth_token, q.device_auth_token, q.reason))):
                 errors.append("quarantine entry has a field of the wrong type")
                 continue
-            live_quar.append((q.tx_id, q.sender, q.receiver, q.device_id, q.amount_nu, q.auth_token))
-        replay_quar = [(q["tx_id"], q["sender"], q["receiver"], q["device_id"], q["amount_nu"], q["auth_token"])
+            live_quar.append((q.tx_id, q.sender, q.receiver, q.device_id, q.amount_nu, q.auth_token,
+                              q.device_auth_token))
+        replay_quar = [(q["tx_id"], q["sender"], q["receiver"], q["device_id"], q["amount_nu"], q["auth_token"],
+                        q["device_auth_token"])
                        for q in quarantine]
         if live_quar != replay_quar:
             errors.append("quarantine ledger does not match the audit log")
@@ -1314,15 +1888,19 @@ def run_self_check():
     def with_allowance(amount=10):
         e = fresh()
         e.allocate_offline_allowance("sim_user_1", amount, tx_id="ALLOC",
-                                     auth_token=e.sign("sim_user_1", "ALLOC", "ALLOWANCE", "sim_user_1", "", amount))
+                                     auth_token=e.sign("sim_user_1", "ALLOC", "ALLOWANCE_ALLOCATE", "sim_user_1", "", amount))
         return e
 
     def offline(e, s, r, amt, tx, device=None):
-        mode = "OFFLINE" if device is None else "OFFLINE_DEVICE"
-        auth = e.sign(s, tx, mode, s, r, amt)
         if device is None:
+            auth = e.sign(s, tx, "OFFLINE", s, r, amt)
             return e.submit_offline_transfer(s, r, amt, tx_id=tx, auth_token=auth)
-        return e.record_device_offline_transfer(s, r, amt, tx_id=tx, auth_token=auth, device_id=device)
+        if (s, device) not in e._devices:
+            e.register_device(s, device, f"self-check device secret for {s}/{device}")
+        auth = e.sign(s, tx, "OFFLINE_DEVICE", s, r, amt, device_id=device)
+        dev = e.sign_device(s, device, tx, s, r, amt)
+        return e.record_device_offline_transfer(s, r, amt, tx_id=tx, auth_token=auth, device_id=device,
+                                                device_auth_token=dev)
 
     e = with_allowance(10)
     before = state(e)

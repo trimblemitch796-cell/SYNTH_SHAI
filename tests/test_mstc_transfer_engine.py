@@ -13,8 +13,17 @@ import mstc_transfer_engine as m
 import synth_token_credit as stc
 
 
+AUTHORITY = m.ApprovalAuthority()
+AUTHORITY.register_operator("Mitch")
+
+
 def baseline(**kw):
+    kw.setdefault("approval_authority", AUTHORITY)
     return m.MSTCTransferEngine.from_v10_baseline(**kw)
+
+
+def approve(tx, decision, authority=None):
+    return (AUTHORITY if authority is None else authority).issue_approval("Mitch", tx, decision)
 
 
 def sign(e, signer, tx, mode, s, r, amt):
@@ -28,14 +37,17 @@ def online(e, s, r, amt, tx, auth="auto"):
 
 
 def alloc(e, a, amt, tx):
-    return e.allocate_offline_allowance(a, amt, tx_id=tx, auth_token=e.sign(a, tx, "ALLOWANCE", a, "", amt))
+    return e.allocate_offline_allowance(a, amt, tx_id=tx, auth_token=e.sign(a, tx, "ALLOWANCE_ALLOCATE", a, "", amt))
 
 
 def offline(e, s, r, amt, tx, device=None):
     if device is None:
         return e.submit_offline_transfer(s, r, amt, tx_id=tx, auth_token=e.sign(s, tx, "OFFLINE", s, r, amt))
+    if (s, device) not in e._devices:
+        e.register_device(s, device, f"test device secret for {s}/{device}")
     return e.record_device_offline_transfer(
-        s, r, amt, tx_id=tx, auth_token=e.sign(s, tx, "OFFLINE_DEVICE", s, r, amt), device_id=device)
+        s, r, amt, tx_id=tx, auth_token=e.sign(s, tx, "OFFLINE_DEVICE", s, r, amt, device_id=device),
+        device_id=device, device_auth_token=e.sign_device(s, device, tx, s, r, amt))
 
 
 def state(e):
@@ -281,7 +293,7 @@ class SpecT11toT13Offline(MSTCBase):
 
     def test_allowance_needs_owner_authentication(self):
         e = self.e
-        forged = sign(e, "sim_user_2", "ALLOC-3", "ALLOWANCE", "sim_user_1", "", 1)
+        forged = sign(e, "sim_user_2", "ALLOC-3", "ALLOWANCE_ALLOCATE", "sim_user_1", "", 1)
         self.assertRejectedUnchanged(
             m.AuthenticationError,
             lambda: e.allocate_offline_allowance("sim_user_1", 1, tx_id="ALLOC-3", auth_token=forged))
@@ -315,7 +327,10 @@ class SpecT11toT13Offline(MSTCBase):
         self.assertRejectedUnchanged(
             m.AuthenticationError,
             lambda: e.record_device_offline_transfer("sim_user_1", "sim_user_2", 4, tx_id="OFF-B",
-                                                     auth_token=connected_sig, device_id="phone_a"))
+                                                     auth_token=connected_sig, device_id="phone_a",
+                                                     device_auth_token=e.sign_device(
+                                                         "sim_user_1", "phone_a", "OFF-B", "sim_user_1",
+                                                         "sim_user_2", 4)))
 
     def test_offline_self_transfer_and_unknown_receiver_rejected(self):
         e = self.e
@@ -329,18 +344,27 @@ class SpecT11toT13Offline(MSTCBase):
         offline(e, "sim_user_1", "sim_user_2", 10, "OFF-P")
         # the whole allowance is pending: no more offline spending
         self.assertRejectedUnchanged(m.OfflineAllowanceError, lambda: offline(e, "sim_user_1", "sim_user_3", 1, "OFF-Q"))
-        self.assertRejectedUnchanged(m.OfflineAllowanceError,
-                                     lambda: offline(e, "sim_user_1", "sim_user_3", 1, "OFF-R", device="phone_b"))
+        # v2 (A1): a disconnected device sees only its own local pending transfers, so its
+        # submission is recorded; the aggregate conflict is caught at reconciliation.
+        offline(e, "sim_user_1", "sim_user_3", 1, "OFF-R", device="phone_b")
+        before = e.all_balances_nu()
+        result = e.reconcile_offline_transfers()
+        self.assertEqual(result["settled"], [])
+        self.assertEqual(sorted(result["quarantined"]), ["OFF-P", "OFF-R"])
+        self.assertEqual(e.all_balances_nu(), before)
+        self.assertEqual(e.total_supply_nu(), 100_000)
+        self.assertTrue(e.verify_audit_log()["ok"])
         # and it cannot be released back to online spending
         self.assertRejectedUnchanged(
             m.OfflineAllowanceError,
             lambda: e.release_offline_allowance("sim_user_1", 1, tx_id="REL-1",
-                                                auth_token=sign(e, "sim_user_1", "REL-1", "ALLOWANCE",
+                                                auth_token=sign(e, "sim_user_1", "REL-1", "ALLOWANCE_RELEASE",
                                                                 "sim_user_1", "", 1)))
         # nor spent online (reserved)
         self.assertRejectedUnchanged(m.InsufficientBalanceError, lambda: online(e, "sim_user_1", "sim_user_2", 26, "ON-P"))
         self.assertEqual(e.get_balance_nu("sim_user_1"), 35_000)  # pending: nothing moved yet
-        self.assertEqual(len(e.pending_offline()), 1)
+        self.assertEqual(len(e.pending_offline()), 0)
+        self.assertEqual(len(e.quarantined()), 2)
 
     def test_reconcile_settles_valid_pending_transfers(self):
         e = self.e
@@ -392,10 +416,11 @@ class SpecT11toT13Offline(MSTCBase):
         e.reconcile_offline_transfers()
         for kw in (dict(human_approved=False, approved_by="Mitch"), dict(human_approved=1, approved_by="Mitch"),
                    dict(human_approved=True, approved_by=""), dict(human_approved=True, approved_by=EvilStr("Mitch"))):
-            self.assertRejectedUnchanged(m.MSTCError,
+            self.assertRejectedUnchanged(m.ApprovalError,
                                          lambda: e.resolve_quarantine("DEV-A", decision="cancel", **kw))
+        self.assertRejectedUnchanged(m.ApprovalError, lambda: e.resolve_quarantine("DEV-A", "cancel"))
         self.assertRejectedUnchanged(m.MSTCError, lambda: e.resolve_quarantine(
-            "DEV-A", decision="drop", human_approved=True, approved_by="Mitch"))
+            "DEV-A", "drop", approve("DEV-A", "cancel")))
 
     def test_quarantine_resolution_cancel_then_settle(self):
         e = self.e
@@ -404,21 +429,21 @@ class SpecT11toT13Offline(MSTCBase):
         e.reconcile_offline_transfers()
         # settling DEV-B while DEV-A is still held would exceed the 10 STC allowance
         self.assertRejectedUnchanged(m.OfflineAllowanceError, lambda: e.resolve_quarantine(
-            "DEV-B", decision="settle", human_approved=True, approved_by="Mitch"))
-        e.resolve_quarantine("DEV-A", decision="cancel", human_approved=True, approved_by="Mitch")
+            "DEV-B", "settle", approve("DEV-B", "settle")))
+        e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
         self.assertTrue(e.verify_audit_log()["ok"])
-        e.resolve_quarantine("DEV-B", decision="settle", human_approved=True, approved_by="Mitch")
+        e.resolve_quarantine("DEV-B", "settle", approve("DEV-B", "settle"))
         self.assertEqual(e.quarantined(), ())
         self.assertEqual(e.all_balances_nu(), {"sim_user_1": 28_000, "sim_user_2": 40_000, "sim_user_3": 32_000})
         self.assertEqual(e.total_supply_nu(), 100_000)
         self.assertTrue(e.verify_audit_log()["ok"])
         self.assertRejectedUnchanged(m.MSTCError, lambda: e.resolve_quarantine(
-            "DEV-B", decision="cancel", human_approved=True, approved_by="Mitch"))
+            "DEV-B", "cancel", approve("DEV-B", "cancel")))
 
     def test_release_unused_allowance(self):
         e = self.e
         e.release_offline_allowance("sim_user_1", 4, tx_id="REL-OK",
-                                    auth_token=sign(e, "sim_user_1", "REL-OK", "ALLOWANCE", "sim_user_1", "", 4))
+                                    auth_token=sign(e, "sim_user_1", "REL-OK", "ALLOWANCE_RELEASE", "sim_user_1", "", 4))
         self.assertEqual(e.get_allowance_nu("sim_user_1"), 6_000)
         self.assertEqual(e.get_available_nu("sim_user_1"), 29_000)
         self.assertTrue(e.verify_audit_log()["ok"])
@@ -827,6 +852,712 @@ class InvariantTests(MSTCBase):
             elif isinstance(node, ast.ImportFrom):
                 mods.add(node.module.split(".")[0])
         self.assertTrue(mods <= set(sys.stdlib_module_names) | {"synth_token_credit"}, mods)
+
+
+
+
+# ----------------------------------------------------------------------
+# MSTC-001 v2 - Round 1 review fixes (regression tests)
+# ----------------------------------------------------------------------
+
+RESERVED = {p + "-" + "a" * 32 for p in "SQR"} | {p + "-" + "0" * 32 for p in "SQR"}
+
+
+def alice_engine(authority=None):
+    e = m.MSTCTransferEngine(approval_authority=AUTHORITY if authority is None else authority)
+    e.register_account("alice", 10, secret_key=b"alice owner secret 0123456789")
+    e.register_account("bob", 0, secret_key=b"bob owner secret 0123456789ab")
+    e.register_account("carol", 0, secret_key=b"carol owner secret 0123456789")
+    return e
+
+
+def quarantined_pair():
+    """Baseline engine where DEV-A and DEV-B (7 + 7 STC vs 10 STC allowance) are quarantined."""
+    e = baseline()
+    alloc(e, "sim_user_1", 10, "ALLOC-1")
+    offline(e, "sim_user_1", "sim_user_2", 7, "DEV-A", device="phone_a")
+    offline(e, "sim_user_1", "sim_user_3", 7, "DEV-B", device="phone_b")
+    e.reconcile_offline_transfers()
+    return e
+
+
+class V2A1DisconnectedVisibilityTests(unittest.TestCase):
+    def test_a1_muskegon_repro_alice_two_devices(self):
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        self.assertEqual(e.offline_allowance_nu("alice"), e.balance_nu("alice"))  # allowance == balance
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+        self.assertEqual(sorted(p.tx_id for p in e.pending_transfers()), ["PA-1", "PB-1"])
+        before = e.all_balances_nu()
+        result = e.reconcile_offline_transfers()
+        self.assertEqual(result["settled"], [])
+        self.assertEqual(sorted(result["quarantined"]), ["PA-1", "PB-1"])
+        self.assertEqual(e.all_balances_nu(), before)
+        self.assertEqual(e.total_supply_nu(), 10_000)
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_a1_device_local_limit_still_enforced_per_device(self):
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        before = state(e)
+        with self.assertRaises(m.OfflineAllowanceError):
+            offline(e, "alice", "bob", 4, "PA-2", device="phone_a")  # 7 + 4 > 10 on the same device
+        self.assertEqual(state(e), before)
+        offline(e, "alice", "bob", 3, "PA-3", device="phone_a")  # 7 + 3 == 10 locally ok
+
+    def test_a1_device_submission_sees_only_own_device_pending(self):
+        # a connected pending transfer does not block a disconnected device locally either;
+        # reconcile decides on the aggregate.
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 7, "CONN-1")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+        result = e.reconcile_offline_transfers()
+        self.assertEqual(sorted(result["quarantined"]), ["CONN-1", "PB-1"])
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_a1_replay_accepts_device_records_beyond_aggregate(self):
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_a1_connected_rejection_message_not_negative(self):
+        e = alice_engine()
+        alloc(e, "alice", 10, "AL-1")
+        offline(e, "alice", "bob", 7, "PA-1", device="phone_a")
+        offline(e, "alice", "carol", 7, "PB-1", device="phone_b")
+        with self.assertRaises(m.OfflineAllowanceError) as ctx:
+            offline(e, "alice", "bob", 1, "CONN-X")
+        self.assertIn("has 0 NU of offline allowance left", str(ctx.exception))
+        self.assertNotIn("-", str(ctx.exception).split("tried")[0])
+
+
+class V2Muskegon2VerifyLockTests(unittest.TestCase):
+    def test_verify_blocks_until_transfer_commits(self):
+        e = baseline()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def pause():
+            entered.set()
+            release.wait(10)
+
+        e.set_fault_hook_for_tests(pause)
+        auth = sign(e, "sim_user_1", "LOCK-1", "ONLINE", "sim_user_1", "sim_user_2", 5)
+        errors = []
+
+        def do_transfer():
+            try:
+                e.transfer_online("sim_user_1", "sim_user_2", 5, tx_id="LOCK-1", auth_token=auth)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t1 = threading.Thread(target=do_transfer)
+        t1.start()
+        self.assertTrue(entered.wait(10))  # debit done, credit not yet: torn state
+        results = []
+        started = threading.Event()
+
+        def do_verify():
+            started.set()
+            try:
+                results.append(e.verify_audit_log())
+            except Exception as exc:
+                results.append(exc)
+
+        t2 = threading.Thread(target=do_verify)
+        t2.start()
+        started.wait(5)
+        t2.join(0.5)
+        self.assertTrue(t2.is_alive(), "verify_audit_log() must block while a transfer is in progress")
+        release.set()
+        t1.join(10)
+        t2.join(10)
+        e.set_fault_hook_for_tests(None)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 1)
+        self.assertIs(type(results[0]), dict, results)
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual(e.balance_nu("sim_user_1"), 30_000)
+
+    def test_verify_blocks_until_transfer_rolls_back(self):
+        e = baseline()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def pause_then_crash():
+            entered.set()
+            release.wait(10)
+            raise m.SimulatedCrashError("crash after debit")
+
+        e.set_fault_hook_for_tests(pause_then_crash)
+        auth = sign(e, "sim_user_1", "LOCK-2", "ONLINE", "sim_user_1", "sim_user_2", 5)
+        t1 = threading.Thread(target=lambda: self._swallow(
+            lambda: e.transfer_online("sim_user_1", "sim_user_2", 5, tx_id="LOCK-2", auth_token=auth)))
+        t1.start()
+        self.assertTrue(entered.wait(10))
+        results = []
+        t2 = threading.Thread(target=lambda: results.append(self._capture(e.verify_audit_log)))
+        t2.start()
+        t2.join(0.5)
+        self.assertTrue(t2.is_alive())
+        release.set()
+        t1.join(10)
+        t2.join(10)
+        e.set_fault_hook_for_tests(None)
+        self.assertEqual(len(results), 1)
+        self.assertIs(type(results[0]), dict, results)
+        self.assertEqual(e.balance_nu("sim_user_1"), 35_000)
+
+    @staticmethod
+    def _swallow(fn):
+        try:
+            fn()
+        except m.MSTCError:
+            pass
+
+    @staticmethod
+    def _capture(fn):
+        try:
+            return fn()
+        except Exception as exc:
+            return exc
+
+
+class V2B1F2ApprovalTests(unittest.TestCase):
+    def test_caller_asserted_bool_and_string_rejected(self):
+        e = quarantined_pair()
+        for kw in (dict(human_approved=True, approved_by="Mitch"), dict(human_approved=True),
+                   dict(approved_by="Mitch")):
+            before = state(e)
+            with self.assertRaises(m.ApprovalError):
+                e.resolve_quarantine("DEV-A", "cancel", **kw)
+            self.assertEqual(state(e), before)
+        for bad in (True, "Mitch", {"approved_by": "Mitch"}, None, ("APPR",)):
+            before = state(e)
+            with self.assertRaises(m.ApprovalError):
+                e.resolve_quarantine("DEV-A", "cancel", bad)
+            self.assertEqual(state(e), before)
+
+    def test_no_authority_registered_rejected(self):
+        e = m.MSTCTransferEngine.from_v10_baseline()
+        alloc(e, "sim_user_1", 10, "ALLOC-1")
+        offline(e, "sim_user_1", "sim_user_2", 7, "DEV-A", device="phone_a")
+        offline(e, "sim_user_1", "sim_user_3", 7, "DEV-B", device="phone_b")
+        e.reconcile_offline_transfers()
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
+        self.assertEqual(state(e), before)
+
+    def test_forged_or_tampered_approval_rejected(self):
+        e = quarantined_pair()
+        good = approve("DEV-A", "cancel")
+        other = m.ApprovalAuthority()
+        other.register_operator("Mitch")
+        forged = other.issue_approval("Mitch", "DEV-A", "cancel")
+        cases = (
+            forged,
+            dataclasses.replace(good, signature="0" * 64),
+            dataclasses.replace(good, operator_id="Mallory"),
+            dataclasses.replace(good, expires_at_epoch=good.expires_at_epoch + 10_000),
+            dataclasses.replace(good, signature=good.signature.upper()),
+        )
+        for bad in cases:
+            before = state(e)
+            with self.assertRaises(m.ApprovalError):
+                e.resolve_quarantine("DEV-A", "cancel", bad)
+            self.assertEqual(state(e), before)
+
+        class TokenSub(m.HumanApprovalToken):
+            pass
+
+        sub = TokenSub(**dataclasses.asdict(good))
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", sub)
+        self.assertEqual(state(e), before)
+
+    def test_unregistered_operator_cannot_issue(self):
+        with self.assertRaises(m.ApprovalError):
+            AUTHORITY.issue_approval("Mallory", "DEV-A", "cancel")
+
+    def test_wrong_tx_id_or_decision_rejected(self):
+        e = quarantined_pair()
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", approve("DEV-B", "cancel"))
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "settle"))
+        self.assertEqual(state(e), before)
+
+    def test_expired_approval_rejected(self):
+        clock = [1_000_000.0]
+        authority = m.ApprovalAuthority(clock=lambda: clock[0])
+        authority.register_operator("Mitch")
+        e = quarantined_pair_with(authority)
+        token = authority.issue_approval("Mitch", "DEV-A", "cancel", ttl_seconds=60)
+        clock[0] += 61
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", token)
+        self.assertEqual(state(e), before)
+        clock[0] -= 61
+        e.resolve_quarantine("DEV-A", "cancel", token)  # still valid before expiry
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_reused_approval_rejected(self):
+        e = quarantined_pair()
+        token = AUTHORITY.issue_approval("Mitch", "DEV-A", "cancel", approval_id="APPR-REUSE-1")
+        e.resolve_quarantine("DEV-A", "cancel", token)
+        # same approval id re-issued for another tx cannot be used again
+        replay = AUTHORITY.issue_approval("Mitch", "DEV-B", "cancel", approval_id="APPR-REUSE-1")
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-B", "cancel", replay)
+        self.assertEqual(state(e), before)
+        before = state(e)
+        with self.assertRaises(m.ApprovalError):
+            e.resolve_quarantine("DEV-A", "cancel", token)
+        self.assertEqual(state(e), before)
+
+    def test_valid_approval_recorded_and_verified_in_audit(self):
+        e = quarantined_pair()
+        token = approve("DEV-A", "cancel")
+        new_id = e.resolve_quarantine("DEV-A", "cancel", token)
+        rec = [r for r in e.audit_records() if r.tx_id == new_id][0]
+        self.assertEqual(rec.action, "OFFLINE_CANCELLED")
+        self.assertEqual(rec.approval_id, token.approval_id)
+        self.assertEqual(rec.approved_by, "Mitch")
+        self.assertEqual(rec.approval_signature, token.signature)
+        self.assertIn(token.approval_id, e._used_approval_ids)
+        self.assertTrue(e.verify_audit_log()["ok"])
+        # approval evidence is part of the record hash
+        for field, value in (("approval_id", "APPR-OTHER"), ("approved_by", "Mallory"),
+                             ("approval_signature", "f" * 64), ("approval_expires_at", 1)):
+            e2 = quarantined_pair()
+            nid = e2.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
+            idx = [r.tx_id for r in e2._records].index(nid)
+            e2._records[idx] = dataclasses.replace(e2._records[idx], **{field: value})
+            with self.assertRaises(m.AuditIntegrityError, msg=field):
+                e2.verify_audit_log()
+
+    def test_rehashed_approval_tamper_detected(self):
+        e = quarantined_pair()
+        nid = e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
+        idx = [r.tx_id for r in e._records].index(nid)
+        rec = dataclasses.replace(e._records[idx], approved_by="Mallory")
+        e._records[idx] = dataclasses.replace(rec, record_hash=rec.compute_hash())
+        with self.assertRaises(m.AuditIntegrityError):
+            e.verify_audit_log()
+
+    def test_used_approval_rolled_back_on_crash(self):
+        e = quarantined_pair()
+        token = approve("DEV-B", "settle")
+        before = state(e)
+        with self.assertRaises(m.OfflineAllowanceError):
+            e.resolve_quarantine("DEV-B", "settle", token)  # fails after approval consumed
+        self.assertEqual(state(e), before)
+        self.assertNotIn(token.approval_id, e._used_approval_ids)
+        e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
+        e.resolve_quarantine("DEV-B", "settle", token)  # same token still usable: it was rolled back
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_approval_authority_exact_types(self):
+        class AuthSub(m.ApprovalAuthority):
+            pass
+
+        with self.assertRaises(m.MSTCError):
+            m.MSTCTransferEngine(approval_authority=AuthSub())
+        with self.assertRaises(m.MSTCError):
+            m.MSTCTransferEngine(approval_authority=object())
+
+
+def quarantined_pair_with(authority):
+    e = baseline(approval_authority=authority)
+    alloc(e, "sim_user_1", 10, "ALLOC-1")
+    offline(e, "sim_user_1", "sim_user_2", 7, "DEV-A", device="phone_a")
+    offline(e, "sim_user_1", "sim_user_3", 7, "DEV-B", device="phone_b")
+    e.reconcile_offline_transfers()
+    return e
+
+
+class V2E1DeviceBoundAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.e = alice_engine()
+        e = self.e
+        alloc(e, "alice", 10, "AL-1")
+        e.register_device("alice", "phone_a", b"alice phone_a device secret")
+        e.register_device("bob", "phone_b", b"bob phone_b device secret 1")
+
+    def dev_call(self, device, tx, owner_token=None, device_token=None, sender="alice", receiver="bob", amt=3):
+        e = self.e
+        if owner_token is None:
+            owner_token = e.sign(sender, tx, "OFFLINE_DEVICE", sender, receiver, amt, device_id=device)
+        return e.record_device_offline_transfer(sender, receiver, amt, tx_id=tx, auth_token=owner_token,
+                                                device_id=device, device_auth_token=device_token)
+
+    def test_valid_device_transfer(self):
+        e = self.e
+        rec = self.dev_call("phone_a", "D-OK", device_token=e.sign_device("alice", "phone_a", "D-OK", "alice", "bob", 3))
+        self.assertEqual(rec.mode, "OFFLINE_DEVICE")
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_unregistered_device_rejected(self):
+        e = self.e
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            self.dev_call("phone_z", "D-U", device_token="0" * 64)
+        self.assertEqual(state(e), before)
+
+    def test_missing_or_forged_device_token_rejected(self):
+        e = self.e
+        good = e.sign_device("alice", "phone_a", "D-F", "alice", "bob", 3)
+        for bad in (None, "", b"x", "0" * 64, good.upper(), EvilStr(good),
+                    e.sign("alice", "D-F", "OFFLINE_DEVICE", "alice", "bob", 3, device_id="phone_a")):
+            before = state(e)
+            with self.assertRaises(m.AuthenticationError, msg=repr(bad)):
+                self.dev_call("phone_a", "D-F", device_token=bad)
+            self.assertEqual(state(e), before)
+
+    def test_mismatched_device_id_between_signature_and_call_rejected(self):
+        e = self.e
+        e.register_device("alice", "phone_c", b"alice phone_c device secret")
+        # owner signed for phone_c, call claims phone_a
+        owner_c = e.sign("alice", "D-M", "OFFLINE_DEVICE", "alice", "bob", 3, device_id="phone_c")
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            self.dev_call("phone_a", "D-M", owner_token=owner_c,
+                          device_token=e.sign_device("alice", "phone_a", "D-M", "alice", "bob", 3))
+        # device token signed for phone_c, call claims phone_a
+        with self.assertRaises(m.AuthenticationError):
+            self.dev_call("phone_a", "D-M",
+                          device_token=e.sign_device("alice", "phone_c", "D-M", "alice", "bob", 3))
+        self.assertEqual(state(e), before)
+
+    def test_cross_account_device_rejected(self):
+        e = self.e
+        # phone_b is registered to bob, not alice
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            self.dev_call("phone_b", "D-X", device_token="0" * 64)
+        self.assertEqual(state(e), before)
+
+    def test_owner_token_without_device_binding_rejected(self):
+        e = self.e
+        unbound = e.sign("alice", "D-N", "OFFLINE", "alice", "bob", 3)
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            self.dev_call("phone_a", "D-N", owner_token=unbound,
+                          device_token=e.sign_device("alice", "phone_a", "D-N", "alice", "bob", 3))
+        self.assertEqual(state(e), before)
+
+    def test_register_device_rules(self):
+        e = self.e
+        with self.assertRaises(m.InvalidAccountError):
+            e.register_device("alice", "phone_a", b"another device secret 123")
+        with self.assertRaises(m.InvalidAccountError):
+            e.register_device("ghost", "phone_a", b"another device secret 123")
+        with self.assertRaises(m.AuthenticationError):
+            e.register_device("alice", "phone_q", b"alice owner secret 0123456789")  # == account secret
+        with self.assertRaises(m.AuthenticationError):
+            e.register_device("alice", "phone_q", b"alice phone_a device secret")  # reused device secret
+        for bad in (EvilStr("phone_q"), "bad id", None):
+            with self.assertRaises(m.InvalidAccountError):
+                e.register_device("alice", bad, b"another device secret 123")
+        with self.assertRaises(m.AuthenticationError):
+            e.register_device("alice", "phone_q", b"short")
+
+    def test_replay_detects_device_token_tamper_and_removed_device(self):
+        e = self.e
+        self.dev_call("phone_a", "D-T", device_token=e.sign_device("alice", "phone_a", "D-T", "alice", "bob", 3))
+        idx = len(e._records) - 1
+        saved = e._records[idx]
+        e._records[idx] = dataclasses.replace(saved, device_auth_token="a" * 64)
+        with self.assertRaises(m.AuditIntegrityError):
+            e.verify_audit_log()
+        e._records[idx] = saved
+        key = e._devices.pop(("alice", "phone_a"))
+        with self.assertRaises(m.AuditIntegrityError):
+            e.verify_audit_log()
+        e._devices[("alice", "phone_a")] = key
+        self.assertTrue(e.verify_audit_log()["ok"])
+        e.reconcile_offline_transfers()
+        self.assertTrue(e.verify_audit_log()["ok"])
+        settled = e._records[-1]
+        self.assertEqual(settled.action, "OFFLINE_SETTLED")
+        self.assertEqual(settled.device_auth_token, saved.device_auth_token)
+
+
+class V2F1CheckpointTests(unittest.TestCase):
+    def rechain(self, records):
+        prev = "0" * 64
+        out = []
+        for i, r in enumerate(records):
+            r = dataclasses.replace(r, index=i, prev_hash=prev, record_hash="")
+            r = dataclasses.replace(r, record_hash=r.compute_hash())
+            out.append(r)
+            prev = r.record_hash
+        return out
+
+    def test_valid_checkpoint_passes(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        cp = anchor.checkpoint(e)
+        self.assertEqual(cp.record_count, 3)
+        self.assertTrue(anchor.verify_engine(e, cp)["ok"])
+        online(e, "sim_user_1", "sim_user_2", 5, "CP-1")
+        self.assertTrue(e.verify_against_checkpoint(cp, anchor)["ok"])  # history grew, prefix intact
+
+    def test_rollback_to_earlier_state_fails(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        early_records = list(e._records)
+        early_balances = dict(e._balances_nu)
+        early_tx = set(e._tx_ids)
+        online(e, "sim_user_1", "sim_user_2", 5, "CP-1")
+        cp = anchor.checkpoint(e)
+        e._records, e._balances_nu, e._tx_ids = early_records, early_balances, early_tx
+        self.assertTrue(e.verify_audit_log()["ok"])  # internally consistent, but rolled back
+        with self.assertRaises(m.CheckpointError):
+            e.verify_against_checkpoint(cp, anchor)
+
+    def test_full_rewrite_and_rehash_fails(self):
+        e = baseline()
+        online(e, "sim_user_1", "sim_user_2", 5, "CP-1")
+        anchor = m.AuditCheckpointAnchor()
+        cp = anchor.checkpoint(e)
+        idx = [r.tx_id for r in e._records].index("CP-1")
+        recs = list(e._records)
+        recs[idx] = dataclasses.replace(recs[idx], timestamp_utc="1999-01-01T00:00:00Z")
+        e._records = self.rechain(recs)
+        self.assertTrue(e.verify_audit_log()["ok"])  # rewritten chain is internally consistent
+        with self.assertRaises(m.CheckpointError):
+            e.verify_against_checkpoint(cp, anchor)
+
+    def test_forged_checkpoint_or_other_anchor_fails(self):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        cp = anchor.checkpoint(e)
+        for bad in (dataclasses.replace(cp, record_count=1), dataclasses.replace(cp, signature="0" * 64),
+                    dataclasses.replace(cp, head_hash="f" * 64), None, dataclasses.asdict(cp)):
+            with self.assertRaises(m.CheckpointError):
+                e.verify_against_checkpoint(bad, anchor)
+        with self.assertRaises(m.CheckpointError):
+            e.verify_against_checkpoint(cp, m.AuditCheckpointAnchor())
+        with self.assertRaises(m.CheckpointError):
+            e.verify_against_checkpoint(cp, object())
+
+
+SAFETY_MUTATIONS = (("HOLD_144", False), ("REAL_MONEY_ENABLED", True), ("EXTERNAL_TRANSFERS_ENABLED", True),
+                    ("REDEMPTION_ENABLED", True), ("SIMULATION_ONLY", False))
+
+
+class V2G1D1SafetyFirstTests(unittest.TestCase):
+    def engine_calls(self, e, anchor, cp, token):
+        bad = None
+        return {
+            "balance_nu": lambda: e.balance_nu(bad),
+            "balance_stc": lambda: e.balance_stc(bad),
+            "available_balance_nu": lambda: e.available_balance_nu(bad),
+            "offline_allowance_nu": lambda: e.offline_allowance_nu(bad),
+            "total_supply_nu": lambda: e.total_supply_nu(),
+            "total_supply_stc": lambda: e.total_supply_stc(),
+            "pending_transfers": lambda: e.pending_transfers(),
+            "quarantined_transfers": lambda: e.quarantined_transfers(),
+            "audit_records": lambda: e.audit_records(),
+            "accounts": lambda: e.accounts(),
+            "registered_devices": lambda: e.registered_devices(),
+            "records": lambda: e.records,
+            "all_balances_nu": lambda: e.all_balances_nu(),
+            "get_balance_nu": lambda: e.get_balance_nu(bad),
+            "get_balance_stc": lambda: e.get_balance_stc(bad),
+            "get_allowance_nu": lambda: e.get_allowance_nu(bad),
+            "get_available_nu": lambda: e.get_available_nu(bad),
+            "pending_offline": lambda: e.pending_offline(),
+            "quarantined": lambda: e.quarantined(),
+            "set_fault_hook_for_tests": lambda: e.set_fault_hook_for_tests("not callable"),
+            "register_account": lambda: e.register_account(bad),
+            "register_device": lambda: e.register_device(bad, bad, bad),
+            "from_v10_baseline": lambda: m.MSTCTransferEngine.from_v10_baseline(secret_keys=bad),
+            "sign": lambda: e.sign(bad, bad, bad, bad, bad, bad),
+            "sign_device": lambda: e.sign_device(bad, bad, bad, bad, bad, bad),
+            "share_credit": lambda: e.share_credit(bad, bad, bad, tx_id=bad, auth_token=bad),
+            "transfer_online": lambda: e.transfer_online(bad, bad, bad, tx_id=bad, auth_token=bad),
+            "allocate_offline_allowance": lambda: e.allocate_offline_allowance(bad, bad, tx_id=bad, auth_token=bad),
+            "release_offline_allowance": lambda: e.release_offline_allowance(bad, bad, tx_id=bad, auth_token=bad),
+            "submit_offline_transfer": lambda: e.submit_offline_transfer(bad, bad, bad, tx_id=bad, auth_token=bad),
+            "record_device_offline_transfer": lambda: e.record_device_offline_transfer(
+                bad, bad, bad, tx_id=bad, auth_token=bad, device_id=bad, device_auth_token=bad),
+            "reconcile_offline_transfers": lambda: e.reconcile_offline_transfers(),
+            "resolve_quarantine": lambda: e.resolve_quarantine(bad, bad, token),
+            "verify_audit_log": lambda: e.verify_audit_log(),
+            "verify_against_checkpoint": lambda: e.verify_against_checkpoint(cp, anchor),
+            "__init__": lambda: m.MSTCTransferEngine(approval_authority=bad),
+        }
+
+    def test_every_public_entry_point_checks_safety_first(self):
+        import inspect
+        e = quarantined_pair()
+        anchor = m.AuditCheckpointAnchor()
+        cp = anchor.checkpoint(e)
+        token = approve("DEV-A", "cancel")
+        authority_calls = {
+            "now": lambda: AUTHORITY.now(),
+            "register_operator": lambda: AUTHORITY.register_operator(None),
+            "operators": lambda: AUTHORITY.operators(),
+            "issue_approval": lambda: AUTHORITY.issue_approval(None, None, None),
+            "verify_approval": lambda: AUTHORITY.verify_approval(None, None, None),
+            "__init__": lambda: m.ApprovalAuthority(signing_key=b"short"),
+        }
+        anchor_calls = {
+            "sign_checkpoint": lambda: anchor.sign_checkpoint(None, None, None),
+            "checkpoint": lambda: anchor.checkpoint(None),
+            "verify_engine": lambda: anchor.verify_engine(None, None),
+            "__init__": lambda: m.AuditCheckpointAnchor(signing_key=b"short"),
+        }
+        # every public method is covered by this test
+        for cls, calls in ((m.MSTCTransferEngine, self.engine_calls(e, anchor, cp, token)),
+                           (m.ApprovalAuthority, authority_calls), (m.AuditCheckpointAnchor, anchor_calls)):
+            public = {n for n, _ in inspect.getmembers(cls, callable) if not n.startswith("_")} | {"__init__"}
+            self.assertTrue(public <= set(calls), (cls.__name__, public - set(calls)))
+        for flag, value in SAFETY_MUTATIONS:
+            old = getattr(m, flag)
+            setattr(m, flag, value)
+            try:
+                calls = self.engine_calls(e, anchor, cp, token)
+                for group in (calls, authority_calls, anchor_calls):
+                    for name, fn in group.items():
+                        with self.assertRaises(m.SafetyViolationError, msg=f"{flag}={value} {name}"):
+                            fn()
+            finally:
+                setattr(m, flag, old)
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+
+class V2F3VerifiedReadsTests(unittest.TestCase):
+    def readers(self, e):
+        return {
+            "balance_nu": lambda: e.balance_nu("sim_user_1"),
+            "balance_stc": lambda: e.balance_stc("sim_user_1"),
+            "available_balance_nu": lambda: e.available_balance_nu("sim_user_1"),
+            "offline_allowance_nu": lambda: e.offline_allowance_nu("sim_user_1"),
+            "total_supply_nu": lambda: e.total_supply_nu(),
+            "total_supply_stc": lambda: e.total_supply_stc(),
+            "pending_transfers": lambda: e.pending_transfers(),
+            "quarantined_transfers": lambda: e.quarantined_transfers(),
+            "audit_records": lambda: e.audit_records(),
+            "accounts": lambda: e.accounts(),
+            "all_balances_nu": lambda: e.all_balances_nu(),
+            "get_balance_nu": lambda: e.get_balance_nu("sim_user_1"),
+            "records": lambda: e.records,
+        }
+
+    def test_reads_return_values_when_valid(self):
+        e = baseline()
+        self.assertEqual(e.balance_nu("sim_user_1"), 35_000)
+        self.assertEqual(e.balance_stc("sim_user_1"), "35.000 STC")
+        self.assertEqual(e.total_supply_nu(), 100_000)
+        self.assertEqual(e.total_supply_stc(), "100.000 STC")
+        self.assertEqual(len(e.audit_records()), 3)
+
+    def test_corrupted_balances_make_every_read_raise(self):
+        for mutate in (lambda e: e._balances_nu.__setitem__("sim_user_1", 99_000),
+                       lambda e: e._balances_nu.__setitem__("sim_user_2", -5),
+                       lambda e: e._records.pop()):
+            for name in self.readers(baseline()):
+                e = baseline()
+                mutate(e)
+                with self.assertRaises(m.AuditIntegrityError, msg=name):
+                    self.readers(e)[name]()
+
+
+class V2Hope1ReservedTxIdTests(unittest.TestCase):
+    def calls(self, e, tx):
+        z = "0" * 64
+        return {
+            "register_account": lambda: e.register_account("newbie", 1, tx_id=tx),
+            "transfer_online": lambda: e.transfer_online("sim_user_1", "sim_user_2", 1, tx_id=tx, auth_token=z),
+            "share_credit": lambda: e.share_credit("sim_user_1", "sim_user_2", 1, tx_id=tx, auth_token=z),
+            "allocate_offline_allowance": lambda: e.allocate_offline_allowance(
+                "sim_user_1", 1, tx_id=tx, auth_token=z),
+            "release_offline_allowance": lambda: e.release_offline_allowance(
+                "sim_user_1", 1, tx_id=tx, auth_token=z),
+            "submit_offline_transfer": lambda: e.submit_offline_transfer(
+                "sim_user_1", "sim_user_2", 1, tx_id=tx, auth_token=z),
+            "record_device_offline_transfer": lambda: e.record_device_offline_transfer(
+                "sim_user_1", "sim_user_2", 1, tx_id=tx, auth_token=z, device_id="phone_a", device_auth_token=z),
+        }
+
+    def test_reserved_ids_rejected_on_all_public_apis(self):
+        for tx in sorted(RESERVED):
+            for name in self.calls(baseline(), tx):
+                e = baseline()
+                before = state(e)
+                with self.assertRaises(m.ReservedTransactionIdError, msg=f"{name} {tx}"):
+                    self.calls(e, tx)[name]()
+                self.assertEqual(state(e), before)
+
+    def test_similar_but_unreserved_ids_allowed(self):
+        e = baseline()
+        for tx in ("S-" + "a" * 31, "S-" + "a" * 33, "X-" + "a" * 32, "S-" + "g" * 32, "s-" + "a" * 32):
+            online(e, "sim_user_1", "sim_user_2", 1, tx)
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_squatting_cannot_strand_reconcile_or_resolve(self):
+        e = baseline()
+        alloc(e, "sim_user_1", 10, "ALLOC-1")
+        squat_s = e._derived_id("S", "OFF-1")
+        with self.assertRaises(m.ReservedTransactionIdError):
+            online(e, "sim_user_2", "sim_user_3", 1, squat_s)
+        offline(e, "sim_user_1", "sim_user_2", 4, "OFF-1")
+        self.assertEqual(e.reconcile_offline_transfers()["settled"], ["OFF-1"])
+        offline(e, "sim_user_1", "sim_user_2", 5, "DEV-A", device="phone_a")
+        offline(e, "sim_user_1", "sim_user_3", 5, "DEV-B", device="phone_b")
+        for squat in (e._derived_id("Q", "DEV-A"), e._derived_id("R", "DEV-A")):
+            with self.assertRaises(m.ReservedTransactionIdError):
+                online(e, "sim_user_2", "sim_user_3", 1, squat)
+        self.assertEqual(sorted(e.reconcile_offline_transfers()["quarantined"]), ["DEV-A", "DEV-B"])
+        e.resolve_quarantine("DEV-A", "cancel", approve("DEV-A", "cancel"))
+        self.assertTrue(e.verify_audit_log()["ok"])
+
+    def test_audit_rejects_user_record_with_reserved_id(self):
+        e = baseline()
+        online(e, "sim_user_1", "sim_user_2", 1, "OK-1")
+        rec = dataclasses.replace(e._records[-1], tx_id="S-" + "a" * 32)
+        rec = dataclasses.replace(rec, record_hash=rec.compute_hash())
+        e._records[-1] = rec
+        e._tx_ids.discard("OK-1")
+        e._tx_ids.add(rec.tx_id)
+        with self.assertRaises(m.AuditIntegrityError) as ctx:
+            e.verify_audit_log()
+        self.assertIn("reserved", str(ctx.exception))
+
+
+class V2Suigin3AllowanceDomainTests(unittest.TestCase):
+    def test_allocate_token_rejected_by_release_and_vice_versa(self):
+        e = baseline()
+        alloc_tok = sign(e, "sim_user_1", "AL-D", "ALLOWANCE_ALLOCATE", "sim_user_1", "", 5)
+        e.allocate_offline_allowance("sim_user_1", 5, tx_id="AL-D", auth_token=alloc_tok)
+        replay = sign(e, "sim_user_1", "REL-D", "ALLOWANCE_ALLOCATE", "sim_user_1", "", 2)
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            e.release_offline_allowance("sim_user_1", 2, tx_id="REL-D", auth_token=replay)
+        self.assertEqual(state(e), before)
+        rel_tok = sign(e, "sim_user_1", "REL-D", "ALLOWANCE_RELEASE", "sim_user_1", "", 2)
+        e.release_offline_allowance("sim_user_1", 2, tx_id="REL-D", auth_token=rel_tok)
+        replay2 = sign(e, "sim_user_1", "AL-E", "ALLOWANCE_RELEASE", "sim_user_1", "", 1)
+        before = state(e)
+        with self.assertRaises(m.AuthenticationError):
+            e.allocate_offline_allowance("sim_user_1", 1, tx_id="AL-E", auth_token=replay2)
+        self.assertEqual(state(e), before)
+        with self.assertRaises(m.MSTCError):
+            e.sign("sim_user_1", "AL-F", "ALLOWANCE", "sim_user_1", "", 1)
+        self.assertTrue(e.verify_audit_log()["ok"])
 
 
 if __name__ == "__main__":
