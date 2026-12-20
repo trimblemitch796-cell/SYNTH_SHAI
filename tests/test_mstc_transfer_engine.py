@@ -1929,6 +1929,15 @@ class V4F1CheckpointDurabilityTests(unittest.TestCase):
             self.assertEqual(events, ["replace", ("dir_fsync", d)])
             self.assertTrue(anchor.verify_engine_against_file(e, path)["ok"])
 
+    @staticmethod
+    def directory_fsync_supported(d):
+        if os.name != "posix" or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "fsync"):
+            return False
+        try:
+            return m.AuditCheckpointAnchor._fsync_directory(Path(d)) is True
+        except OSError:
+            raise
+
     def test_directory_fsync_really_fsyncs_a_directory_fd(self):
         import stat
         with tempfile.TemporaryDirectory() as d:
@@ -1939,22 +1948,56 @@ class V4F1CheckpointDurabilityTests(unittest.TestCase):
                 seen.append(stat.S_ISDIR(os.fstat(fd).st_mode))
                 return real_fsync(fd)
 
+            supported = self.directory_fsync_supported(d)
             with mock.patch("os.fsync", spy):
-                self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), True)
-            self.assertEqual(seen, [True])
+                result = m.AuditCheckpointAnchor._fsync_directory(Path(d))
+            if supported:
+                self.assertIs(result, True)
+                self.assertEqual(seen, [True])
+            else:
+                self.assertIs(result, False)
+
+    def test_simulated_unsupported_platform_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(os, "name", "nt"):
+                self.assertIs(self.directory_fsync_supported(d), False)
+            real_open = os.open
+            calls = []
+
+            def no_directory_open(*a, **k):
+                if len(a) > 1 and a[1] & getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_DIRECTORY", 0):
+                    calls.append(a)
+                    raise AttributeError("no directory fsync on this platform")
+                return real_open(*a, **k)
+            with mock.patch("os.open", no_directory_open):
+                self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
+            self.assertEqual(len(calls), 1)
+            for code in (errno.EINVAL, errno.EBADF, errno.ENOTSUP,
+                         getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+                         getattr(errno, "ENOSYS", errno.EINVAL)):
+                def unsupported_open(*a, code=code, **k):
+                    if len(a) > 1 and a[1] & getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_DIRECTORY", 0):
+                        raise OSError(code, "unsupported")
+                    return real_open(*a, **k)
+                with mock.patch("os.open", unsupported_open):
+                    self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
+            # The engine save path still works on an unsupported platform.
+            e = baseline()
+            anchor = m.AuditCheckpointAnchor()
+            path = Path(d) / "checkpoint.json"
+            with mock.patch("os.open", no_directory_open):
+                anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertTrue(anchor.verify_engine_against_file(e, path)["ok"])
 
     def test_unsupported_directory_fsync_is_skipped(self):
         with tempfile.TemporaryDirectory() as d:
-            for code in (errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES, errno.ENOTSUP):
+            for code in (errno.EINVAL, errno.EBADF, errno.ENOTSUP,
+                         getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+                         getattr(errno, "ENOSYS", errno.EINVAL)):
                 def failing(fd, code=code):
                     raise OSError(code, "unsupported")
                 with mock.patch("os.fsync", failing):
                     self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
-
-            def failing_open(*a, **k):
-                raise OSError(errno.EACCES, "unsupported")
-            with mock.patch("os.open", failing_open):
-                self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
 
     def test_unexpected_directory_fsync_error_propagates_and_closes_fd(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2120,6 +2163,140 @@ class V4A1AuthenticatedDeviceReadTests(unittest.TestCase):
                     m.MSTCTransferEngine.authenticated_device_visible_pending_nu.__doc__):
             self.assertIn("not hardware-backed remote attestation", doc)
         self.assertIn("raises CheckpointError", m.AuditCheckpointAnchor.load_checkpoint_file.__doc__)
+
+
+# ----------------------------------------------------------------------
+# MSTC-001 v5 - SHAI Round 4 repairs (regression tests)
+# ----------------------------------------------------------------------
+
+
+class V5CheckpointDurabilitySemanticsTests(unittest.TestCase):
+    def setup_saved(self, d):
+        e = baseline()
+        anchor = m.AuditCheckpointAnchor()
+        path = Path(d) / "checkpoint.json"
+        anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+        online(e, "sim_user_1", "sim_user_2", 1, "V5-1")
+        return e, anchor, path
+
+    def assert_new_present(self, e, anchor, path, d, new_count):
+        self.assertEqual(anchor.load_checkpoint_file(path).record_count, new_count)
+        self.assertTrue(anchor.verify_engine_against_file(e, path)["ok"])
+        self.assertEqual(sorted(f.name for f in Path(d).iterdir()), ["checkpoint.json"])
+
+    def test_durability_error_is_checkpoint_error_subclass(self):
+        self.assertTrue(issubclass(m.CheckpointDurabilityError, m.CheckpointError))
+
+    def test_post_replace_directory_eio_raises_durability_error_new_checkpoint_present(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, anchor, path = self.setup_saved(d)
+            new_cp = anchor.checkpoint(e)
+            real_replace, real_fsync = os.replace, os.fsync
+            state = {"replaced": False}
+
+            def spy_replace(src, dst):
+                out = real_replace(src, dst)
+                state["replaced"] = True
+                return out
+
+            def dir_eio(fd):
+                if state["replaced"]:
+                    raise OSError(errno.EIO, "injected directory fsync failure")
+                return real_fsync(fd)
+
+            with mock.patch("os.replace", spy_replace), mock.patch("os.fsync", dir_eio):
+                with self.assertRaises(m.CheckpointDurabilityError) as ctx:
+                    anchor.save_checkpoint_file(path, new_cp)
+            err = ctx.exception
+            self.assertIs(err.replaced, True)
+            self.assertEqual(str(err.path), str(path))
+            self.assertIs(type(err.__cause__), OSError)
+            self.assertEqual(err.__cause__.errno, errno.EIO)
+            self.assertIn("replaced on disk", str(err))
+            self.assert_new_present(e, anchor, path, d, new_cp.record_count)
+
+    def test_pre_replace_eio_is_not_durability_error_original_intact(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = baseline()
+            anchor = m.AuditCheckpointAnchor()
+            path = Path(d) / "checkpoint.json"
+            anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            original = path.read_bytes()
+            online(e, "sim_user_1", "sim_user_2", 1, "V5-2")
+
+            def failing_replace(src, dst):
+                raise OSError(errno.EIO, "injected replace failure")
+            with mock.patch("os.replace", failing_replace):
+                with self.assertRaises(OSError) as ctx:
+                    anchor.save_checkpoint_file(path, anchor.checkpoint(e))
+            self.assertNotIsInstance(ctx.exception, m.CheckpointDurabilityError)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_unsupported_errnos_return_false(self):
+        with tempfile.TemporaryDirectory() as d:
+            for code in (errno.EINVAL, errno.EBADF, errno.ENOTSUP,
+                         getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+                         getattr(errno, "ENOSYS", errno.EINVAL)):
+                def failing(fd, code=code):
+                    raise OSError(code, "unsupported")
+                with mock.patch("os.fsync", failing):
+                    self.assertIs(m.AuditCheckpointAnchor._fsync_directory(Path(d)), False)
+
+    def test_permission_errors_propagate_from_directory_fsync_and_close_fd(self):
+        for code in (errno.EPERM, errno.EACCES):
+            for where in ("open", "fsync"):
+                with tempfile.TemporaryDirectory() as d:
+                    closed = []
+                    real_close = os.close
+
+                    def spy_close(fd):
+                        closed.append(fd)
+                        return real_close(fd)
+
+                    def denied(*a, **k):
+                        raise OSError(code, "permission denied")
+                    target = "os.open" if where == "open" else "os.fsync"
+                    with mock.patch(target, denied), mock.patch("os.close", spy_close):
+                        with self.assertRaises(PermissionError):
+                            m.AuditCheckpointAnchor._fsync_directory(Path(d))
+                    self.assertEqual(len(closed), 1 if where == "fsync" else 0)
+
+    def test_permission_errors_after_replace_become_durability_error(self):
+        for code in (errno.EPERM, errno.EACCES):
+            for where in ("open", "fsync"):
+                with tempfile.TemporaryDirectory() as d:
+                    e, anchor, path = self.setup_saved(d)
+                    new_cp = anchor.checkpoint(e)
+                    real_replace, real_fsync, real_open = os.replace, os.fsync, os.open
+                    state = {"replaced": False}
+
+                    def spy_replace(src, dst):
+                        out = real_replace(src, dst)
+                        state["replaced"] = True
+                        return out
+
+                    def denied_fsync(fd):
+                        if state["replaced"]:
+                            raise OSError(code, "permission denied")
+                        return real_fsync(fd)
+
+                    def denied_open(*a, **k):
+                        if state["replaced"]:
+                            raise OSError(code, "permission denied")
+                        return real_open(*a, **k)
+                    target, fn = ("os.fsync", denied_fsync) if where == "fsync" else ("os.open", denied_open)
+                    with mock.patch("os.replace", spy_replace), mock.patch(target, fn):
+                        with self.assertRaises(m.CheckpointDurabilityError) as ctx:
+                            anchor.save_checkpoint_file(path, new_cp)
+                    self.assertIs(ctx.exception.replaced, True)
+                    self.assertIs(type(ctx.exception.__cause__), PermissionError)
+                    self.assertEqual(ctx.exception.__cause__.errno, code)
+                    self.assert_new_present(e, anchor, path, d, new_cp.record_count)
+
+    def test_durability_semantics_documented(self):
+        doc = m.AuditCheckpointAnchor.save_checkpoint_file.__doc__
+        for phrase in ("CheckpointDurabilityError", "replaced=True", "intact", "NEW checkpoint"):
+            self.assertIn(phrase, doc)
 
 
 if __name__ == "__main__":

@@ -140,6 +140,23 @@ class CheckpointError(AuditIntegrityError):
     """Raised when the ledger does not match an independently signed audit checkpoint."""
 
 
+class CheckpointDurabilityError(CheckpointError):
+    """Raised by save_checkpoint_file() when os.replace() already succeeded but the
+    containing directory could not be fsynced, so crash-durability of the rename is
+    not confirmed.
+
+    Attributes: replaced (True: the new checkpoint is on disk at path and the prior
+    checkpoint is no longer at that path) and path (the checkpoint file path).
+    A failure raised BEFORE os.replace() propagates as the original exception and
+    leaves the prior checkpoint intact.
+    """
+
+    def __init__(self, message, *, path, replaced=True):
+        super().__init__(message)
+        self.path = path
+        self.replaced = replaced
+
+
 # ------------------------------------------------------------------
 # Safety boundary
 # ------------------------------------------------------------------
@@ -626,12 +643,15 @@ class AuditCheckpointAnchor:
 
         Opens the directory read-only (with O_DIRECTORY where available), fsyncs it and
         always closes the descriptor. Platforms or filesystems that do not support
-        directory fsync (AttributeError, or OSError with EINVAL, EBADF, EPERM, EACCES,
-        ENOTSUP or EOPNOTSUPP) are skipped cleanly; any other I/O error propagates.
+        directory fsync (AttributeError, or OSError with EINVAL, EBADF, ENOTSUP,
+        EOPNOTSUPP or ENOSYS) are skipped cleanly. Permission errors (EPERM, EACCES,
+        which surface as PermissionError) and any other I/O error propagate, so the
+        caller can tell a real failure from an unsupported platform.
         Returns True if the directory was fsynced, False if unsupported.
         """
-        unsupported = {errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES, errno.ENOTSUP,
-                       getattr(errno, "EOPNOTSUPP", errno.EINVAL)}
+        unsupported = {errno.EINVAL, errno.EBADF, errno.ENOTSUP,
+                       getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+                       getattr(errno, "ENOSYS", errno.EINVAL)}
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
         try:
             dir_fd = os.open(str(parent_dir), flags)
@@ -658,8 +678,16 @@ class AuditCheckpointAnchor:
 
         Writes a temp file in the same directory, flushes and fsyncs it, replaces the
         target with os.replace(), then fsyncs the containing directory (see
-        _fsync_directory). If writing, fsyncing or replacing fails, the previous
-        checkpoint file stays intact and the temp file is removed.
+        _fsync_directory).
+
+        Failure distinction: if writing, the temp file's fsync or os.replace() fails,
+        that error (for example OSError) propagates, the previous checkpoint file
+        stays intact at path and the temp file is removed. If os.replace() succeeds
+        but the directory fsync raises OSError (including PermissionError for EPERM
+        or EACCES), CheckpointDurabilityError is raised (chained from that OSError)
+        with replaced=True and path=target: the NEW checkpoint is already on disk at
+        path and the prior checkpoint is no longer at that path, but containing-
+        directory crash-durability could not be confirmed.
 
         Durability limits: on POSIX, the directory fsync makes the rename durable;
         some filesystems, network mounts and Windows do not support directory fsync
@@ -689,7 +717,14 @@ class AuditCheckpointAnchor:
             except OSError:
                 pass
             raise
-        self._fsync_directory(directory)
+        try:
+            self._fsync_directory(directory)
+        except OSError as exc:
+            raise CheckpointDurabilityError(
+                f"checkpoint was replaced on disk at {target} (new checkpoint present, prior "
+                f"checkpoint no longer at that path), but containing-directory fsync failed, "
+                f"so crash-durability is not confirmed: {exc}",
+                path=target, replaced=True) from exc
         return str(target)
 
     def load_checkpoint_file(self, path):
