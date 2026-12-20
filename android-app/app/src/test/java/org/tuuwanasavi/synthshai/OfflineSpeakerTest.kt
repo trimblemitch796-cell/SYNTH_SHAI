@@ -15,10 +15,12 @@ class OfflineSpeakerTest {
         var speakResult: (String) -> Boolean = { true }
         var stopThrows = false
         var stopThrowable: Throwable? = null
+        var setRateThrowable: Throwable? = null
         var shutdownThrowable: Throwable? = null
         var stopResult = true
         var playing = false   // true from an accepted speak() until a CONFIRMED stop or a shutdown
         val spoken = mutableListOf<String>()
+        val spokenIds = mutableListOf<String>()
         val setVoiceCalls = mutableListOf<String>()
         var stops = 0
         var shutdowns = 0
@@ -26,8 +28,8 @@ class OfflineSpeakerTest {
         override fun voices() = voices.invoke()
         override fun setVoice(name: String): Boolean { setVoiceCalls.add(name); return setVoiceResult(name) }
         override fun currentVoice() = current.invoke()
-        override fun setRate(rate: Float) { this.rate = rate }
-        override fun speak(chunk: String, id: String): Boolean { spoken.add(chunk); return speakResult(chunk).also { if (it) playing = true } }
+        override fun setRate(rate: Float) { setRateThrowable?.let { throw it }; this.rate = rate }
+        override fun speak(chunk: String, id: String): Boolean { spoken.add(chunk); spokenIds.add(id); return speakResult(chunk).also { if (it) playing = true } }
         override fun stop(): Boolean { stops++; stopThrowable?.let { throw it }; if (stopThrows) throw IllegalStateException("stop"); if (stopResult) playing = false; return stopResult }
         override fun shutdown() { shutdowns++; playing = false; shutdownThrowable?.let { throw it } }
     }
@@ -36,8 +38,10 @@ class OfflineSpeakerTest {
               private val createThrowable: Throwable? = null) {
         val statuses = mutableListOf<String>()
         var engine: FakeEngine? = null
+        var creations = 0
         private val setup = configure
         val speaker = OfflineSpeaker("en", { statuses.add(it) }) { onInit ->
+            creations++
             if (createThrows) throw IllegalStateException("no engine")
             createThrowable?.let { throw it }
             FakeEngine(onInit).also { it.setup(); engine = it; if (initInsideCreate != null) onInit(initInsideCreate) }
@@ -415,5 +419,91 @@ class OfflineSpeakerTest {
             "Turn Speak reply on to try again.", OfflineSpeaker.STOP_FAILED)
         assertFalse(OfflineSpeaker.STOP_FAILED.contains("was shut down"))
         assertFalse(OfflineSpeaker.STOP_FAILED.contains("has been shut"))
+    }
+
+    @Test fun pickReturnsNullWhenNeitherRequestedLanguageNorEnglishIsAvailableAndKeepsFirstMatch() {
+        val fr = VoiceInfo("fr-offline", "fr", needsNetwork = false, installed = true)
+        val viMissing = VoiceInfo("vi-missing", "vi", needsNetwork = false, installed = false)
+        assertNull(VoiceChoice.pick(listOf(netOnly, fr, viMissing), "vi"))
+
+        val viFirst = VoiceInfo("vi-offline-1", "vi", needsNetwork = false, installed = true)
+        val viSecond = VoiceInfo("vi-offline-2", "vi", needsNetwork = false, installed = true)
+        assertEquals(viFirst, VoiceChoice.pick(listOf(viMissing, viFirst, viSecond, good), "vi"))
+    }
+
+    @Test fun setRateFailureDuringInitGivesUpWithoutSpeakingAndRethrowsOom() {
+        val nonFatal = Rig({ offlineEngine()(this); setRateThrowable = IllegalStateException("rate") })
+        nonFatal.speaker.speak("queued"); nonFatal.init()
+        assertSilent(nonFatal, OfflineSpeaker.UNAVAILABLE)
+
+        val linkage = Rig({ offlineEngine()(this); setRateThrowable = NoSuchMethodError("setSpeechRate") })
+        linkage.speaker.speak("queued"); linkage.init()
+        assertSilent(linkage, OfflineSpeaker.UNAVAILABLE)
+
+        val oom = Rig({ offlineEngine()(this); setRateThrowable = OutOfMemoryError("rate-oom") })
+        oom.speaker.speak("queued")
+        assertThrows(OutOfMemoryError::class.java) { oom.init() }
+    }
+
+    @Test fun queuedChunkFailureDuringInitDrainStopsRemainingChunks() {
+        val r = Rig({
+            offlineEngine()(this)
+            speakResult = { it != "two" }
+        })
+        r.speaker.speak("one")
+        r.speaker.speak("two")
+        r.speaker.speak("three")
+        r.init()
+
+        assertEquals(listOf("one", "two"), r.engine!!.spoken)
+        assertEquals(listOf(OfflineSpeaker.SPEAK_FAILED), r.statuses)
+        assertEquals(1, r.engine!!.shutdowns)
+        assertTrue(r.speaker.gaveUp)
+        assertFalse(r.speaker.canSpeak)
+    }
+
+    @Test fun utteranceIdsAreStrictlyMonotonicAcrossChunksAndRetry() {
+        val r = Rig({
+            offlineEngine()(this)
+            speakResult = { it != "fail-here" }
+        })
+        r.speaker.speak("queued-0")
+        r.speaker.speak("queued-1")
+        r.init()
+        r.speaker.speak("live-2")
+        r.speaker.speak("fail-here")
+        assertEquals(listOf("shai-reply-0", "shai-reply-1", "shai-reply-2", "shai-reply-3"), r.engine!!.spokenIds)
+        assertTrue(r.speaker.gaveUp)
+
+        r.speaker.retry()
+        r.speaker.speak("after-retry-4")
+        r.init()
+        assertEquals(listOf("shai-reply-4"), r.engine!!.spokenIds)
+    }
+
+    @Test fun speakAfterGiveUpIsIgnoredUntilRetryAndCanSpeakReflectsState() {
+        val r = Rig(createThrows = true)
+        assertTrue(r.speaker.canSpeak)
+        assertFalse(r.speaker.gaveUp)
+
+        r.speaker.speak("first")
+        assertEquals(1, r.creations)
+        assertEquals(listOf(OfflineSpeaker.UNAVAILABLE), r.statuses)
+        assertTrue(r.speaker.gaveUp)
+        assertFalse(r.speaker.canSpeak)
+
+        r.speaker.speak("second")
+        r.speaker.speak("third")
+        assertEquals("no new engine created while gaveUp", 1, r.creations)
+        assertEquals("no duplicate notice while gaveUp", 1, r.statuses.size)
+
+        r.speaker.retry()
+        assertFalse(r.speaker.gaveUp)
+        assertTrue(r.speaker.canSpeak)
+        r.speaker.speak("fourth")
+        assertEquals(2, r.creations)
+        assertEquals(2, r.statuses.size)
+        assertTrue(r.speaker.gaveUp)
+        assertFalse(r.speaker.canSpeak)
     }
 }
