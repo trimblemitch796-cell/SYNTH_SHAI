@@ -100,4 +100,116 @@ class ChatPersistenceTest {
         val dir = java.io.File("build/trust-pack"); dir.mkdirs()
         java.io.File(dir, "persist_results.csv").writeText(out.toString())
     }
+
+    @Test fun emptyHistoryRoundTripsCleanlyAcrossTwoRestarts() {
+        for (save in listOf(::saveLikeTheOldApp, ::saveLikeTheApp)) {
+            val saved1 = save(emptyList())
+            assertTrue(saved1.first.isNotEmpty())
+            assertEquals("v2|", saved1.second)
+            val first = restart(saved1)
+            assertTrue(first.isEmpty())
+            val saved2 = save(first)
+            assertEquals(saved1, saved2)
+            assertTrue(restart(saved2).isEmpty())
+        }
+    }
+
+    @Test fun holdNoticePreservesSystemOriginAcrossTwoRestarts() {
+        val notice = OutputGuard.noticeFor("NETWORK", "url_scheme")!!
+        val holdExchange = listOf(
+            TrustedLine(true, "open https://example.com", LineOrigin.USER, "U"),
+            TrustedLine(false, notice, LineOrigin.SYSTEM, "H:NETWORK/url_scheme")
+        )
+        for (save in listOf(::saveLikeTheOldApp, ::saveLikeTheApp)) {
+            val first = restart(save(holdExchange))
+            assertEquals(2, first.size)
+            assertEquals(LineOrigin.SYSTEM, first[1].origin)
+            assertEquals("H:NETWORK/url_scheme", first[1].event)
+            assertEquals(notice, first[1].content)
+            val second = restart(save(first + lookups(1)))
+            assertEquals(4, second.size)
+            assertEquals(LineOrigin.SYSTEM, second[1].origin)
+            assertEquals("H:NETWORK/url_scheme", second[1].event)
+            assertEquals(LineOrigin.SYSTEM, second[3].origin)
+            assertEquals("R", second[3].event)
+        }
+    }
+
+    @Test fun hiddenReplyPreservesStoredTextAndEventAcrossTwoRestarts() {
+        val heldReply = "Visit https://example.com right now."
+        assertTrue(OutputGuard.guard(heldReply).held)
+        for (eventCode in listOf("M", "L")) {
+            val initial = listOf(
+                TrustedLine(true, "where?", LineOrigin.USER, "U"),
+                TrustedLine(false, ChatTrust.HIDDEN_TEXT, LineOrigin.HIDDEN, eventCode, stored = heldReply)
+            )
+            val first = restart(saveLikeTheApp(initial))
+            assertEquals(2, first.size)
+            assertEquals(LineOrigin.HIDDEN, first[1].origin)
+            assertEquals(ChatTrust.HIDDEN_TEXT, first[1].content)
+            assertEquals(heldReply, first[1].stored)
+            assertEquals(eventCode, first[1].event)
+
+            val second = restart(saveLikeTheApp(first + lookups(1)))
+            assertEquals(4, second.size)
+            assertEquals(LineOrigin.HIDDEN, second[1].origin)
+            assertEquals(ChatTrust.HIDDEN_TEXT, second[1].content)
+            assertEquals(heldReply, second[1].stored)
+            assertEquals(eventCode, second[1].event)
+            assertEquals(LineOrigin.SYSTEM, second[3].origin)
+        }
+    }
+
+    @Test fun sourceReplyPreservesModelOriginAcrossTwoRestartsAndLineCap() {
+        val label = "OutputGuard.kt"
+        val prompt = TrustedLine(true, "[Source: $label] how does it work?", LineOrigin.USER, "U")
+        val replyText = "[Generated explanation of $label; check against source]\nThe guard checks replies locally."
+        val reply = TrustedLine(false, replyText, LineOrigin.MODEL, "M")
+
+        // 21 exchanges total (42 lines): 40-line cap drops the oldest whole exchange and keeps the source exchange paired.
+        val first = restart(saveLikeTheApp(lookups(20) + listOf(prompt, reply)))
+        assertEquals(40, first.size)
+        assertEquals(LineOrigin.USER, first[38].origin)
+        assertEquals(LineOrigin.MODEL, first[39].origin)
+        assertEquals(replyText, first[39].content)
+        assertEquals(replyText, first[39].stored)
+        assertEquals("M", first[39].event)
+
+        val second = restart(saveLikeTheApp(first + lookups(1)))
+        assertEquals(40, second.size)
+        assertEquals(LineOrigin.MODEL, second[37].origin)
+        assertEquals(replyText, second[37].content)
+        assertEquals(LineOrigin.SYSTEM, second[39].origin)
+    }
+
+    @Test fun mixedOriginsPreserveExactProvenanceAcrossTwoRestartsAtFortyLineCap() {
+        val notice = OutputGuard.noticeFor("NETWORK", "url_scheme")!!
+        val heldReply = "Visit https://example.com right now."
+        val mixedTail = listOf(
+            TrustedLine(true, "open https://example.com", LineOrigin.USER, "U"),
+            TrustedLine(false, notice, LineOrigin.SYSTEM, "H:NETWORK/url_scheme"),
+            TrustedLine(true, "hi", LineOrigin.USER, "U"),
+            TrustedLine(false, "Hello from model.", LineOrigin.MODEL, "M"),
+            TrustedLine(true, "legacy?", LineOrigin.USER, "U"),
+            TrustedLine(false, "Older reply.", LineOrigin.UNVERIFIED, "L"),
+            TrustedLine(true, "link?", LineOrigin.USER, "U"),
+            TrustedLine(false, ChatTrust.HIDDEN_TEXT, LineOrigin.HIDDEN, "M", stored = heldReply)
+        )
+        // 17 lookups (34 lines) + 4 mixed exchanges (8 lines) = 42 lines -> trimmed to 40 lines (16 lookups + 4 mixed).
+        val first = restart(saveLikeTheApp(lookups(17) + mixedTail))
+        assertEquals(40, first.size)
+        val second = restart(saveLikeTheApp(first))
+        assertEquals(40, second.size)
+        assertTrue(second.take(32).filter { !it.fromHuman }.all { it.origin == LineOrigin.SYSTEM && it.event == "R" })
+        assertEquals(LineOrigin.SYSTEM, second[33].origin)
+        assertEquals("H:NETWORK/url_scheme", second[33].event)
+        assertEquals(LineOrigin.MODEL, second[35].origin)
+        assertEquals("M", second[35].event)
+        assertEquals(LineOrigin.UNVERIFIED, second[37].origin)
+        assertEquals("L", second[37].event)
+        assertEquals(LineOrigin.HIDDEN, second[39].origin)
+        assertEquals(ChatTrust.HIDDEN_TEXT, second[39].content)
+        assertEquals(heldReply, second[39].stored)
+        assertEquals("M", second[39].event)
+    }
 }
