@@ -452,4 +452,76 @@ class ReplySpeechTest {
         assertFalse(ReplySpeech.offer(s, null, true, sink))
         assertTrue(sink.spoken.isEmpty())
     }
+
+    @Test fun chunksValidatesMaxAndHandlesBlankLongTokenAndNewlineBoundaries() {
+        for (bad in listOf(0, -1, -10)) {
+            try {
+                ReplySpeech.chunks("hello", bad)
+                fail("expected IllegalArgumentException for max=$bad")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+        assertEquals(emptyList<String>(), ReplySpeech.chunks(""))
+        assertEquals(emptyList<String>(), ReplySpeech.chunks("   \n\t  "))
+        assertEquals(listOf("abcd", "efgh", "ij"), ReplySpeech.chunks("abcdefghij", 4))
+        // Newline after an earlier space is preferred as the cut point within max.
+        assertEquals(listOf("a b", "cdef"), ReplySpeech.chunks("a b\ncdef", 5))
+        // Space after an earlier newline is preferred as the cut point within max.
+        assertEquals(listOf("a\nb", "cdef"), ReplySpeech.chunks("a\nb cdef", 5))
+        // Leading/trailing/repeated whitespace never emits empty chunks.
+        assertEquals(listOf("one", "two"), ReplySpeech.chunks("  one   \n\n  two  ", 5))
+    }
+
+    @Test fun speakableRejectsMalformedUnheldShownWithReasonOrRule() {
+        val withReason = OutputGuard.Shown(text = "Fine.", held = false, reason = OutputGuard.Reason.MEDICAL, rule = null)
+        val withRule = OutputGuard.Shown(text = "Fine.", held = false, reason = null, rule = "some_rule")
+        assertNull(ReplySpeech.speakable(withReason))
+        assertNull(ReplySpeech.speakable(withRule))
+        val sink = FakeSink()
+        assertFalse(ReplySpeech.offer(withReason, null, true, sink))
+        assertFalse(ReplySpeech.offer(withRule, null, true, sink))
+        assertTrue(sink.spoken.isEmpty())
+        assertEquals(2, sink.stops)
+    }
+
+    @Test fun speakableReturnsNullForWhitespaceOnlyBodyAndAlteredReGuardText() {
+        val blankPlain = OutputGuard.Shown(text = "   \n\t  ", held = false, reason = null, rule = null)
+        assertNull(ReplySpeech.speakable(blankPlain))
+        val blankSource = OutputGuard.Shown(
+            text = "[Generated explanation of note.txt; check against source]\n   \n  ",
+            held = false,
+            reason = null,
+            rule = null,
+        )
+        assertNull(ReplySpeech.speakable(blankSource, "note.txt"))
+        val sink = FakeSink()
+        // Deterministic, unheld Shown fixture (built directly, not through the guard) so only the re-guard decides.
+        val fixture = OutputGuard.Shown(held = false, reason = null, rule = null, text = "Hello.")
+        assertFalse(fixture.held)
+        var reguardCalls = 0
+        val reguardInputs = mutableListOf<String>()
+        val altered: (String) -> OutputGuard.Guarded = { input ->
+            reguardCalls++
+            reguardInputs.add(input)
+            OutputGuard.Guarded(text = "DIFFERENT", held = false, reason = null, rule = null)
+        }
+        assertEquals(SpeechOutcome.SILENT, ReplySpeech.offerSafely(fixture, null, true, sink, true, reguard = altered))
+        // The injected re-guard was actually reached, exactly once, with the reply body.
+        assertEquals(1, reguardCalls)
+        assertEquals(listOf("Hello."), reguardInputs)
+        assertTrue(sink.spoken.isEmpty())
+    }
+
+    @Test fun safeFlagReturnsReaderValueAndPropagatesNonClassCastExceptions() {
+        assertTrue(ReplySpeech.safeFlag { true })
+        assertFalse(ReplySpeech.safeFlag { false })
+        assertFalse(ReplySpeech.safeFlag { throw ClassCastException("wrong pref type") })
+        try {
+            ReplySpeech.safeFlag { throw IllegalStateException("unexpected") }
+            fail("expected IllegalStateException to propagate")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+    }
 }
