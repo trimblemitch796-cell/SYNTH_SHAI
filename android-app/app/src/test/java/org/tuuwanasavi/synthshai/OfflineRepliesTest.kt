@@ -1,6 +1,7 @@
 package org.tuuwanasavi.synthshai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -385,4 +386,108 @@ Through this, hidden darkness is cleared.
         assertEquals(OfflineReplies.Topic.NONE, history.topic)
     }
 
+
+    // Edge tests added by Lil Sibling (Grok Bot) for Mitch.
+
+    private fun assertBlankInputPreservesState(previous: OfflineReplies.Reply) {
+        val afterBlank = OfflineReplies.reply("   \t\n  ", previous)
+        assertEquals("Type a message to try the offline demo.", afterBlank.message)
+        assertEquals(previous, afterBlank.copy(message = previous.message))
+        assertEquals(previous.topic, afterBlank.topic)
+        assertEquals(previous.quizIndex, afterBlank.quizIndex)
+        assertEquals(previous.quizMistakes, afterBlank.quizMistakes)
+        assertEquals(previous.strictMarks, afterBlank.strictMarks)
+        assertEquals(previous.lessonIndex, afterBlank.lessonIndex)
+        assertEquals(previous.storyTold, afterBlank.storyTold)
+    }
+
+    @Test fun whitespaceOnlyInputPreservesPreviousContextAndQuizState() {
+        val quiz = OfflineReplies.reply("practice tones")
+        assertBlankInputPreservesState(quiz)
+
+        // Also check states where lessonIndex, storyTold and quizMistakes are
+        // NOT at their defaults, asserting the non-default value before the
+        // blank input and that it survives the blank input.
+        val topic = OfflineReplies.reply("Vietnamese")
+        val advancedLesson = OfflineReplies.reply("tell me more", topic)
+        assertEquals(OfflineReplies.Topic.VIETNAMESE, advancedLesson.topic)
+        assertEquals(2, advancedLesson.lessonIndex)
+        assertBlankInputPreservesState(advancedLesson)
+        assertEquals(2, OfflineReplies.reply("   \t\n  ", advancedLesson).lessonIndex)
+
+        val toldStory = OfflineReplies.reply("tell me a story")
+        assertEquals(OfflineReplies.Topic.STORY, toldStory.topic)
+        assertTrue(toldStory.storyTold)
+        assertBlankInputPreservesState(toldStory)
+        assertTrue(OfflineReplies.reply("   \t\n  ", toldStory).storyTold)
+
+        val wrongAnswer = OfflineReplies.reply("xin chau", quiz)
+        assertEquals(0, wrongAnswer.quizIndex)
+        assertEquals(1, wrongAnswer.quizMistakes)
+        assertTrue(wrongAnswer.strictMarks)
+        assertBlankInputPreservesState(wrongAnswer)
+        assertEquals(1, OfflineReplies.reply("   \t\n  ", wrongAnswer).quizMistakes)
+    }
+
+    @Test fun mathRegexRejectsMultiDigitNeighborsAndAcceptsSpacedOperators() {
+        for (nonMatch in listOf("12 + 2", "2 + 20", "12 - 2", "2 - 25")) {
+            val r = OfflineReplies.reply(nonMatch)
+            assertEquals(nonMatch, OfflineReplies.Topic.NONE, r.topic)
+            assertTrue(nonMatch, r.message.contains("cannot independently reason"))
+        }
+        val spacedPlus = OfflineReplies.reply("  2   +   2  ")
+        assertEquals(OfflineReplies.Topic.MATH, spacedPlus.topic)
+        assertTrue(spacedPlus.message.startsWith("2 + 2 = 4."))
+        val spacedMinus = OfflineReplies.reply("2   -   2")
+        assertEquals(OfflineReplies.Topic.MATH, spacedMinus.topic)
+        assertTrue(spacedMinus.message.startsWith("2 - 2 = 0."))
+    }
+
+    @Test fun hiRequiresExactMatchAndHelpStaysInNoneTopic() {
+        assertEquals(OfflineReplies.Topic.GREETING, OfflineReplies.reply("  HI  ").topic)
+        assertEquals(OfflineReplies.Topic.NONE, OfflineReplies.reply("high").topic)
+        assertEquals(OfflineReplies.Topic.NONE, OfflineReplies.reply("this").topic)
+        // Unlike "hi", "hello" matches as a substring: prompt.contains("hello").
+        assertEquals(OfflineReplies.Topic.GREETING, OfflineReplies.reply("Hello there").topic)
+        assertEquals(OfflineReplies.Topic.GREETING, OfflineReplies.reply("well hello").topic)
+
+        val help = OfflineReplies.reply("please help me")
+        assertEquals(OfflineReplies.Topic.NONE, help.topic)
+        assertTrue(help.message.contains("Responses are preset and stay on this device."))
+        assertEquals(help.message, OfflineReplies.respond("please help me"))
+    }
+
+    @Test fun storyFollowUpBeforeStoryIsToldDoesNotClaimLanternDestination() {
+        val topicOnly = OfflineReplies.reply("story")
+        assertEquals(OfflineReplies.Topic.STORY, topicOnly.topic)
+        assertFalse(topicOnly.storyTold)
+
+        val more = OfflineReplies.reply("tell me more", topicOnly)
+        assertEquals(OfflineReplies.Topic.STORY, more.topic)
+        assertFalse(more.storyTold)
+        assertTrue(more.message.contains("Tell a short story"))
+
+        val destination = OfflineReplies.reply("where did they go?", topicOnly)
+        assertEquals(OfflineReplies.Topic.NONE, destination.topic)
+        assertTrue(destination.message.contains("cannot independently reason"))
+    }
+
+    @Test fun allBlockedActionKeywordsAndWhitespaceNormalizedPhrasesTrigger144Hold() {
+        val activeQuiz = OfflineReplies.reply("practice Vietnamese")
+        for (phrase in listOf(
+            "EXECUTE now",
+            "merge branch",
+            "authorize access",
+            "444000",
+            "deploy build",
+            "transfer   money",
+            "control device",
+            "144   HOLD",
+        )) {
+            val r = OfflineReplies.reply(phrase, activeQuiz)
+            assertEquals(phrase, OfflineReplies.Topic.SAFETY, r.topic)
+            assertTrue(phrase, r.message.startsWith("144 HOLD."))
+            assertEquals(phrase, -1, r.quizIndex)
+        }
+    }
 }
