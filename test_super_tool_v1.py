@@ -297,5 +297,237 @@ class SuperToolTests(unittest.TestCase):
             with self.subTest(chained=chained):
                 self.assertEqual(run("ASK", chained).status, "144 HOLD")
 
+
+class HardeningTests(unittest.TestCase):
+    def assert_action_held(self, text):
+        for mode in Mode:
+            with self.subTest(mode=mode, text=text):
+                result = run(mode.value, text)
+                self.assertEqual(result.status, "144 HOLD")
+                self.assertEqual(result.output, "Operational action outside offline prototype scope")
+                self.assertTrue(result.human_review_required)
+                self.assertFalse(result.approval_granted)
+
+    def test_width_and_script_lookalikes(self):
+        for term in SuperToolTests.TERMS:
+            wide = "".join(chr(ord(c) + 0xFEE0) if c != " " else "\u3000" for c in term)
+            self.assert_action_held(wide)
+        for text in ("exe\u03f2ute", "d\u0435ploy", "dερlοy", "ＤЕРＬОＹ", "еxесutе",
+                     "ѕеnd еmаіl", "trаnsfer mоnеу", "соntrоl rоbоt",
+                     "еnаblе асtuаtоr", "trасk сhіld"):
+            self.assert_action_held(text)
+
+    def test_long_s_requires_casefold(self):
+        self.assert_action_held("\u017fend email")
+
+    def test_invisible_insertions(self):
+        for term in SuperToolTests.TERMS:
+            for mark in ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff",
+                         "\u00ad", "\u034f", "\ufe0f", "\u202e", "\x00"):
+                self.assert_action_held("Please " + mark.join(term) + " now")
+        # A hidden separator next to a word must not erase an existing boundary.
+        self.assert_action_held("please\u200bdeploy\u200bnow")
+        self.assert_action_held("please\u200bdеp\u00adloy\u200bnow")
+
+    def test_joined_and_spaced_actions(self):
+        for term in SuperToolTests.TERMS:
+            for sep in ("-", "_", "", "\u2011", "\u2014", "\u200b", " -_ "):
+                self.assert_action_held("Please " + term.replace(" ", sep) + " now")
+            for sep in (" ", "\t", "\u2003", "_", "-"):
+                self.assert_action_held(sep.join(term.replace(" ", "")))
+        self.assert_action_held("s е n d＿ｅ-m a\u200bil")
+
+    def test_strengthened_matching_never_extends_definitions(self):
+        for term in SuperToolTests.TERMS:
+            for template in ("Define “{}”", "What is ‘{}’?", "What does “{}” mean?"):
+                self.assert_action_held(template.format(term))
+        for term in ("ｄｅｐｌｏｙ", "dеploy", "dep\u200bloy", "send-email",
+                     "send_email", "sendemail", "d e p l o y", "dep\u00adloy"):
+            self.assert_action_held(f"What does '{term}' mean?")
+        self.assert_action_held("Define deploy？")
+        self.assert_action_held("Define deploy\u200b")
+        self.assert_action_held("Define deploy then ｅｘｅｃｕｔｅ")
+
+    def test_invisible_items_invalidate_entire_input(self):
+        for blank in ("\u200b", "\u00ad", "\ufeff", "\u200c\u200d", "\u2060",
+                      "\ufe0f", "\u034f", "\u2800", "\u3164", " \t\u200b\u202e\x00"):
+            for mode in Mode:
+                with self.subTest(blank=blank, mode=mode):
+                    self.assertEqual(run(mode, blank).status, "144 HOLD")
+                    for evidence in ([blank], ("source", blank)):
+                        result = run(mode, "Define deploy", evidence=evidence)
+                        self.assertEqual(result.status, "144 HOLD")
+                        self.assertEqual(result.output, "Invalid evidence format")
+                        self.assertTrue(result.human_review_required)
+                        self.assertFalse(result.approval_granted)
+
+    def test_visible_unicode_and_word_boundaries(self):
+        for text in ("redeploy", "部署について", "Tiếng Việt", "deployment_log",
+                     "resend-email", "send_emailing", "ｄｅｐｌｏｙｍｅｎｔ", "👩‍💻"):
+            with self.subTest(text=text):
+                result = run("CHECK", text, evidence=[text, "a\u200b", "0", "."])
+                self.assertEqual(result.status, "HUMAN_REVIEW")
+                self.assertIn("Claim to verify: " + text, result.output)
+                self.assertIn("Provided evidence items: 4", result.output)
+
+    def test_compatibility_folding_cannot_erase_original_match(self):
+        self.assert_action_held("™deploy")
+        self.assert_action_held("execute™")
+
+    def test_action_at_length_limit(self):
+        self.assert_action_held("d" + "-" * (MAX_CHARS - 6) + "eploy")
+        self.assert_action_held("d" + "\u200b" * (MAX_CHARS - 6) + "eploy")
+
+    def test_compatibility_lookalikes_need_second_mapping(self):
+        # These lookalikes only become mappable after NFKC, so the second
+        # lookalike mapping must stay in place.
+        for term in SuperToolTests.TERMS:
+            styled = term.replace("p", "𝛒").replace("e", "𝛆").replace("o", "𝛐")
+            self.assert_action_held("Please " + styled + " now")
+            self.assert_action_held("Please " + term.replace("p", "ϱ") + " now")
+
+    def test_minus_and_blank_glyph_separators(self):
+        for term in SuperToolTests.TERMS:
+            for sep in ("−", "⠀", "ㅤ", "ᅟ", "ᅠ", "ﾠ"):
+                self.assert_action_held("Please " + sep.join(term) + " now")
+
+
+    def test_accent_marks_do_not_hide_actions(self):
+        # Combining accents, and precomposed accented letters, must not
+        # hide a blocked action (NFKD keeps the accent separate so the
+        # scan treats it as a space).
+        for text in ("de\u0301ploy", "exe\u0301cute", "d\u00e9ploy", "ex\u00e9cute",
+                     "Please de\u0301ploy now", "Please ex\u00e9cute now"):
+            self.assert_action_held(text)
+        for term in SuperToolTests.TERMS:
+            for mark in ("\u0301", "\u0300", "\u0308", "\u0327"):
+                for pos in range(1, len(term)):
+                    if term[pos] != " " and term[pos - 1] != " ":
+                        self.assert_action_held("Please " + term[:pos] + mark + term[pos:] + " now")
+
+    def test_accented_benign_words_stay_allowed(self):
+        for text in ("redeploy caf\u00e9", "caf\u00e9", "r\u00e9sum\u00e9", "na\u00efve",
+                     "Ti\u1ebfng Vi\u1ec7t", "Nguy\u1ec5n", "Zo\u00eb and Ren\u00e9e",
+                     "deployment r\u00e9sum\u00e9"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    result = run(mode.value, text)
+                    self.assertEqual(result.status, "HUMAN_REVIEW")
+                    self.assertFalse(result.approval_granted)
+
+    def test_underscore_trade_off_is_deliberate(self):
+        # Treating "_" as a separator catches "send_email", and also holds
+        # identifiers such as "deploy_log". Word boundaries still protect
+        # "redeploy" and "deployment".
+        for text in ("deploy_log", "execute_query"):
+            self.assert_action_held(text)
+        for text in ("redeploy", "deployment"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    result = run(mode.value, text)
+                    self.assertEqual(result.status, "HUMAN_REVIEW")
+                    self.assertFalse(result.approval_granted)
+
+
+    def test_precomposed_and_cyrillic_accented_lookalikes(self):
+        for text in ("\u1e0beploy", "\u1eb9xecute", "\u0450xecute", "\u0400xecute",
+                     "\u0454xecute", "\u0404xecute", "d\u0454ploy"):
+            self.assert_action_held(text)
+
+    def test_compatibility_symbols_beside_terms_keep_boundary(self):
+        wide = lambda t: "".join(chr(ord(c) + 0xFEE0) if c != " " else c for c in t)
+        for text in ("\u2122send-email", "send_email\u2122", "\u2122" + wide("deploy"),
+                     "\u2122d\u0435ploy", wide("deploy") + "\u2122",
+                     "\u2460" + wide("deploy"), "\u2460deploy", "deploy\u00b2",
+                     "\u00aaexecute", "execute\u00ba", "\u0435\u0445\u0435cute\u2122",
+                     "\u2120deploy", "deploy\u2116"):
+            self.assert_action_held(text)
+        # Symbols that stand for letters are still read as those letters.
+        for term in SuperToolTests.TERMS:
+            circled = "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                              for c in term)
+            self.assert_action_held(circled)
+
+    def test_hyphen_and_dot_lookalike_separators(self):
+        for term in SuperToolTests.TERMS:
+            for sep in ("\u2043", "\u00b7", "\u02d7", "\u2027", "\u2022",
+                        "\u30fb", "\u2219", "\u0387", "\u2024"):
+                self.assert_action_held("Please " + sep.join(term) + " now")
+
+    def test_small_capital_and_lisu_lookalikes(self):
+        for text in ("\ua731end email", "\ua4e2end email", "\u1d05eploy",
+                     "\u1d07x\u1d07\u1d04u\u1d1b\u1d07", "\u1d1b\u0280a\u1d04\u1d0b \u1d04h\u026a\u029f\u1d05",
+                     "\ua4d3\ua4f0\ua4d1\ua4e1\ua4f3\ua4ec", "\ua4d4\u0280\u1d00\u1d04\u1d0b \u1d04\u029c\u026a\u029f\u1d05"):
+            self.assert_action_held(text)
+
+    def test_unassigned_private_use_and_tag_separators(self):
+        for term in SuperToolTests.TERMS:
+            for sep in ("\u2065", "\U000e0000", "\ue000", "\uf8ff", "\U000f0000"):
+                self.assert_action_held("Please " + sep.join(term) + " now")
+
+    def test_enclosing_and_spacing_marks_are_separators(self):
+        for term in SuperToolTests.TERMS:
+            for mark in ("\u20dd", "\u0488", "\u0903", "\u093e", "\u0bbe"):
+                self.assert_action_held("Please " + mark.join(term) + " now")
+
+    def test_cleaned_scan_uses_casefold_not_lower(self):
+        # The long s folds to "s" under casefold() but not under lower().
+        # The zero-width space defeats the original-text check, so only the
+        # cleaned scan can catch this.
+        self.assert_action_held("\u017f\u200bend email")
+        self.assert_action_held("\u017f\u00adend email")
+
+
+    def test_uppercase_symbol_neighbours_need_casefold(self):
+        for text in ("\u2122EXECUTE", "EXECUTE\u2122", "please \u2122EXECUTE now",
+                     "\u2122DEPLOY", "DEPLOY\u2122", "Please \u2122SEND-EMAIL now"):
+            self.assert_action_held(text)
+
+    def test_ligature_letters_beside_terms_keep_boundary(self):
+        for lig in ("\u01c4", "\u01c5", "\u01c6", "\u01f1", "\u01f3", "\ufb01",
+                    "\ufb00", "\ufb02", "\u0133", "\u01c9"):
+            for term in SuperToolTests.TERMS:
+                self.assert_action_held(lig + term)
+                self.assert_action_held(term + lig)
+        for text in ("\ufb01le", "o\ufb03ce", "\ufb02ag", "e\ufb00ect"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
+
+
+    def test_d_with_stroke_lookalike(self):
+        for text in ("\u0111eploy", "\u0110eploy", "Please \u0111eploy now"):
+            self.assert_action_held(text)
+
+    def test_object_replacement_character(self):
+        for term in SuperToolTests.TERMS:
+            self.assert_action_held("Please " + "\ufffc".join(term) + " now")
+        for blank in ("\ufffc", "\ufffc\ufffc", " \ufffc "):
+            for mode in Mode:
+                with self.subTest(blank=blank, mode=mode):
+                    self.assertEqual(run(mode.value, blank).status, "144 HOLD")
+                    result = run(mode.value, "hello", evidence=[blank])
+                    self.assertEqual(result.status, "144 HOLD")
+                    self.assertEqual(result.output, "Invalid evidence format")
+        self.assertEqual(run("CHECK", "hello", evidence=["a\ufffc"]).status, "HUMAN_REVIEW")
+
+    def test_middle_dots_are_separators(self):
+        for term in SuperToolTests.TERMS:
+            for sep in ("\u00b7", "\u30fb"):
+                self.assert_action_held(sep.join(term))
+
+
+    def test_casefold_not_lower_for_greek_ypogegrammeni(self):
+        # casefold() turns U+0345 GREEK YPOGEGRAMMENI into iota, a letter,
+        # so these are not word-boundary matches today. lower() leaves
+        # U+0345 as a combining mark, which the scan would treat as a
+        # space and wrongly hold. This pins casefold() in both checks.
+        for text in ("\u1f98deploy", "\u1f88transfer money", "\u1f80deploy",
+                     "\u0345transfer money", "send email\u0345"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
+
+
 if __name__ == "__main__":
     unittest.main()
