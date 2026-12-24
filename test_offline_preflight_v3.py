@@ -3,6 +3,8 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from offline_approval_v1 import HOLD, SIGNED_FIELDS, canonical
@@ -40,6 +42,18 @@ class OfflinePreflightTests(unittest.TestCase):
             trusted_operator_keys=changes.get("keys", self.keys),
             trusted_database_path=changes.get("db", self.db),
             now=changes.get("now", self.now))
+
+    def test_signature_backend_errors_hold_without_consuming_approval(self):
+        for error in (UnsupportedAlgorithm("backend unavailable"), RuntimeError("backend failure")):
+            for stage in ("key_load", "verify"):
+                with self.subTest(error=type(error).__name__, stage=stage):
+                    with patch("offline_approval_v1.Ed25519PublicKey") as backend:
+                        if stage == "key_load":
+                            backend.from_public_bytes.side_effect = error
+                        else:
+                            backend.from_public_bytes.return_value.verify.side_effect = error
+                        self.assertEqual(self.decide(), HOLD)
+        self.assertEqual(self.decide(), REVIEW)
 
     def test_valid_request_is_review_not_execution(self):
         self.assertEqual(self.decide(), REVIEW)
