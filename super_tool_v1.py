@@ -31,6 +31,18 @@ _BLOCKED_ACTIONS = (
 )
 
 
+def _is_definition(text):
+    """Accept only a complete definition question about one listed term."""
+    if text.endswith(("?", ".")):
+        text = text[:-1]
+    for term in _BLOCKED_ACTIONS:
+        for subject in (term, f'"{term}"', f"'{term}'"):
+            if text in (f"define {subject}", f"what is {subject}",
+                        f"what does {subject} mean"):
+                return True
+    return False
+
+
 def run(mode, request, *, evidence=(), child_safety_concern=False):
     """Process short offline text; never grant operational permission."""
     if not isinstance(mode, str) or mode not in Mode._value2member_map_:
@@ -38,18 +50,22 @@ def run(mode, request, *, evidence=(), child_safety_concern=False):
     if not isinstance(request, str) or not request.strip() or len(request) > MAX_CHARS:
         return _hold("Missing or oversized request", mode)
     if not isinstance(evidence, (tuple, list)) or any(
-        not isinstance(item, str) or len(item) > MAX_CHARS for item in evidence
+        not isinstance(item, str) or not item.strip() or len(item) > MAX_CHARS
+        for item in evidence
     ):
         return _hold("Invalid evidence format", mode)
     if type(child_safety_concern) is not bool:
         return _hold("Invalid safeguarding flag", mode)
     if child_safety_concern:
         return _hold("Safeguarding concern: qualified human review required", mode)
-    lowered = request.casefold()
-    if any(re.search(r"\b" + re.escape(term) + r"\b", lowered) for term in _BLOCKED_ACTIONS):
+    # Collapse whitespace so multi-word blocked actions split by newlines,
+    # tabs, repeated spaces or non-breaking spaces are still matched.
+    summary = " ".join(request.strip().split())
+    lowered = summary.casefold()
+    definition = mode == Mode.ASK and _is_definition(lowered)
+    if not definition and any(re.search(r"\b" + re.escape(term) + r"\b", lowered) for term in _BLOCKED_ACTIONS):
         return _hold("Operational action outside offline prototype scope", mode)
 
-    summary = " ".join(request.strip().split())
     if mode == Mode.ASK:
         output = "Question to investigate: " + summary + "\nNo model inference or external research has been performed."
         needs = ("Authoritative references", "Assumptions and context")
