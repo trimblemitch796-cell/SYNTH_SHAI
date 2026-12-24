@@ -197,7 +197,7 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertLess(block, call)
         self.assertNotIn("}", main[block + len("if (!stop.get()) {"):main.index("val shown = OutputGuard.displayGuarded(response, sourceLabel)")])
         self.assertLess(call, main.index("messages.add(ChatLine(nextId++, shown.text", call))
-        self.assertLess(call, main.index("writeChatHistory(saved)", call))
+        self.assertLess(call, main.index("saveHistory(saved, shouldClearDraft)", call))
         self.assertLess(call, main.index("} finally {", call))
         gate = text(KT / "ReplySpeech.kt")
         self.assertIn("try { outcome(shown, sourceLabel, enabled, sink, foreground, reguard) } catch (t: Throwable) {\n            if (t is VirtualMachineError) throw t\n", gate)
@@ -257,7 +257,11 @@ class SpeakReplyWiringTests(unittest.TestCase):
         self.assertIn("putBoolean(\"speak_reply\", speakOn)", toggle)
         self.assertIn("if (!speakOn) speaker.stop() else speaker.retry()", toggle)  # turning it on is the retry
         self.assertIn('Button(onClick = { stop.set(true); speaker.stop() }) { Text("Stop") }', main)
-        self.assertIn("Button(onClick = { speechNotice = null; speaker.stop(); messages.clear()", main)
+        # Round 3 (LS-111): the Clear chat steps moved unchanged into ChatGenerationViewModel.clearChat (with a busy guard).
+        self.assertIn('Button(onClick = { vm.clearChat() }) { Text("Clear chat") }', main)
+        clear = main[main.index("fun clearChat() {"):]
+        steps = [clear.index(x) for x in ("if (busy) return", "speechNotice = null", "speaker.stop()", "messages.clear()", 'status = speechNotice ?: if (clearedOk) "Chat cleared" else "Could not clear saved chat"')]
+        self.assertEqual(steps, sorted(steps))  # same order as before, with the busy guard first
         # Leaving the screen (pause or stop) stops speech; disposing the screen asks the engine to shut down (best effort).
         self.assertIn("Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> { screenPaused.set(true); speaker.stop() }", main)
         self.assertIn("lifecycleOwner.lifecycle.addObserver(observer)", main)
@@ -305,13 +309,17 @@ class SpeakReplyWiringTests(unittest.TestCase):
     def test_a_speech_notice_survives_the_end_of_work_and_clear_chat(self):
         # Hope R3 F1 / Jupiter: the notice set during work must not be replaced by "Model ready", "Stopped" or "Chat cleared".
         main = text(KT / "MainActivity.kt")
-        self.assertIn("var speechNotice by remember { mutableStateOf<String?>(null) }", main)
-        self.assertLess(main.index("var speechNotice by remember"), main.index("val speaker = remember { TtsReplySpeaker(context)"))
-        run = main[main.index("fun runWork("):main.index("} finally {", main.index("fun runWork("))]
+        # Round 2 (LS-111): the notice lives in ChatGenerationViewModel (single source of truth) and the screen delegates to it.
+        self.assertIn("var speechNotice by mutableStateOf<String?>(null)", main)
+        self.assertIn("var speechNotice by vm::speechNotice", main)
+        self.assertNotIn("var speechNotice by remember", main)
+        self.assertLess(main.index("var speechNotice by vm::speechNotice"), main.index("TtsReplySpeaker(context) { message ->"))
+        vm_run = main.index("fun runWork(label: String, work: suspend () -> Unit) {")  # the ViewModel's runWork
+        run = main[vm_run:main.index("} finally {", vm_run)]
         self.assertLess(run.index("speechNotice = null"), run.index("scope.launch"))
         self.assertIn("status = ReplySpeech.statusAfterWork(stop.get(), speechNotice)", run)
         self.assertNotIn('status = if (stop.get()) "Stopped" else "Model ready"', main)
-        self.assertIn('status = speechNotice ?: "Chat cleared" }) { Text("Clear chat") }', main)
+        self.assertIn('status = speechNotice ?: if (clearedOk) "Chat cleared" else "Could not clear saved chat"', main[main.index("fun clearChat() {"):])
         gate = text(KT / "ReplySpeech.kt")
         self.assertIn('fun statusAfterWork(stopped: Boolean, speechNotice: String?): String = speechNotice ?: if (stopped) "Stopped" else "Model ready"', gate)
         # Only fixed notices are ever assigned to speechNotice.

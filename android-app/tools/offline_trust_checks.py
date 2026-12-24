@@ -25,6 +25,7 @@ KNOWN_DYNAMIC_STATUS = {
     # ReplySpeech.statusAfterWork: a speech notice (only OfflineSpeaker's fixed notices or ReplySpeech.CHECK_TIMED_OUT_NOTICE,
     # pinned by test_shai_persona.py) else the fixed "Stopped" / "Model ready".
     "ReplySpeech.statusAfterWork(stop.get(), speechNotice)",
+    'speechNotice ?: if (clearedOk) "Chat cleared" else "Could not clear saved chat"',  # clearChat(): a speech notice (fixed notices only) else the fixed "Chat cleared".
     "label",  # runWork(label): callers pass fixed strings such as "Generating on this phone…"
 }
 
@@ -50,7 +51,7 @@ def rows():
                    generate_calls == 1 and guard_calls == 1 and response_uses == 2,
                    note="Wiring check on MainActivity.kt. The guard checks the model's reply only, not what the user types."))
 
-    assistant_adds = sorted(re.findall(r"ChatLine\(nextId\+\+, ([\w.]+), false, (LineOrigin\.SYSTEM|if \(shown\.held\) LineOrigin\.SYSTEM else LineOrigin\.MODEL),", MAIN))
+    assistant_adds = sorted(re.findall(r"ChatLine\((?:vm\.)?nextId\+\+, ([\w.]+), false, (LineOrigin\.SYSTEM|if \(shown\.held\) LineOrigin\.SYSTEM else LineOrigin\.MODEL),", MAIN))
     expected_adds = [("reference", "LineOrigin.SYSTEM"), ("shown.text", "if (shown.held) LineOrigin.SYSTEM else LineOrigin.MODEL")]
     out.append(row("RTE-02", "all routes", "Only two kinds of assistant line can be added: a guarded reply (MODEL, or SYSTEM when held) or a registry reply (SYSTEM)",
                    str(expected_adds), str(assistant_adds), assistant_adds == expected_adds,

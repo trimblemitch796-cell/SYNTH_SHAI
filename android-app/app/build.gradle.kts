@@ -22,7 +22,14 @@ android {
         versionName = "0.3.5-source-reader"
         applicationIdSuffix = ".localchat.sourcereader"
         ndk { abiFilters += shaiAbi }
-        externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                // Speed: build the native AI engine (chat.cpp, llama.cpp, ggml) optimized (-O3, Release) even in the debug APK.
+                // The debug APK itself stays debuggable and debug-signed; only the C/C++ compiler optimization changes.
+                arguments += "-DCMAKE_BUILD_TYPE=Release"
+            }
+        }
     }
 
     ndkVersion = "27.2.12479018"
