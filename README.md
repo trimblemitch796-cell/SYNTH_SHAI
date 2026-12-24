@@ -9,7 +9,7 @@ cannot yet be sold or deployed as a secure service.
 > **Connection before control. Truth before belief. Repair before rebuild.**  
 > **Preserve hope for what comes after us.**
 
-**Project status (27 October 2026):** Active research and development. The repository contains offline Python prototypes, verification logic, automated tests, and exploratory designs. Passing CI does **not** mean that SYNTH_SHAI is an independently validated general AI, conscious system, deployable robot, licensed financial service, or operational safety controller.
+**Project status (25 December 2026):** Active research and development. The repository contains offline Python prototypes, verification logic, automated tests, and exploratory designs. Passing CI does **not** mean that SYNTH_SHAI is an independently validated general AI, conscious system, deployable robot, licensed financial service, or operational safety controller.
 
 **Public research code only:** SYNTH_SHAI is not a hosted AI service, not a financial adviser, not an autonomous robotics controller, and not a medical device.
 
@@ -155,7 +155,7 @@ This chain is **symbolic documentation only**, not a real credential, authentica
 - `.github/workflows/verification.yml`: GitHub Actions workflow that installs dependencies and runs Python unittest discovery on pushes, pull requests and manual dispatch. A second job runs the same suite on Python 3.13 with `-W error::ResourceWarning`, so the SQLite leak guard can actually detect leaks (CPython 3.11 does not emit those warnings).
 - `.github/workflows/verification-v3-1.yml`: the **SYNTH_SHAI V3.1 CATHARSIS tests** workflow.
 
-**Local verification, 26 October 2026 (with pinned evidence keys applied):** `python3 -m unittest discover -q` passes **442 tests**, and `python3 -m maniac.simulation` passes **33/33 scenarios**. An offline, author-written comparison against two conventional baselines is in [docs/FAIR_COMPARISON.md](docs/FAIR_COMPARISON.md) (`python3 -m maniac.benchmark`); it is not independent evidence of superiority. Coverage includes finance, evidence and replay gates, MANIAC/USHAI, recovery and loop closure, SHAI twin/power, V25 TRI5 and Super Tool V1, including durable-audit, loop-level safeguarding, power/consent and release-security regressions. These historical local results used the workspace's preinstalled cryptography 50.0.0. Subsequent GitHub Actions on PR #48's merge commit confirmed 442 passing tests and installed the committed lock (cryptography 50.0.2, cffi 2.1.1 and pycparser 3.12); see section 5.4. Both local and CI results remain offline, project-maintained evidence, not independent validation. Rerun the commands for the revision under review.
+**Local verification, 25 December 2026 (`main` `93ad7f1`, post-PR #186):** `python3 -m unittest discover -q` runs **1,342 tests (1,340 passed, 2 skipped; OK)**, and `python3 -m maniac.simulation` passes **33/33 scenarios**. An offline, author-written comparison against two conventional baselines is in [docs/FAIR_COMPARISON.md](docs/FAIR_COMPARISON.md) (`python3 -m maniac.benchmark`); it is not independent evidence of superiority. Coverage includes finance, evidence and replay gates, MANIAC/USHAI, recovery and loop closure, SHAI twin/power, V25 TRI5 and Super Tool V1, including durable-audit, loop-level safeguarding, power/consent and release-security regressions. Historically, the 26 October 2026 local run (with pinned evidence keys applied, preinstalled cryptography 50.0.0) and subsequent GitHub Actions on PR #48's merge commit confirmed 442 passing tests with the then-committed lock (cryptography 50.0.2, cffi 2.1.1 and pycparser 3.12); see section 5.4. Both local and CI results remain offline, project-maintained evidence, not independent validation. Rerun the commands for the revision under review.
 
 The financial capability is **not** connected to banks, cannot move money, and cannot give regulated financial advice. All numerical scenarios are illustrative unless separately evidenced.
 
@@ -165,7 +165,7 @@ Merged into `main` on 25 October 2026 (PR #2), `verification_v3.py` implements a
 
 `verification_v3_1.py` adds a strict-scope authenticated evidence gate with durable (local SQLite) replay protection, tested by `test_verification_v3_1.py`. `REVIEW_REQUIRED` is not approval. These files are now on `main`; merging them does **not** replace the independent review described above.
 
-`requirements.txt` includes the exact, hash-checked dependency set in `requirements-lock.txt`: cryptography 50.0.2, cffi 2.1.1 and pycparser 3.12. See [third-party notices](THIRD_PARTY_NOTICES.md) for the dependency upgrade and license evidence.
+`requirements.txt` includes the exact, hash-checked dependency set in `requirements-lock.txt`: cryptography 51.0.1 (bumped in PR #145, commit `77a9227`), cffi 2.1.1 and pycparser 3.12. See [third-party notices](THIRD_PARTY_NOTICES.md) for historical license and metadata records (currently still listing cryptography 50.0.2, pending separate reconciliation).
 
 ### 5.3 MANIAC, USHAI and V25 TRI5 (offline simulation on `main`)
 
@@ -182,7 +182,7 @@ The separate `maniac-sync-v1` branch holds earlier MANIAC sync research and is *
 
 ### 5.4 Verified GitHub Actions evidence
 
-**Checked 27 October 2026:** PR #48 merged as `406440d32eb4aa4ffb3d2e0622aa831ef9600745`. [Verification run 40301085939](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085939) reports 442 tests passed, including all 33 offline scenarios and the benchmark/report equality check. [V3.1 run 40301085852](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085852) passes its 15-test subset; [release-security run 40301085774](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085774) reports both security jobs successful. The locked installation succeeded with cryptography 50.0.2, cffi 2.1.1 and pycparser 3.12 on Python 3.11.17. These are project-maintained checks of the named revision, not an independent review or deployment approval. See the [release evidence reconciliation](docs/RELEASE_SECURITY_CHECKLIST.md#pr-48-evidence-reconciliation--27-october-2026).
+**Historical check (27 October 2026 — PR #48):** PR #48 merged as `406440d32eb4aa4ffb3d2e0622aa831ef9600745`. [Verification run 40301085939](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085939) reports 442 tests passed, including all 33 offline scenarios and the benchmark/report equality check. [V3.1 run 40301085852](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085852) passes its 15-test subset; [release-security run 40301085774](https://github.com/trimblemitch796-cell/SYNTH_SHAI/actions/runs/40301085774) reports both security jobs successful. The locked installation succeeded with cryptography 50.0.2, cffi 2.1.1 and pycparser 3.12 on Python 3.11.17. These are project-maintained checks of the named revision, not an independent review or deployment approval. See the [release evidence reconciliation](docs/RELEASE_SECURITY_CHECKLIST.md#pr-48-evidence-reconciliation--27-october-2026).
 
 **Historical evidence:**
 
@@ -368,7 +368,7 @@ SYNTH_SHAI is intended as a careful body of ongoing work: teachable, corrigible,
 ---
 
 **Project stewardship:** Human-led SYNTH_SHAI research.  
-**Last documentation review:** 27 October 2026 (PR #48 evidence reconciliation).  
+**Last documentation review:** 25 December 2026 (post-PR #186 test-count and dependency-lock reconciliation).  
 **Status:** Offline prototypes + active research; real-world high-risk actions remain `144 HOLD`.
 
 ## License
