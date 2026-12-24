@@ -1,6 +1,7 @@
 package org.tuuwanasavi.synthshai
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -293,5 +294,109 @@ class Lesson001TestHooksTest {
         Lesson001.options.forEachIndexed { i, o -> assertEquals(o, py("LESSON_OPTION_$i")) }
         assertEquals("1,0,0", Lesson001.encode(Lesson001.answer(Lesson001.State(), 0)))
         assertEquals("2,1,1", Lesson001.encode(Lesson001.answer(Lesson001.answer(Lesson001.State(), 0), Lesson001.CORRECT)))
+    }
+
+    // ---- Edge cases (Lil Sibling / Grok Bot, 2026-12-25) ----
+
+    @Test fun checkPrecedenceClosedBeatsTokenAndTokenBeatsTimeoutAndExactBoundary() {
+        val dir = tempDir()
+        val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME)
+        var now = 100L
+        val barrier = Lesson001SaveBarrier(token, maxWaitMs = 500L, startsFile = null, clock = { now })
+
+        // Exact off-by-one boundary: elapsed == maxWaitMs - 1 holds, elapsed == maxWaitMs times out.
+        now = 599L
+        assertNull("one ms before cap must still hold", barrier.check(100L))
+        now = 600L
+        assertEquals(BarrierOutcome.TIMED_OUT, barrier.check(100L))
+
+        // Token present at/after the timeout boundary wins over TIMED_OUT and consumes the token.
+        token.writeText("")
+        now = 900L
+        assertEquals(BarrierOutcome.RELEASED, barrier.check(100L))
+        assertFalse("token consumed by RELEASED", token.exists())
+
+        // Once closed, CLOSED wins over both a present token and elapsed >= maxWaitMs without consuming the token.
+        barrier.close()
+        token.writeText("")
+        now = 999L
+        assertEquals(BarrierOutcome.CLOSED, barrier.check(100L))
+        assertTrue("closed check must not consume a newly created token", token.exists())
+    }
+
+    @Test fun inactiveSaveBarrierLeavesExistingFilesUntouchedAndBarrierMaxMsHandlesExtremes() {
+        assertEquals(0L, Lesson001TestHooks.barrierMaxMs(null))
+        assertEquals(0L, Lesson001TestHooks.barrierMaxMs(Long.MIN_VALUE))
+        assertEquals(0L, Lesson001TestHooks.barrierMaxMs(-1L))
+        assertEquals(0L, Lesson001TestHooks.barrierMaxMs(0L))
+        assertEquals(1L, Lesson001TestHooks.barrierMaxMs(1L))
+        assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.barrierMaxMs(Lesson001TestHooks.MAX_SAVE_BARRIER_MS))
+        assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.barrierMaxMs(Lesson001TestHooks.MAX_SAVE_BARRIER_MS + 1L))
+        assertEquals(Lesson001TestHooks.MAX_SAVE_BARRIER_MS, Lesson001TestHooks.barrierMaxMs(Long.MAX_VALUE))
+
+        val dir = tempDir()
+        val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME).apply { writeText("keep") }
+        val starts = File(dir, Lesson001TestHooks.STARTS_FILE_NAME).apply { writeText("42") }
+        for (req in listOf(null, 0L, -100L)) {
+            assertNull("requested=$req", Lesson001TestHooks.saveBarrier(req, dir))
+        }
+        assertTrue("inactive barrier must not delete existing token", token.exists())
+        assertEquals("inactive barrier must not overwrite starts file", "42", starts.readText())
+    }
+
+    @Test fun barrierWithoutStartsFileTracksCountsAcrossOutcomesAndReset() {
+        val dir = tempDir()
+        val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME)
+        var now = 0L
+        val barrier = Lesson001SaveBarrier(token, maxWaitMs = 50L, startsFile = null, clock = { now })
+
+        assertEquals(0, barrier.startCount())
+        assertFalse(barrier.publishFailed)
+        assertEquals(1, barrier.recordStart())
+        assertEquals(2, barrier.recordStart())
+        assertEquals(2, barrier.startCount())
+        assertFalse(barrier.publishFailed)
+
+        barrier.resetStarts()
+        assertEquals(0, barrier.startCount())
+        assertFalse(barrier.publishFailed)
+
+        // await() increments startCount even when ending via TIMED_OUT or CLOSED.
+        now = 0L
+        var step = 0
+        val timeoutBarrier = Lesson001SaveBarrier(token, maxWaitMs = 10L, startsFile = null, clock = {
+            if (step++ == 0) 0L else 10L
+        })
+        assertEquals(BarrierOutcome.TIMED_OUT, runBlocking { withTimeout(1_000) { timeoutBarrier.await() } })
+        assertEquals(1, timeoutBarrier.startCount())
+
+        timeoutBarrier.close()
+        assertEquals(BarrierOutcome.CLOSED, runBlocking { withTimeout(1_000) { timeoutBarrier.await() } })
+        assertEquals(2, timeoutBarrier.startCount())
+        assertFalse(timeoutBarrier.publishFailed)
+    }
+
+    @Test fun clearStaleReleaseReportsCleanSuccessAndNonEmptyDirectoryFailure() {
+        val dir = tempDir()
+        val token = File(dir, Lesson001TestHooks.RELEASE_FILE_NAME)
+        val barrier = Lesson001SaveBarrier(token, maxWaitMs = 100L, startsFile = null, clock = { 0L })
+
+        // Nothing present -> returns true, staleCleanupFailed stays false.
+        assertTrue(barrier.clearStaleRelease())
+        assertFalse(barrier.staleCleanupFailed)
+
+        // Regular file -> removed, returns true, staleCleanupFailed stays false.
+        token.writeText("stale")
+        assertTrue(barrier.clearStaleRelease())
+        assertFalse(token.exists())
+        assertFalse(barrier.staleCleanupFailed)
+
+        // Non-empty directory at token path -> cannot delete, returns false, sets staleCleanupFailed, never releases.
+        assertTrue(token.mkdir())
+        File(token, "child").writeText("block")
+        assertFalse(barrier.clearStaleRelease())
+        assertTrue(barrier.staleCleanupFailed)
+        assertTrue(token.isDirectory)
+        assertNull("non-empty dir at release path must never release", barrier.check(0L))
     }
 }
