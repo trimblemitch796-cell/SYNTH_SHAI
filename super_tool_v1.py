@@ -241,12 +241,15 @@ def _contains_action(text):
     # boundary. Spacing them can only add matches, and the first scan
     # still reads symbols that stand for letters (ⓓⓔⓟⓛⓞⓨ).
     spaced = "".join(" " if _is_compat_symbol(c) else c for c in text)
-    if spaced == text:
-        return False
-    normal = unicodedata.normalize("NFKD", spaced.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
-    if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
-                        space_compat_symbols=True):
-        return True
+    # If no compatibility symbol is present, skip only this second scan.
+    # The enclosed-letter scans still run, including the baseline view,
+    # which spaces superscript or modifier letters that are not
+    # compatibility symbols (sendemailᶡ, ᵃdeploy).
+    if spaced != text:
+        normal = unicodedata.normalize("NFKD", spaced.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
+        if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
+                            space_compat_symbols=True):
+            return True
     # Enclosed-letter scans. An enclosed or boxed Latin letter can be
     # part of the action (read it as its letter) or sit beside it (treat
     # it as a boundary). Each enclosed class is tried both ways, and the

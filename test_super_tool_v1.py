@@ -885,6 +885,14 @@ class HardeningTests(unittest.TestCase):
                      "executeᶡⅧ", "controlrobotᶡⅧ", "™sendemailᶡⅧ"):
             self.assert_action_held(text)
 
+    def test_v63_baseline_view_runs_without_a_compatibility_symbol(self):
+        # Claude F1 on v6.2: if spaced == text returned before the
+        # enclosed-letter scans, so with no compatibility symbol the
+        # baseline view never ran. These have no symbol.
+        for text in ("sendemailᶡ", "ᵃdeploy", "deployᵃ",
+                     "ʰexecute", "ᵃsend_email"):
+            self.assert_action_held(text)
+
 
 if __name__ == "__main__":
     unittest.main()
