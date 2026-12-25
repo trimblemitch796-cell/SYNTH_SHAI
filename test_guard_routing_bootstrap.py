@@ -1020,6 +1020,30 @@ class BytecodeRoutingTest(unittest.TestCase):
 
 
 
+
+    def test_muskegon_sink_take_const_strings_fail(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "fun take(a: String, b: String, s: String): String = a + b + s\n"
+        )
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun c(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun leakRaw(): String {\n"
+            "    val s = LocalEngine.generate().decodeToString()\n"
+            "    return take(\"invoke- ReplyGate;.decide:\", \"return-object\", s)\n"
+            "  }\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main, extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+        self.assertIn("not in the same MainActivity lambda", r.stdout)
+
     def test_claude_leakraw_const_strings_fail(self):
         main = (
             "package org.tuuwanasavi.synthshai\n"
