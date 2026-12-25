@@ -712,6 +712,15 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         found = self.check()
         self.assertTrue(any("uses reflection (getDeclaredMethods)" in x for x in found), found)
 
+
+    def test_assets_magic_without_extension_fails(self):
+        assets = self.pr / "android-voice-research/app/src/main/assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "payload.bin").write_bytes(b"dex\n035\0")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under assets" in x for x in found), found)
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -901,6 +910,52 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("getDeclaredMethods", r.stdout)
 
+
+    def test_bytecode_compiled_reflect_invoke_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekR {\n"
+            "  fun show(m: java.lang.reflect.Method): Any? = m.invoke(null)\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Ljava/lang/reflect/Method;.invoke", r.stdout)
+
+    def test_bytecode_compiled_methodhandle_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekH {\n"
+            "  fun show(): Any = java.lang.invoke.MethodHandles.lookup()\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Ljava/lang/invoke/", r.stdout)
+
+    def test_bytecode_compiled_classloader_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekL {\n"
+            "  fun show(loader: ClassLoader): Class<*> = loader.loadClass(\"java.lang.String\")\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("loadClass", r.stdout)
+
+
+    def test_bytecode_compiled_kotlin_reflect_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekK {\n"
+            "  fun show(k: kotlin.reflect.KFunction<*>): Any? = k.call()\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Lkotlin/reflect/", r.stdout)
+
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1001,6 +1056,30 @@ class ReflectionOwnerParsingTest(unittest.TestCase):
 
     def test_inmemorydexclassloader_init_is_flagged(self):
         self.assertTrue(self.flagged("invoke-direct {v0, v1}, Ldalvik/system/InMemoryDexClassLoader;.<init>:(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"))
+
+
+    def test_reflect_method_invoke_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1, v2}, Ljava/lang/reflect/Method;.invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"))
+
+    def test_reflect_field_get_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;.get:(Ljava/lang/Object;)Ljava/lang/Object;"))
+
+    def test_reflect_constructor_newinstance_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Ljava/lang/reflect/Constructor;.newInstance:([Ljava/lang/Object;)Ljava/lang/Object;"))
+
+    def test_methodhandle_invoke_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Ljava/lang/invoke/MethodHandle;.invoke:([Ljava/lang/Object;)Ljava/lang/Object;"))
+
+    def test_unpinned_library_prefix_class_is_flagged(self):
+        text = "Class descriptor  : 'Lkotlin/Evil;'\\n"
+        self.assertTrue(any("pinned library class set" in x for x in self.calls.reflection_problems(text)))
+
+
+    def test_array_class_owner_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, [Ljava/lang/Class;.getDeclaredMethods:()[Ljava/lang/reflect/Method;"))
+
+    def test_kotlin_reflect_call_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, Lkotlin/reflect/KFunction;.call:([Ljava/lang/Object;)Ljava/lang/Object;"))
 
     def test_class_getsimplename_is_allowed(self):
         self.assertEqual(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getSimpleName:()Ljava/lang/String;"), [])

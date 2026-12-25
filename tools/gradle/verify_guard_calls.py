@@ -24,8 +24,8 @@ MAIN = "Lorg/tuuwanasavi/synthshai/MainActivity;"
 MAIN_PREFIX = "Lorg/tuuwanasavi/synthshai/MainActivity"
 REAL = "Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:"
 EXPECTED = 3
-DALVIK_INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.<init>:[^\s]+)")
-INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.([\w$]+):([^\s]+))")
+DALVIK_INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.<init>:[^\s]+)")
+INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.([\w$]+):([^\s]+))")
 CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
 
 
@@ -164,6 +164,13 @@ CLASS_REFLECT_METHODS = {
 }
 
 
+def pinned_library_classes():
+    path = pathlib.Path(__file__).resolve().parent / "guard-library-classes.txt"
+    if not path.is_file():
+        return None
+    return set(path.read_text(encoding="utf-8").split())
+
+
 def reflection_problems(text):
     """Muskegon R6: scan every app class, not only Lorg/tuuwanasavi/.
 
@@ -172,16 +179,24 @@ def reflection_problems(text):
     classes call Class.getSimpleName and Object.getClass, which are not lookups,
     and LocalEngine calls System.loadLibrary.
     """
+    library_classes = pinned_library_classes()
+    if library_classes is None:
+        return ["pinned library class set is missing"]
     current = None
     problems = []
     for line in text.splitlines():
         m = CLASS.search(line)
         if m:
             current = m.group(1)
-            if not current.startswith("Lorg/tuuwanasavi/") and not current.startswith(LIBRARY_PREFIXES):
+            if current.startswith("Lorg/tuuwanasavi/"):
+                pass
+            elif current.startswith(LIBRARY_PREFIXES):
+                if current not in library_classes:
+                    problems.append("%s is not in the pinned library class set" % current)
+            else:
                 problems.append("%s is an app class outside org.tuuwanasavi" % current)
             continue
-        if current is None or current.startswith(LIBRARY_PREFIXES):
+        if current is None or (current.startswith(LIBRARY_PREFIXES) and current in library_classes):
             continue
         inv = INVOKE.search(line) or DALVIK_INVOKE.search(line)
         if not inv:
@@ -189,12 +204,16 @@ def reflection_problems(text):
         target = inv.group(1)
         # 水銀 F2f: partition(".") keeps the trailing ';' on the owner, so compare the ';'-terminated form.
         owner, _, rest = target.partition(".")
+        # Hope: an array owner such as [Ljava/lang/Class; is compared as its element type.
+        while owner.startswith("["):
+            owner = owner[1:]
         method = rest.split(":", 1)[0]
         loader = owner.endswith("ClassLoader;") and method in ("loadClass", "<init>")
         class_lookup = owner == "Ljava/lang/Class;" and method in CLASS_REFLECT_METHODS
         if (
             owner.startswith("Ljava/lang/reflect/")
             or owner.startswith("Ljava/lang/invoke/")
+            or owner.startswith("Lkotlin/reflect/")
             or class_lookup
             or loader
             or "Ljava/lang/System;.load:" in target

@@ -715,7 +715,10 @@ def _model_access_problems(root, voice):
     assets = voice / "app/src/main/assets"
     if assets.is_dir():
         for q in sorted(assets.rglob("*")):
-            if q.is_file() and q.suffix.lower() in (".dex", ".jar", ".apk"):
+            if not q.is_file():
+                continue
+            head = q.read_bytes()[:8]
+            if q.suffix.lower() in (".dex", ".jar", ".apk") or head.startswith(b"dex\n") or head.startswith(b"PK\x03\x04"):
                 problems.append("%s is a dex, jar or apk under assets" % q.relative_to(root).as_posix())
     jni = voice / "app/src/main/jniLibs"
     if jni.exists():
