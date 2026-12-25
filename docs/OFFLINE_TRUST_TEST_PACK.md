@@ -3,7 +3,7 @@
 Designed by SHAI and Mitch; written and tested by Lil Sibling (Grok Bot) for Mitch.
 
 Branch: fix/trust-gaps-20261213 (draft PR #138; rounds 2 to 5 were pushed at 247373b; rounds 6 and 7 are local only until Mitch approves a push).
-Build SHA "fc9604e+wt" in the matrix means: built and tested from the working tree on top of fc9604e and committed together with this matrix in the round 7 commit. Rows whose build SHA is 62c07ca or 2ad08e1 (EMU-01 to EMU-04) are historical CI evidence from older builds, not re-run here (a commit cannot contain its own hash).
+Build SHA "fc9604e+wt" in the matrix means: built and tested from the working tree on top of fc9604e and committed together with this matrix in the round 7 commit. RTE-10 is the exception: it was re-checked for the voice shared-guard candidate after SHAI's gate 3 reviews (round 5), so its build SHA "d270c5c+wt" means the working tree on top of d270c5c, committed together with that row update (it is not part of the round 7 run). Rows whose build SHA is 62c07ca or 2ad08e1 (EMU-01 to EMU-04) are historical CI evidence from older builds, not re-run here (a commit cannot contain its own hash).
 App under test: Android 0.3.5-source-reader (versionCode 11) plus the SYNTH code registry (PR #137) plus the 13 Dec 2026 trust fixes.
 
 ## 1. Why this pack exists
@@ -207,7 +207,7 @@ Follow-ups still open: chat origins/draft comparisons, airplane mode before the 
 | R8 | No-model state | No AI text exists. Registry and Lesson 001 work | NOM rows, L001-01 |
 | R9 | Source mode | Only R2 applies | RTE-06 |
 | R10 | Your own typed text | Not guarded, by design | n/a |
-| R11 | Voice | Not on this branch (PR #136 / #118) | RTE-10 |
+| R11 | Voice | Voice app is on this stack (PR #118/#136) and uses the one shared guard from android-app (build-time copy, no second copy); a held reply is shown as a notice and never spoken | RTE-10 |
 | R12 | Lesson 001 | Fixed text. Its own text is checked to pass the guard | L001-05, L001-06 |
 
 **Answer to SHAI's dispute:** live replies and restored replies are now checked. Since round 2 the status bar shows only fixed messages with error codes (R5). The guard checks the AI's reply, not your question.
@@ -673,12 +673,13 @@ Columns: id, route, scenario, expected, actual, build SHA, PASS/FAIL, known gap.
 | RTE-16 | history-restore | A restored line is SYSTEM only when a real saved app event AND the exact text that event produces agree; text alone or an event alone never | event and text must agree | event and text must agree | fc9604e+wt | PASS | no |
 | RTE-17 | error-messages | Logcat gets only an error code and exception class (debug builds also the cause's class); no exception message in any build; no app log file | gated, 1 log call | gated=True; logcat calls=1 | fc9604e+wt | PASS | no |
 | RTE-18 | error-messages | ErrorReport never reads an exception's message or stack trace (no secret can reach the log) | never read | never read | fc9604e+wt | PASS | no |
+| RTE-19 | voice-reply | Every voice model-reply display, save and speak path goes through ReplyGate.decide | 3 assigned ReplyGate.decide calls in voice MainActivity; public decide calls OutputGuard.guard on its input | routing problems: none | 8cf4fd0+wt | PASS | no |
 | RTE-15 | history-restore | Line origins are saved next to the chat and cleared with it | saved and cleared | saved and cleared | fc9604e+wt | PASS | no |
 | RTE-06 | registry-input | Code lookups run only in normal chat mode, never in source-reader mode | registry call is inside if (!sourceMode) | yes | fc9604e+wt | PASS | no |
 | RTE-07 | no-model | The no-model hint in the app and in the emulator test are the same text | identical | identical | fc9604e+wt | PASS | no |
 | RTE-08 | no-model | The hint shows only with no model and not in source mode | condition !ready && !sourceMode | present | fc9604e+wt | PASS | no |
 | RTE-09 | all routes | The app asks for no permissions at all (no network, microphone or camera) | no uses-permission entries | none | fc9604e+wt | PASS | no |
-| RTE-10 | voice | No voice code on this branch (it lives in draft PRs #118 and #136) | no android-voice-research folder, no RECORD_AUDIO | folder present: False; RECORD_AUDIO in source: False | fc9604e+wt | PASS | no |
+| RTE-10 | voice | Voice code, if present, uses the one shared guard and the text-chat app has no microphone | (1) no copy of OutputGuard.kt, VietnameseRules.kt, SynthCodeRegistry.kt or OutputGuardTest.kt under android-voice-research (Gradle build output excepted); (2) voice build defines syncSharedGuard, includes the three shared files and preBuild depends on it; (3) ReplyGate.kt calls OutputGuard.guard; (4) no RECORD_AUDIO in android-app source | folder present: True; (1) guard copies in android-voice-research: none; (2) shared-guard build wiring problems: none; (3) ReplyGate.kt calls OutputGuard.guard: True; (4) RECORD_AUDIO in android-app source: False | d270c5c+wt | PASS | no |
 | RTE-11 | scripted-engine | The old scripted OfflineReplies engine is not on any app route | not referenced by MainActivity | not referenced | fc9604e+wt | PASS | no |
 | RTE-12 | all routes | No network, analytics or web-view code in app source (supports a 'no telemetry' privacy claim) | none found | none found | fc9604e+wt | PASS | no |
 | RTE-13 | history-restore | Cloud/device backup of chat history is switched off | android:allowBackup="false" | off | fc9604e+wt | PASS | no |
