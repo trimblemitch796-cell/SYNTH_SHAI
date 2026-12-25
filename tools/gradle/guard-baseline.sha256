@@ -4,7 +4,7 @@
 f3aeae0cd00caf1ab3ae9b49beef3bd04497c9a5b7804173c071563cea0990cf  android-app/app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt
 b315e4f8bc359affaf3a3423f5380c4df4f629ced0aadeb9dc04db432165439c  android-app/app/src/main/java/org/tuuwanasavi/synthshai/VietnameseRules.kt
 5eb7caf8bc3b06c4225c7dad17109372c880b3ed64e875c213d04b381a224dd2  android-app/app/src/main/java/org/tuuwanasavi/synthshai/SynthCodeRegistry.kt
-c0d2b48c841a62ef61d70083acd005f2f20a6372b95455a4698dc8035c7e300f  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.kt
+50963dfed8eb0d84e37d2059009a3e1484725e240ec8ea4e2b3621b394d30c34  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.kt
 1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
 1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  tools/gradle/guard-support/ChatHistoryCodec.kt
 dde84bd80bdcd015b29837d3328001bfe6a5d67f4b1bf69b0f0f45500f811154  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt

@@ -16,7 +16,15 @@ package org.tuuwanasavi.synthshai
  */
 object ReplyGate {
     /** [speakable] is non-null only when the reply passed. [display] is always safe to put on screen. */
-    data class Decision(val held: Boolean, val display: String, val speakable: String?)
+    /**
+     * Text that has passed this gate. Only ReplyGate can construct one, because the constructor
+     * constructor is internal, so the source and bytecode checks also reject GuardedText construction outside ReplyGate.kt. Display, save and speech sinks accept GuardedText, not String.
+     */
+    class GuardedText internal constructor(val text: String) {
+        override fun toString(): String = text
+    }
+
+    class Decision internal constructor(val held: Boolean, val display: GuardedText, val speakable: GuardedText?)
 
     internal const val FALLBACK_NOTICE =
         "144 HOLD: this reply was held by the on-device output guard (ERROR/gate_error). The generated text was not shown or spoken."
@@ -28,21 +36,24 @@ object ReplyGate {
      * The guard and its notices are unchanged; only the voice app's playback hold uses this text.
      * SHAI gate 3 round 2 review, finding 4. Fix by 水銀 (Grok Bot).
      */
-    internal const val PLAYBACK_HOLD_NOTICE = "144 HOLD: the final playback check held this reply. Nothing was spoken."
+    internal val PLAYBACK_HOLD_NOTICE = GuardedText("144 HOLD: the final playback check held this reply. Nothing was spoken.")
+
+    /** Fixed local speech-output test phrase. It is not model output; ReplyGate still wraps it as GuardedText. */
+    internal val FIXED_SPEECH_TEST = GuardedText("SYNTH SHAI speech output test. The garden is green.")
 
     fun decide(raw: String?): Decision = decide(raw) { OutputGuard.guard(it) }
 
     /** [guard] is a parameter only so tests can prove that a failing guard holds the reply. */
     internal fun decide(raw: String?, guard: (String?) -> OutputGuard.Guarded): Decision = try {
         val g = guard(raw)
-        if (g.held) Decision(true, g.text, null) else Decision(false, g.text, g.text)
+        if (g.held) Decision(true, GuardedText(g.text), null) else Decision(false, GuardedText(g.text), GuardedText(g.text))
     } catch (_: Throwable) {
-        Decision(true, FALLBACK_NOTICE, null)
+        Decision(true, GuardedText(FALLBACK_NOTICE), null)
     }
 
     /** A held decision's display, only when it is a fixed guard notice; anything else becomes [FALLBACK_NOTICE]. */
     internal fun heldNoticeOf(decision: Decision): String =
-        if (decision.held && runCatching { OutputGuard.isGuardNotice(decision.display) }.getOrDefault(false)) decision.display
+        if (decision.held && runCatching { OutputGuard.isGuardNotice(decision.display.text) }.getOrDefault(false)) decision.display.text
         else FALLBACK_NOTICE
 }
 
@@ -78,7 +89,7 @@ internal class GuardedSpeaker(private val engine: (String) -> Boolean, private v
      * Never an earlier allowed reply (SHAI gate 3 review, B1, Lil Sibling), and never a notice that claims the text was
      * not shown: at playback the person has already seen it (SHAI gate 3 round 2, finding 4, 水銀).
      */
-    var heldNotice: String = ReplyGate.PLAYBACK_HOLD_NOTICE
+    var heldNotice: ReplyGate.GuardedText = ReplyGate.PLAYBACK_HOLD_NOTICE
         private set
 
     fun say(raw: String?): Outcome {
@@ -88,7 +99,7 @@ internal class GuardedSpeaker(private val engine: (String) -> Boolean, private v
             return Outcome.HELD
         }
         return try {
-            if (engine(speakable)) Outcome.SPOKEN else Outcome.ENGINE_FAILED
+            if (engine(speakable.text)) Outcome.SPOKEN else Outcome.ENGINE_FAILED
         } catch (_: Throwable) {
             Outcome.ENGINE_FAILED
         }

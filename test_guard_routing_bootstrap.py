@@ -247,6 +247,93 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
     def test_parameter_named_replygate_fails(self):
         self._append_main("\nprivate fun shadow(ReplyGate: Any) = ReplyGate\n")
 
+    def test_s12_rebound_gate_copy_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("panel.heldNotice(gate.display)", t)
+        p.write_text(t.replace("panel.heldNotice(gate.display)", "val gate=gate.copy(display=response);panel.heldNotice(gate.display)", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s13_nested_gate_object_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        p.write_text(t.replace("panel.heldNotice(gate.display)", "run{val gate=object{val display=response};panel.heldNotice(gate.display)}", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s9_rebound_gate_copy_on_synthetic_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("panel.synthetic(gate.display)", t)
+        p.write_text(t.replace("panel.synthetic(gate.display)", "val gate=gate.copy(display=response);panel.synthetic(gate.display)", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s10_nested_gate_object_on_synthetic_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        p.write_text(t.replace("panel.synthetic(gate.display)", "run{val gate=object{val display=response};panel.synthetic(gate.display)}", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s15_nested_allowed_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("panel.approved(allowed)", t)
+        p.write_text(t.replace("panel.approved(allowed)", "run{val allowed=text;panel.approved(allowed)}", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_lambda_parameter_gate_on_held_notice_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        p.write_text(t.replace("panel.heldNotice(gate.display)", "object{val display=response}.let{gate->panel.heldNotice(gate.display)}", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_x1_details_raw_response_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "details=response", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_x2_object_gate_on_synthetic_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("panel.synthetic(gate.display)", t)
+        p.write_text(t.replace("panel.synthetic(gate.display)", "val gate=object{val display=response};panel.synthetic(gate.display)", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_debug_source_set_fails(self):
+        d = self.pr / "android-voice-research/app/src/debug/java"
+        d.mkdir(parents=True)
+        (d / "Shadow.kt").write_text("package org.tuuwanasavi.synthshai\nprivate val ReplyGate = 1\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_cyrillic_lookalike_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGat\u0435 = 1\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_inline_wrapper_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate inline fun wrap(x: String) = x\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_guarded_text_constructor_outside_replygate_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val forged = ReplyGate.GuardedText('raw')\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
     def test_symlink_mainactivity_is_not_a_plain_blob(self):
         p = self.pr / MAIN
         data = p.read_bytes()
@@ -292,12 +379,24 @@ class BytecodeRoutingTest(unittest.TestCase):
         src.mkdir(); out.mkdir(); dex.mkdir()
         (src / "ReplyGate.kt").write_text(
             "package org.tuuwanasavi.synthshai\nobject ReplyGate {\n"
+            "  class GuardedText internal constructor(val text: String)\n"
             "  data class Decision(val held: Boolean, val display: String, val speakable: String?)\n"
             "  fun decide(raw: String?): Decision = Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "FakeGate.kt").write_text(
             "package org.tuuwanasavi.synthshai\nobject FakeGate {\n"
             "  fun decide(raw: String?): ReplyGate.Decision = ReplyGate.Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "MainActivity.kt").write_text(main_body, encoding="utf-8")
+        (src / "Sinks.kt").write_text(
+            "package org.tuuwanasavi.synthshai\n"
+            "class ReplyPanel {\n"
+            "  fun unreviewed(text: ReplyGate.GuardedText) {}\n"
+            "  fun synthetic(text: ReplyGate.GuardedText) {}\n"
+            "  fun approved(text: ReplyGate.GuardedText) {}\n"
+            "  fun heldNotice(notice: ReplyGate.GuardedText) {}\n"
+            "  fun reviewed(text: ReplyGate.GuardedText) {}\n"
+            "}\n"
+            "class ReviewedTurn { fun generated(t: Long, text: ReplyGate.GuardedText): Boolean = true }\n",
+            encoding="utf-8")
         if extra:
             (src / "Extra.kt").write_text(extra, encoding="utf-8")
         env = os.environ.copy()
@@ -337,6 +436,45 @@ class BytecodeRoutingTest(unittest.TestCase):
             "package org.tuuwanasavi.synthshai\ninterface Gated { val ReplyGate: FakeGate get() = FakeGate }\n"
             "class MainActivity : Gated {\n" + self.CALLS + "}\n")
         self.assertNotEqual(r.returncode, 0, r.stdout)
+
+
+class RealVoiceApkBytecodeTest(unittest.TestCase):
+    """Compile the real voice sources plus the three shared guard files."""
+
+    KOTLINC = pathlib.Path("/workspace/synth_shai_pr139/tools/kotlinc/bin/kotlinc")
+    JAVA_HOME = pathlib.Path("/workspace/qwen_guard/tools/jdk")
+    D8 = pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/d8")
+    DEXDUMP = pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/dexdump")
+    ANDROID = pathlib.Path("/workspace/qwen_guard/tools/sdk/platforms/android-36/android.jar")
+
+    def test_honest_real_voice_apk_passes_bytecode_check(self):
+        if not (self.KOTLINC.is_file() and self.D8.is_file() and self.DEXDUMP.is_file() and self.ANDROID.is_file()):
+            self.skipTest("kotlinc, d8, dexdump or android.jar is not installed")
+        voice = FIXTURES / "android-voice-research/app/src/main/java"
+        guards = ROOT / "android-app/app/src/main/java/org/tuuwanasavi/synthshai"
+        if not voice.is_dir() or not (guards / "OutputGuard.kt").is_file():
+            self.skipTest("voice fixture or shared guard files are missing")
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="realapk-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = tmp / "src"
+        out = tmp / "out"
+        dex = tmp / "dex"
+        shutil.copytree(voice, src)
+        for name in ("OutputGuard.kt", "VietnameseRules.kt", "SynthCodeRegistry.kt"):
+            shutil.copy(guards / name, src / "org/tuuwanasavi/synthshai" / name)
+        out.mkdir(); dex.mkdir()
+        env = os.environ.copy()
+        env["PATH"] = str(self.JAVA_HOME / "bin") + os.pathsep + env.get("PATH", "")
+        c = subprocess.run([str(self.KOTLINC), str(src), "-classpath", str(self.ANDROID), "-d", str(out)], capture_output=True, text=True, env=env)
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+        classes = [str(p) for p in out.rglob("*.class")]
+        d = subprocess.run([str(self.D8), "--output", str(dex), *classes], capture_output=True, text=True, env=env)
+        self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
+        apk = tmp / "app-debug.apk"
+        subprocess.run([str(self.JAVA_HOME / "bin/jar"), "cf", str(apk), "-C", str(dex), "."], check=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"), "--apk", str(apk), "--dexdump", str(self.DEXDUMP)], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("GUARD-CALLS VERIFY OK", r.stdout)
 
 if __name__ == "__main__":
     unittest.main()

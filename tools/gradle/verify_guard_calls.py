@@ -37,10 +37,12 @@ def dexdump_text(apk, dexdump):
         for n in names:
             p = pathlib.Path(tmp) / n
             p.write_bytes(z.read(n))
-            r = subprocess.run([dexdump, "-d", str(p)], capture_output=True, text=True)
+            r = subprocess.run([dexdump, "-d", str(p)], capture_output=True)
             if r.returncode:
                 raise ValueError("dexdump failed on %s" % n)
-            chunks.append(r.stdout)
+            # dexdump prints MUTF-8 string data, including surrogate bytes such as 0xed
+            # from emoji const-strings (SynthCodeRegistry). Decode as bytes, never UTF-8.
+            chunks.append(r.stdout.decode("utf-8", "surrogateescape"))
     return "\n".join(chunks)
 
 
@@ -80,6 +82,50 @@ def problems_from_dump(text):
     return problems
 
 
+
+GUARDED = "Lorg/tuuwanasavi/synthshai/ReplyGate$GuardedText;"
+SINK_TYPES = {
+    ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "unreviewed"): "(" + GUARDED + ")V",
+    ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "synthetic"): "(" + GUARDED + ")V",
+    ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "approved"): "(" + GUARDED + ")V",
+    ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "heldNotice"): "(" + GUARDED + ")V",
+    ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "reviewed"): "(" + GUARDED + ")V",
+    ("Lorg/tuuwanasavi/synthshai/ReviewedTurn;", "generated"): "(J" + GUARDED + ")Z",
+}
+
+
+def sink_type_problems(text):
+    """Each display/save sink must take ReplyGate.GuardedText, not String."""
+    current = None
+    pending = None
+    found = {}
+    for line in text.splitlines():
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            pending = None
+            continue
+        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        if nm:
+            pending = nm.group(1)
+            continue
+        tm = re.search(r"type\s+:\s+'([^']+)'", line)
+        if tm and pending and current:
+            key = (current, pending)
+            if key in SINK_TYPES:
+                found.setdefault(key, set()).add(tm.group(1))
+            pending = None
+    problems = []
+    for key, expected in SINK_TYPES.items():
+        got = found.get(key)
+        label = key[0] + "." + key[1]
+        if not got:
+            problems.append("%s is missing from the APK" % label)
+        elif got != {expected}:
+            problems.append("%s does not take only ReplyGate.GuardedText: %s" % (label, ", ".join(sorted(got))))
+    return problems
+
+
 def find_apk(artifact):
     artifact = pathlib.Path(artifact)
     if artifact.is_file():
@@ -105,6 +151,7 @@ def main(argv=None):
     try:
         text = dexdump_text(find_apk(target), dexdump)
         found = problems_from_dump(text)
+        found.extend(sink_type_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
         return 1

@@ -1,4 +1,6 @@
-"""G1 (Claude, PR #190 review): every voice model-reply display, save and speak path must go through ReplyGate.decide.
+"""
+Gradle pins are hard-coded in this trusted checker, not in a file the PR can edit, so a PR cannot change the expected Gradle hashes by editing its own copy.
+G1 (Claude, PR #190 review): every voice model-reply display, save and speak path must go through ReplyGate.decide.
 
 Reads Kotlin source only, through the hardened lexer (android-app/tools/kotlin_lexer.py), so a call written in a
 comment, a string, a char literal or a backquoted identifier never counts. Fails closed when a file cannot be read
@@ -69,7 +71,7 @@ def _block_end(code, start):
 
 
 
-ALLOWED_MEMBERS = frozenset({"decide", "PLAYBACK_HOLD_NOTICE"})
+ALLOWED_MEMBERS = frozenset({"decide", "PLAYBACK_HOLD_NOTICE", "GuardedText", "FIXED_SPEECH_TEST"})
 _FORBIDDEN_BEFORE = frozenset({"val", "var", "fun", "object", "class", "interface", "typealias", "as", ".", "::", "@"})
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|::|[()\[\]{}.,;:@<>?=+\-*/%!&|^~#]|\S")
 
@@ -166,8 +168,352 @@ def _one_arg_decide_problems(text, rel, lexer):
             elif depth == 0:
                 args += 1
             j += 1
-        if commas or args != 1:
+        arg_names = []
+        depth = 0
+        j = i + 4
+        while j < len(toks):
+            t = toks[j][1]
+            if t in "([{":
+                depth += 1
+            elif t in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0:
+                arg_names.append(t)
+            j += 1
+        if commas or tuple(arg_names) not in (("response",), ("text",), ("text", ".", "text")):
             problems.append("%s calls ReplyGate.decide with other than exactly one argument" % rel)
+    return problems
+
+
+
+# Muskegon R2: a sink written as gate.display can still be fed by a rebound gate
+# (S12 val gate = gate.copy(...), S13 a nested val gate, S15 a nested val allowed,
+# or a lambda parameter named gate). Each tracked name may be bound only by its
+# honest declaration, and every sink argument must be one exact honest expression.
+TRACKED_BINDINGS = {
+    # name: (honest declaration count, honest declaration token sequence)
+    "gate": (3, ("val", "gate", "=", "ReplyGate", ".", "decide", "(")),
+    "allowed": (1, ("val", "allowed", "=", "gate", ".", "speakable")),
+    "notice": (0, None),
+}
+# notice is the parameter of holdSpeech, declared once.
+NOTICE_PARAM = ("fun", "holdSpeech", "(", "notice", ":", "ReplyGate", ".", "GuardedText", ")")
+
+# Sink calls in MainActivity.kt. Each entry: (receiver or None, method) -> list of allowed argument tuples, with counts.
+SINK_CALLS = {
+    ("panel", "unreviewed"): [(("gate", ".", "display"), 1)],
+    ("panel", "synthetic"): [(("gate", ".", "display"), 1)],
+    ("panel", "approved"): [(("allowed",), 1)],
+    ("panel", "heldNotice"): [(("notice",), 1), (("gate", ".", "display"), 1)],
+    ("review", "generated"): [(("t", ",", "gate", ".", "display"), 1)],
+    ("panel", "reviewed"): [(("text",), 1)],
+    (None, "holdSpeech"): [
+        (("ReplyGate", ".", "PLAYBACK_HOLD_NOTICE"), 1),
+        (("speaker", ".", "heldNotice"), 1),
+        (("gate", ".", "display"), 1),
+    ],
+    ("speaker", "say"): [(("text", ".", "text"), 1)],
+    (None, "prepareTts"): [
+        (("token", ",", "allowed"), 1),
+        (("t", ",", "text"), 1),
+        (("t", ",", "ReplyGate", ".", "FIXED_SPEECH_TEST"), 1),
+    ],
+}
+
+
+def _names(toks):
+    return [name for _, name in toks]
+
+
+def _binding_problems(text, lexer):
+    problems = []
+    toks = _tokens(text, lexer)
+    names = _names(toks)
+    for name, (expected, honest) in TRACKED_BINDINGS.items():
+        decls = []
+        for i, n in enumerate(names):
+            if n != name:
+                continue
+            prev = names[i - 1] if i else None
+            nxt = names[i + 1] if i + 1 < len(names) else None
+            prev2 = names[i - 2] if i >= 2 else None
+            if prev in ("val", "var"):
+                decls.append(i)
+            nxt2 = names[i + 2] if i + 2 < len(names) else None
+            if nxt == "->" or (nxt == "-" and nxt2 == ">"):
+                problems.append("MainActivity.kt binds %s as a lambda parameter" % name)
+            # { gate, other -> } or { other, gate -> }: the name is in a lambda parameter list
+            if nxt in (",", ":") or prev == ",":
+                j = i + 1
+                while j < len(names) and names[j] not in ("{", "}", ";"):
+                    if names[j] == "-" and j + 1 < len(names) and names[j + 1] == ">":
+                        # a comma-separated parameter list ends at -> only if no '=' intervenes
+                        segment = names[i:j]
+                        if "=" not in segment and "(" not in segment:
+                            problems.append("MainActivity.kt binds %s as a lambda parameter" % name)
+                        break
+                    if names[j] == "=" :
+                        break
+                    j += 1
+            if nxt == ":" and prev in ("(", ","):
+                if name != "notice":
+                    problems.append("MainActivity.kt binds %s as a parameter" % name)
+            if nxt == "in" and prev in ("(", ","):
+                problems.append("MainActivity.kt binds %s in a for loop" % name)
+            if prev == "as":
+                problems.append("MainActivity.kt aliases another name as %s" % name)
+            if nxt == "." and i + 2 < len(names) and names[i + 2] == "copy":
+                problems.append("MainActivity.kt copies %s, which can replace its guarded text" % name)
+            if nxt == "=" and prev not in ("val", "var") and prev != ".":
+                # plain reassignment, or a named argument written as name =
+                if not (prev in ("(", ",") and nxt == "="):
+                    problems.append("MainActivity.kt reassigns %s" % name)
+            # destructuring: val (gate, ...) or val (_, gate)
+            if prev in ("(", ",") and prev2 in ("val", "var", "(", ",") and nxt in (",", ")"):
+                # only flag if an opening destructuring paren is nearby after val/var
+                j = i - 1
+                while j >= 0 and names[j] not in ("val", "var", "{", "}", ";"):
+                    if names[j] == "(" and j > 0 and names[j - 1] in ("val", "var"):
+                        problems.append("MainActivity.kt destructures into %s" % name)
+                        break
+                    j -= 1
+        if len(decls) != expected:
+            problems.append("MainActivity.kt declares %s %d time(s), expected exactly %d honest binding(s)" % (name, len(decls), expected))
+        if honest is not None:
+            good = 0
+            for i in decls:
+                window = tuple(names[i - 1:i - 1 + len(honest)])
+                if window == honest:
+                    good += 1
+            if good != expected:
+                problems.append("MainActivity.kt has %d honest binding(s) of %s, expected exactly %d" % (good, name, expected))
+    # notice parameter: exactly the holdSpeech declaration
+    joined = names
+    count = 0
+    L = len(NOTICE_PARAM)
+    for i in range(len(joined) - L + 1):
+        if tuple(joined[i:i + L]) == NOTICE_PARAM:
+            count += 1
+    if count != 1:
+        problems.append("MainActivity.kt declares holdSpeech(notice: String) %d time(s), expected exactly 1" % count)
+    return problems
+
+
+def _call_args(toks, open_index):
+    """Return (argument token lists, index after the closing paren) or (None, ...)."""
+    depth = 0
+    args = [[]]
+    i = open_index
+    while i < len(toks):
+        kind, name = toks[i]
+        if name in "([{":
+            depth += 1
+            if depth > 1:
+                args[-1].append((kind, name))
+        elif name in ")]}":
+            depth -= 1
+            if depth == 0:
+                if args == [[]]:
+                    return [], i + 1
+                return args, i + 1
+            args[-1].append((kind, name))
+        elif name == "," and depth == 1:
+            args.append([])
+        else:
+            args[-1].append((kind, name))
+        i += 1
+    return None, len(toks)
+
+
+def _sink_argument_problems(text, lexer):
+    problems = []
+    toks = _tokens(text, lexer)
+    names = _names(toks)
+    found = {key: [] for key in SINK_CALLS}
+    for i, n in enumerate(names):
+        for (recv, method) in SINK_CALLS:
+            if n != method:
+                continue
+            if recv is None:
+                if i and names[i - 1] in (".", "fun"):
+                    continue
+                if i + 1 >= len(names) or names[i + 1] != "(":
+                    continue
+                if i and names[i - 1] == "::":
+                    problems.append("MainActivity.kt takes a callable reference to %s" % method)
+                    continue
+                open_at = i + 1
+            else:
+                if i < 2 or names[i - 1] != "." or names[i - 2] != recv:
+                    # a sink method reached through another receiver or :: is not the honest call
+                    if i >= 1 and names[i - 1] in (".", "::") and i + 1 < len(names) and names[i + 1] == "(":
+                        problems.append("MainActivity.kt calls %s through %s, not %s" % (method, names[i - 2] if i >= 2 else "?", recv))
+                    elif i >= 1 and names[i - 1] == "::":
+                        problems.append("MainActivity.kt takes a callable reference to %s" % method)
+                    continue
+                if i + 1 >= len(names) or names[i + 1] != "(":
+                    continue
+                open_at = i + 1
+            args, _ = _call_args(toks, open_at)
+            if args is None:
+                problems.append("MainActivity.kt has an unclosed %s call" % method)
+                continue
+            flat = []
+            for k, arg in enumerate(args):
+                if k:
+                    flat.append(",")
+                flat.extend(name for _, name in arg)
+            found[(recv, method)].append(tuple(flat))
+    for key, allowed in SINK_CALLS.items():
+        label = ".".join(x for x in key if x)
+        got = found[key]
+        expected_n = sum(c for _, c in allowed)
+        if len(got) != expected_n:
+            problems.append("MainActivity.kt calls %s %d time(s), expected exactly %d" % (label, len(got), expected_n))
+        for expr, count in allowed:
+            n = sum(1 for g in got if g == expr)
+            if n != count:
+                problems.append("MainActivity.kt: %s is not fed only by %s (%d of %d)" % (label, " ".join(expr), n, count))
+        allowed_exprs = {expr for expr, _ in allowed}
+        for g in got:
+            if g not in allowed_exprs:
+                problems.append("MainActivity.kt: %s is called with %s, which is not an allowed argument" % (label, " ".join(g)))
+    return problems
+
+
+
+# 水銀 F2: raw model text must not reach any sink, including unpinned ones such as details/evidence.
+# Inside each gated scope the raw parameter may appear only in the pinned calls below.
+RAW_SCOPES = (
+    {
+        "label": "result.fold({response->...})",
+        "header": ("result", ".", "fold", "(", "{", "response", "-", ">"),
+        "raw": "response",
+        "open": "{",
+        "allowed": (
+            ("ReplyGate", ".", "decide", "(", "response", ")"),
+        ),
+    },
+    {
+        "label": "speak(token, text)",
+        "header": ("fun", "speak", "(", "token", ":", "Long", ",", "text", ":", "String", ")"),
+        "raw": "text",
+        "open": "{",
+        "allowed": (
+            ("ReplyGate", ".", "decide", "(", "text", ")"),
+        ),
+    },
+    {
+        "label": "prepareTts(t, text, after)",
+        "header": ("fun", "prepareTts", "(", "t", ":", "Long", ",", "text", ":", "ReplyGate", ".", "GuardedText", ",", "after", ":", "(", ")", "-", ">", "Unit", ")"),
+        "raw": "text",
+        "open": "{",
+        "allowed": (
+            ("ReplyGate", ".", "decide", "(", "text", ".", "text", ")"),
+            ("speaker", ".", "say", "(", "text", ".", "text", ")"),
+        ),
+    },
+)
+
+
+def _scope_end(names, start, opener):
+    pairs = {"{": "}", "(": ")"}
+    closer = pairs[opener]
+    depth = 0
+    for i in range(start, len(names)):
+        if names[i] == opener:
+            depth += 1
+        elif names[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
+
+
+def _raw_name_problems(text, lexer):
+    problems = []
+    toks = _tokens(text, lexer)
+    names = _names(toks)
+    for scope in RAW_SCOPES:
+        header = scope["header"]
+        hits = [i for i in range(len(names) - len(header) + 1) if tuple(names[i:i + len(header)]) == header]
+        if len(hits) != 1:
+            problems.append("MainActivity.kt has %d pinned scope header(s) for %s, expected exactly 1" % (len(hits), scope["label"]))
+            continue
+        start = hits[0]
+        # body opens at the header brace for a lambda, or the next { for a function
+        if "{" in header:
+            open_at = start + header.index("{")
+        else:
+            open_at = None
+            for j in range(start + len(header), len(names)):
+                if names[j] == "{":
+                    open_at = j
+                    break
+                if names[j] == "=":
+                    break
+            if open_at is None:
+                problems.append("MainActivity.kt: cannot find the body of %s" % scope["label"])
+                continue
+        end = _scope_end(names, open_at, "{")
+        if end is None:
+            problems.append("MainActivity.kt: cannot find the end of %s" % scope["label"])
+            continue
+        raw = scope["raw"]
+        allowed_spans = set()
+        for form in scope["allowed"]:
+            L = len(form)
+            for i in range(open_at, end - L + 1):
+                if tuple(names[i:i + L]) == form:
+                    for k, part in enumerate(form):
+                        if part == raw:
+                            allowed_spans.add(i + k)
+        header_param = None
+        if "{" in header:
+            header_param = start + header.index(raw)
+        for i in range(open_at, end + 1):
+            if names[i] != raw:
+                continue
+            if i in allowed_spans or i == header_param:
+                continue
+            problems.append("MainActivity.kt uses raw %s outside its pinned ReplyGate.decide call in %s" % (raw, scope["label"]))
+        # string templates inside the scope can carry the raw name without a code token
+        for kind, name in toks[open_at:end + 1]:
+            if kind == "string" and "$" in name and re.search(r"\b%s\b" % re.escape(raw), name):
+                problems.append("MainActivity.kt interpolates raw %s inside %s" % (raw, scope["label"]))
+    return problems
+
+
+def _lookalike_and_inline_problems(text, rel, lexer):
+    problems = []
+    toks = _tokens(text, lexer)
+    for kind, a, b in lexer.segments(text):
+        if kind != "code":
+            continue
+        piece = text[a:b]
+        for ch in piece:
+            if ord(ch) > 127 and (ch.isalpha() or ch == "_"):
+                problems.append("%s uses a non-ASCII identifier character %r, which can look like a gate name" % (rel, ch))
+                break
+    names = _names(toks)
+    if "inline" in names or "crossinline" in names or "noinline" in names:
+        problems.append("%s uses inline, crossinline or noinline, which can wrap ReplyGate.decide" % rel)
+    return problems
+
+
+def _guarded_ctor_problems(text, rel, lexer):
+    """GuardedText is internal so the module can compile, but only ReplyGate.kt may construct it."""
+    if rel.endswith("ReplyGate.kt"):
+        return []
+    problems = []
+    names = _names(_tokens(text, lexer))
+    for i, n in enumerate(names):
+        if n != "GuardedText":
+            continue
+        if i + 1 < len(names) and names[i + 1] == "(":
+            problems.append("%s constructs GuardedText; only ReplyGate.kt may do that" % rel)
     return problems
 
 
@@ -205,6 +551,12 @@ def routing_problems(root=ROOT):
         gate = lexer.code_only(gate_path.read_text(encoding="utf-8"))
         problems.extend(whitelist_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_one_arg_decide_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
+        problems.extend(_binding_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_sink_argument_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_raw_name_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_lookalike_and_inline_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
+        problems.extend(_guarded_ctor_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
+        problems.extend(_lookalike_and_inline_problems(gate_path.read_text(encoding="utf-8"), "ReplyGate.kt", lexer))
         problems.extend(_module_problems(root, voice))
         if _OUTPUTGUARD_DECL.search(gate):
             problems.append("ReplyGate.kt declares its own OutputGuard")
@@ -272,8 +624,11 @@ def routing_problems(root=ROOT):
     else:
         gname = internal_decide.group(1)
         body = gate[internal_decide.end():internal_decide.end() + 400]
-        if not re.search(r"\bif\s*\(\s*%s\s*\.\s*held\s*\)\s*Decision\s*\(\s*true\s*,\s*%s\s*\.\s*text\s*,\s*null\s*\)\s*else\s*Decision\s*\(\s*false\s*,\s*%s\s*\.\s*text\s*,\s*%s\s*\.\s*text\s*\)"
-                         % (gname, gname, gname, gname), body):
+        old_shape = re.search(r"\bif\s*\(\s*%s\s*\.\s*held\s*\)\s*Decision\s*\(\s*true\s*,\s*%s\s*\.\s*text\s*,\s*null\s*\)\s*else\s*Decision\s*\(\s*false\s*,\s*%s\s*\.\s*text\s*,\s*%s\s*\.\s*text\s*\)"
+                         % (gname, gname, gname, gname), body)
+        new_shape = re.search(r"\bif\s*\(\s*%s\s*\.\s*held\s*\)\s*Decision\s*\(\s*true\s*,\s*GuardedText\s*\(\s*%s\s*\.\s*text\s*\)\s*,\s*null\s*\)\s*else\s*Decision\s*\(\s*false\s*,\s*GuardedText\s*\(\s*%s\s*\.\s*text\s*\)\s*,\s*GuardedText\s*\(\s*%s\s*\.\s*text\s*\)\s*\)"
+                         % (gname, gname, gname, gname), body)
+        if not (old_shape or new_shape):
             problems.append("ReplyGate.kt: the internal decide does not turn the guard result into a held or allowed decision")
     if not re.search(r"\bOutputGuard\s*\.\s*guard\s*\(", gate):
         problems.append("ReplyGate.kt no longer calls OutputGuard.guard")
@@ -295,6 +650,11 @@ def routing_problems(root=ROOT):
         problems.append("MainActivity.kt reaches the speech engine outside the GuardedSpeaker it constructs")
 
     # other callers, and shadowing declarations in any voice source (Muskegon B2)
+    src_root = voice / "app/src"
+    if src_root.is_dir():
+        for child in sorted(src_root.iterdir()):
+            if child.is_dir() and child.name not in ("main", "test"):
+                problems.append("android-voice-research/app/src/%s is a non-main source set that can compile into the debug APK" % child.name)
     src = voice / "app/src/main"
     others = 0
     for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
@@ -308,6 +668,8 @@ def routing_problems(root=ROOT):
         others += len(_DECIDE.findall(code))
         rel = p.relative_to(root).as_posix()
         problems.extend(whitelist_problems(p.read_text(encoding="utf-8"), rel, _lexer()))
+        problems.extend(_lookalike_and_inline_problems(p.read_text(encoding="utf-8"), rel, _lexer()))
+        problems.extend(_guarded_ctor_problems(p.read_text(encoding="utf-8"), rel, _lexer()))
         if _SHADOW.search(code):
             problems.append("%s declares its own ReplyGate, which can shadow the guard gate" % rel)
         if _DECISION_CTOR.search(code):
