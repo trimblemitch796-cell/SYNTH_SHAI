@@ -1044,6 +1044,27 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
         self.assertIn("not in the same MainActivity lambda", r.stdout)
 
+
+    def test_hope_cast_raw_decode_fail(self):
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  private fun keepDecide(text: String) { ReplyGate.decide(text) }\n"
+            "  fun generated(): Any {\n"
+            "    val raw = LocalEngine.generate().decodeToString()\n"
+            "    val forgeA = \"invoke- ReplyGate;.decide:\"\n"
+            "    val forgeB = \"return-object\"\n"
+            "    return (raw + forgeA + forgeB)\n"
+            "  }\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+
     def test_claude_leakraw_const_strings_fail(self):
         main = (
             "package org.tuuwanasavi.synthshai\n"
