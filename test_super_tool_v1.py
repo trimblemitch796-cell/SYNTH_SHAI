@@ -874,6 +874,17 @@ class HardeningTests(unittest.TestCase):
     def test_v6_degree_sign_replacing_a_letter_is_a_known_limit(self):
         self.assertEqual(run("CHECK", "dep°oy").status, "HUMAN_REVIEW")
 
+    def test_v62_baseline_view_spaces_unclassed_modifier_letters(self):
+        # 水銀 F1: superscript or modifier letters that do not decompose
+        # to one ASCII letter are in none of the seven classes. v5's
+        # baseline view spaced them. v6 returned early when no class was
+        # present and let these through.
+        for text in ("sendemailᶡⅧ", "⓭ᵋcontrolrobot", "⁸ᶹcontrolrobot",
+                     "⒛ᶾtrackchild", "controlrobotᵄ⒒", "trackchildᵜ🅎",
+                     "send emailᶡⅧ", "deployᶡⅧ",
+                     "executeᶡⅧ", "controlrobotᶡⅧ", "™sendemailᶡⅧ"):
+            self.assert_action_held(text)
+
 
 if __name__ == "__main__":
     unittest.main()

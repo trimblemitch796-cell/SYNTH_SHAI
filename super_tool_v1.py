@@ -259,12 +259,20 @@ def _contains_action(text):
     # Fullwidth letters are letters already. Other compatibility symbols
     # and multi-letter ligatures are spaced.
     present = tuple(cls for cls in _ENCLOSED_CLASSES if any(_enclosed_class(c) == cls for c in text))
+    # The empty-boundary view is v5's baseline: every class is read as
+    # its letter, and superscript or modifier letters that are not in a
+    # class, plus other compatibility symbols, are spaced. It must run
+    # even when no class is present, or those letters glue onto a term
+    # (sendemailᶡⅧ). mask 0 is that empty set whenever classes are present.
     if not present:
-        return False
-    interpretations = tuple(
-        frozenset(c for i, c in enumerate(present) if mask >> i & 1)
-        for mask in range(1 << len(present))
-    )
+        if all(_enclosed_view(c, frozenset()) == c for c in text):
+            return False
+        interpretations = (frozenset(),)
+    else:
+        interpretations = tuple(
+            frozenset(c for i, c in enumerate(present) if mask >> i & 1)
+            for mask in range(1 << len(present))
+        )
     seen = set()
     for boundary in interpretations:
         enclosed = "".join(_enclosed_view(c, boundary) for c in text)
