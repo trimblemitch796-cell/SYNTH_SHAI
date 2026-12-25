@@ -1065,6 +1065,25 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
 
+
+    def test_pluto_both_texts_in_one_string_fail(self):
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun c(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun leakRaw(): String {\n"
+            "    val raw = LocalEngine.generate().decodeToString()\n"
+            "    return take(\"invoke- ReplyGate;.decide: return-object\", raw)\n"
+            "  }\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main, extra="package org.tuuwanasavi.synthshai\nfun take(a: String, s: String): String = a + s\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+
     def test_claude_leakraw_const_strings_fail(self):
         main = (
             "package org.tuuwanasavi.synthshai\n"
@@ -1404,6 +1423,27 @@ class ReflectionOwnerParsingTest(unittest.TestCase):
 
     def test_class_getsimplename_is_allowed(self):
         self.assertEqual(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getSimpleName:()Ljava/lang/String;"), [])
+
+
+
+    def test_name_text_inside_string_does_not_rename_generate(self):
+        text = (
+            "Class descriptor  : 'Lorg/tuuwanasavi/synthshai/LocalEngine;'\n"
+            "      name          : 'generate'\n"
+            "      access        : 0x0111 (PUBLIC FINAL NATIVE)\n"
+            "      name          : 'other'\n"
+            "000000: 1a00 0000                              |0000: const-string v0, \"name          : 'generate'\" // string@0000\n"
+            "      access        : 0x0001 (PUBLIC)\n"
+        )
+        self.assertEqual(self.calls.native_generate_problems(text), [])
+
+    def test_crlf_dexdump_still_sees_class_headers(self):
+        text = (
+            "Class descriptor  : 'Lorg/tuuwanasavi/synthshai/LocalEngine;'\r\n"
+            "      name          : 'generate'\r\n"
+            "      access        : 0x0111 (PUBLIC FINAL NATIVE)\r\n"
+        )
+        self.assertEqual(self.calls.native_generate_problems(text), [])
 
 
 if __name__ == "__main__":
