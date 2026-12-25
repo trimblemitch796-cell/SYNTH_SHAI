@@ -7,6 +7,7 @@ A row with known_gap == "yes" is an honest gap: it must FAIL today. If someone c
 test_android_output_routes.py tells them to update the matrix.
 """
 import hashlib
+import sys
 import pathlib
 import sys
 import re
@@ -130,7 +131,7 @@ _JOB_KEYS = frozenset(("runs-on", "timeout-minutes", "steps"))
 _ON_BLOCK_SHA256 = "48b875033b1ab94b912ae11767b12b7f08c8f96133378f08ffb1e4b0c81e04c1"
 _PERMISSIONS_BLOCK = "permissions:\n  contents: read"
 _GUARD_DEX_JOB_START = "  guard-dex:\n"
-_GUARD_DEX_JOB_SHA256 = "fe3386925d3f42d75ba0aeb7172e33912693435968c9f74f58a6597292acb601"   # the guard-dex job text, from its comment to the end of the file
+_GUARD_DEX_JOB_SHA256 = "4efcca832050566cb48cdc897b60261ed8883aad9e81587fdf34302edac3a24e"   # the guard-dex job text, from its comment to the end of the file
 _ALLOWED_ENV = frozenset(("SHARED_GUARD_NONCE", "SOURCE_SHA"))
 _GRADLE_TASK = re.compile(r"^:app:[A-Za-z]+$")
 
@@ -735,6 +736,21 @@ def rows():
     out.append(row("RTE-12", "all routes", "No network, analytics or web-view code in app source (supports a 'no telemetry' privacy claim)",
                    "none found", f"found: {hits}" if hits else "none found", not hits,
                    note="Source search only. It does not inspect the native llama code or third-party binaries; the manifest has no INTERNET permission (RTE-09)."))
+
+    # RTE-19 (G1, Claude on PR #190): every voice model-reply display, save and speak path goes through ReplyGate.decide.
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_routing_check", pathlib.Path(__file__).resolve().parent / "guard_routing_check.py")
+        routing = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(routing)
+        route_problems = routing.routing_problems(ROOT)
+    except Exception as exc:
+        route_problems = ["routing check could not run: %s: %s" % (type(exc).__name__, exc)]
+    out.append(row("RTE-19", "voice-reply", "Every voice model-reply display, save and speak path goes through ReplyGate.decide",
+                   "3 assigned ReplyGate.decide calls in voice MainActivity, each result checked; GuardedSpeaker re-checks; sinks fed by the gate",
+                   "routing problems: none" if not route_problems else "; ".join(route_problems),
+                   not route_problems,
+                   note="Added 2026-12-25 for Claude's PR #190 finding. Reads Kotlin through android-app/tools/kotlin_lexer.py, so comments and strings cannot fake a call. Pins the call-site counts."))
 
     backup_off = 'android:allowBackup="false"' in MANIFEST
     out.append(row("RTE-13", "history-restore", "Cloud/device backup of chat history is switched off", 'android:allowBackup="false"',

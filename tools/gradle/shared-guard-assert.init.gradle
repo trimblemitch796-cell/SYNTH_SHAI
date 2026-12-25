@@ -50,7 +50,7 @@
 // native code, lint rules shipped inside AARs, the toolchain (JDK, Android Gradle Plugin, Kotlin, Gradle) and
 // gradle.properties beyond RTE-10's allow-list. An honest build with the configuration cache on fails (this script reads
 // the live task graph), so the voice build keeps it off.
-// It checks the files that get compiled, not what ReplyGate does with them (the JVM tests cover the wiring).
+// It checks the files that get compiled, not what ReplyGate does with them. The voice JVM tests do not run MainActivity; RTE-19 checks that wiring.
 
 def GUARD_FILES = ["OutputGuard.kt", "VietnameseRules.kt", "SynthCodeRegistry.kt"]
 def GUARD_PKG = "org/tuuwanasavi/synthshai"
