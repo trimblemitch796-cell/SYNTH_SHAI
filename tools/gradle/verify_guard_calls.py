@@ -791,12 +791,22 @@ def native_lib_problems(apk):
     """
     problems = []
     with zipfile.ZipFile(apk) as z:
-        libs = [n for n in z.namelist() if n.endswith(".so") or n.startswith("lib/")]
+        names = z.namelist()
+        libs = [n for n in names if n.endswith(".so") or n.startswith("lib/")]
+        payloads = []
+        for n in names:
+            if not (n.startswith("assets/") or n.startswith("res/")):
+                continue
+            data = z.read(n)[:4]
+            if data == b"\x7fELF" or data.startswith(b"dex\n") or data.startswith(b"PK\x03\x04"):
+                payloads.append(n)
     for n in libs:
         parts = n.split("/")
         if len(parts) == 3 and parts[0] == "lib" and parts[2] == "libshai_local.so":
             continue
         problems.append("APK contains unexpected native entry %s" % n)
+    for n in payloads:
+        problems.append("APK contains a native or archive payload in %s" % n)
     return problems
 
 

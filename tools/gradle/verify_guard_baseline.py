@@ -118,6 +118,11 @@ def pr_blob(pr, rel):
 
 
 def problems(pr, trusted):
+    status = _git(pr, "status", "--porcelain")
+    if status.returncode:
+        return ["cannot read the PR working tree status"]
+    if status.stdout.strip():
+        return ["PR working tree has uncommitted changes; baseline reads HEAD only"]
     data, err = trusted_manifest(trusted)
     if err:
         return [err]

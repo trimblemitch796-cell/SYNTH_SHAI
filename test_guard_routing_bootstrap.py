@@ -976,6 +976,31 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("GUARD-ROUTING VERIFY FAIL", r.stdout)
 
+    def test_local_properties_fails(self):
+        self._add_committed('android-voice-research/local.properties', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_gradle_wrapper_properties_fails(self):
+        self._add_committed('android-voice-research/gradle/wrapper/gradle-wrapper.properties', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_c_source_fails(self):
+        self._add_committed('android-voice-research/app/altcpp/alt.c', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_cpp_source_fails(self):
+        self._add_committed('android-voice-research/app/src/main/cpp2/chat.cpp', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_header_fails(self):
+        self._add_committed('android-voice-research/app/src/main/cpp/Evil.h', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
     def test_unexpected_cpp_file_fails(self):
         cpp = self.pr / "android-voice-research/app/src/main/cpp"
         cpp.mkdir(parents=True, exist_ok=True)
@@ -1414,6 +1439,23 @@ class BytecodeRoutingTest(unittest.TestCase):
         r = subprocess.run([sys.executable, str(ROOT / "tools/gradle/verify_guard_calls.py"), "--apk", str(dst)], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("unexpected native entry", r.stdout)
+
+
+    def test_asset_elf_payload_fails(self):
+        import zipfile
+        src = pathlib.Path("/tmp/b-v17b/android-voice-research/app/build/outputs/apk/debug/app-debug.apk")
+        if not src.is_file():
+            self.skipTest("honest voice APK is not present")
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="asset-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dst = tmp / "app-debug.apk"
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("assets/payload.bin", b"\x7fELF")
+        r = subprocess.run([sys.executable, str(ROOT / "tools/gradle/verify_guard_calls.py"), "--apk", str(dst)], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("payload", r.stdout)
 
     def test_bytecode_assigned_bytes_fails(self):
         r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { val raw = LocalEngine.generate(); return ReplyGate.decide(raw.decodeToString()) }\n"))
