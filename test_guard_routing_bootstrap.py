@@ -913,6 +913,69 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         found = self.check()
         self.assertTrue(any("allowlist" in x for x in found), found)
 
+    def test_jupiter_groovy_app_build_with_cpp2_fails(self):
+        self._add_committed('android-voice-research/app/build.gradle', 'android {}\n')
+        self._add_committed('android-voice-research/app/src/main/cpp2/CMakeLists.txt', 'add_library(shai_local SHARED chat.cpp)\n')
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_jupiter_root_groovy_build_gradle_fails(self):
+        self._add_committed('android-voice-research/build.gradle', 'allprojects {}\n')
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_jupiter_settings_projectdir_app2_fails(self):
+        self._add_committed('android-voice-research/settings.gradle', "project(':app').projectDir = file('app2')\n")
+        self._add_committed('android-voice-research/app2/build.gradle.kts', 'plugins {}\n')
+        self._add_committed('android-voice-research/app2/src/main/cpp/chat.cpp', '// evil\n')
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_jupiter_jnilibs_srcdir_prebuilt_fails(self):
+        self._add_committed('android-voice-research/app/build.gradle', 'android {}\n')
+        self._add_committed('android-voice-research/app/prebuilt/arm64-v8a/libchat.so', 'ELF')
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_jupiter_ndkbuild_android_mk_fails(self):
+        self._add_committed('android-voice-research/app/build.gradle', 'android {}\n')
+        self._add_committed('android-voice-research/app/src/main/jni/Android.mk', 'include $(BUILD_SHARED_LIBRARY)\n')
+        self._add_committed('android-voice-research/app/src/main/jni/Application.mk', 'APP_ABI := arm64-v8a\n')
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+
+    def test_vb_read_after_honest_window_fails(self):
+        spec = importlib.util.spec_from_file_location("guard_calls_vb", ROOT / "tools/gradle/verify_guard_calls.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def line(off, op, args):
+            return "00a%03x: 0000                                   |%04x: %s %s" % (off, off, op, args)
+
+        text = "Class descriptor  : 'Lorg/tuuwanasavi/synthshai/MainActivity;'\n      name          : 'generated'\n" + "\n".join([
+            line(0, "invoke-virtual", "{v1}, Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:()[B"),
+            line(1, "move-result-object", "v1"),
+            line(2, "invoke-static", "{v1}, Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;"),
+            line(3, "move-result-object", "v2"),
+            line(4, "invoke-virtual", "{v0, v2}, Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)Lorg/tuuwanasavi/synthshai/ReplyGate$Decision;"),
+            line(5, "move-result-object", "v0"),
+            line(6, "return-object", "v0"),
+            line(7, "invoke-static", "{v1}, Lorg/tuuwanasavi/synthshai/Leak;.peek:([B)V"),
+        ]) + "\n      catches       : (none)\n"
+        found = mod.generate_to_decode_problems(text) + mod.strict_worker_sequence_problems(text)
+        self.assertTrue(any("read outside" in x for x in found), found)
+
+
+    def test_missing_git_is_clean_failure(self):
+        env = os.environ.copy()
+        env["PATH"] = "/tmp/nogitbin-v17"
+        pathlib.Path("/tmp/nogitbin-v17").mkdir(exist_ok=True)
+        r = subprocess.run([sys.executable, str(VERIFIER), "--pr", str(self.pr), "--trusted", str(self.trusted)], capture_output=True, text=True, env=env)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("GUARD-ROUTING VERIFY FAIL", r.stdout)
+
     def test_unexpected_cpp_file_fails(self):
         cpp = self.pr / "android-voice-research/app/src/main/cpp"
         cpp.mkdir(parents=True, exist_ok=True)

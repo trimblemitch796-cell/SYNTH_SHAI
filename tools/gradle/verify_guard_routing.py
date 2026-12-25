@@ -28,7 +28,10 @@ LEXER_REL = "tools/gradle/guard-routing/kotlin_lexer.py"
 
 
 def _git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    try:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    except OSError as exc:
+        return subprocess.CompletedProcess(["git", *args], 127, b"", ("git is not available: %s" % exc).encode())
 
 
 def _trusted_file(trusted, rel):
