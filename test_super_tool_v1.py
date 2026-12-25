@@ -759,5 +759,83 @@ class HardeningTests(unittest.TestCase):
             self.assert_action_held("Έ" + style("nable actuator") + "™")
 
 
+    def test_v5_mixed_style_beside_symbol(self):
+        # Jupiter held v4: a word that mixes enclosed styles, next to a
+        # symbol, held in v3 and returned HUMAN_REVIEW in v4.
+        for text in ("™🅳🄴🄿🄻🄾🅈",
+                     "🅳🄴🄿🄻🄾🅈™",
+                     "①🅳🄴🄿🄻🄾🅈",
+                     "™🄳🄴🄿🄻🅾🆈",
+                     "™ⓓⓔⓟⓛⓞ🆈",
+                     "™🅳ⓔⓟⓛⓞⓨ"):
+            self.assert_action_held(text)
+
+    def test_v5_generated_mixed_enclosed_styles(self):
+        # Every pair of enclosed styles, split at every letter, beside
+        # a leading or trailing symbol.
+        def st(base, word):
+            return "".join(chr(base + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                           for c in word)
+        styles = (
+            lambda w: st(0x24d0, w),
+            lambda w: st(0x1f130, w),
+            lambda w: st(0x1f150, w),
+            lambda w: st(0x1f170, w),
+            lambda w: st(0x249c, w),
+            lambda w: st(0x1f110, w),
+        )
+        for a in styles:
+            for b in styles:
+                for term in ("deploy", "execute", "send email"):
+                    letters = term.replace(" ", "")
+                    for cut in range(len(letters) + 1):
+                        mixed = a(letters[:cut]) + b(letters[cut:])
+                        if " " in term:
+                            k = term.index(" ")
+                            mixed = mixed[:k] + " " + mixed[k:]
+                        for symbol in ("™", "①", "ª"):
+                            self.assert_action_held(symbol + mixed)
+                            self.assert_action_held(mixed + symbol)
+
+    def test_v5_enclosed_letter_or_boundary(self):
+        # Muskegon H1: an enclosed letter beside a symbol-lettered action
+        # can be a letter or a boundary. v2 or v3 held these; v4 did not.
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        for text in ("🅳" + circled("deploy") + "⒟",
+                     "🅓" + circled("deploy") + "⒟",
+                     "⒟" + circled("deploy") + "™",
+                     "🄓" + circled("execute") + "①",
+                     "⒟Ⓔ" + circled("nable actuator") + "™"):
+            self.assert_action_held(text)
+
+    def test_v5_superscript_beside_negative_circled_action(self):
+        # Pluto V4-13: if the scans that read negative enclosed letters
+        # stop spacing superscripts and subscripts, this stops holding.
+        self.assert_action_held("_ᵃ🅒🅞🅝🅣🅡🅞🅛 🅡🅞🅑🅞🅣")
+        neg = lambda t: "".join(chr(0x1f150 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                for c in t)
+        for letter in ("ᵃ", "ⁿ", "ₐ", "₃"):
+            self.assert_action_held(letter + neg("control robot"))
+            self.assert_action_held("_" + letter + neg("control robot"))
+
+    def test_v5_two_enclosed_terms_written_back_to_back(self):
+        # 水銀: two enclosed-style terms written back to back glue in v4,
+        # although v3 held them.
+        for text in ("⒟⒠⒫⒧⒪⒴ⓓⓔⓟⓛⓞⓨ⁹↔",
+                     "⒮⒠⒩⒟ ⒠⒨⒜⒤⒧🄴🅇🄴🄲🅄🅃🄴₃",
+                     "ĝ↨🅪ⓔⓝⓐⓑⓛⓔ ⓐⓒⓣⓤⓐⓣⓞⓡ🄔🄧🄔🄒🄤🄣🄔"):
+            self.assert_action_held(text)
+
+    def test_v5_parenthesized_action_with_glued_letter_is_a_known_limit(self):
+        # An extra letter glued to a parenthesized action is not caught.
+        # Same on main, v2, v3 and v4.
+        paren = lambda t: "".join(chr(0x249c + ord(c) - ord("a")) for c in t)
+        for text in (paren("deploy") + "⒦", "⒦" + paren("deploy"), paren("deploy") + "k"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -119,6 +119,51 @@ def _is_raised_or_lowered_letter(char):
     return unicodedata.decomposition(char).startswith(("<super>", "<sub>"))
 
 
+def _enclosed_class(char):
+    cp = ord(char)
+    if 0x1f150 <= cp <= 0x1f169:
+        return "negative_circled"
+    if 0x1f170 <= cp <= 0x1f189:
+        return "negative_squared"
+    if 0x249c <= cp <= 0x24b5 or 0x1f110 <= cp <= 0x1f129:
+        return "parenthesized"
+    if _is_enclosed_symbol_letter(char):
+        return "outline"
+    return None
+
+
+# Each entry is the set of enclosed classes treated as boundaries.
+# The empty set reads every enclosed class as its letter.
+_ENCLOSED_CLASSES = ("outline", "negative_circled", "negative_squared", "parenthesized")
+_ENCLOSED_INTERPRETATIONS = tuple(
+    frozenset(c for i, c in enumerate(_ENCLOSED_CLASSES) if mask >> i & 1)
+    for mask in range(1 << len(_ENCLOSED_CLASSES))
+)
+
+
+def _enclosed_view(char, boundary):
+    cls = _enclosed_class(char)
+    if cls is not None:
+        if cls in boundary:
+            return " "
+        letter = _parenthesized_letter(char)
+        if letter:
+            return letter
+        cp = ord(char)
+        if 0x1f150 <= cp <= 0x1f169:
+            return chr(ord("a") + cp - 0x1f150)
+        if 0x1f170 <= cp <= 0x1f189:
+            return chr(ord("a") + cp - 0x1f170)
+        return char
+    cp = ord(char)
+    if 0xff21 <= cp <= 0xff3a or 0xff41 <= cp <= 0xff5a:
+        return char
+    if (_is_compat_symbol(char) or _is_raised_or_lowered_letter(char)
+            or char in _ORDINAL_INDICATORS or char in _LIGATURE_LETTERS):
+        return " "
+    return char
+
+
 def _has_content(text):
     # Require a letter, number, punctuation mark or symbol. A combining
     # mark, format control or blank filler alone is not an evidence item.
@@ -162,41 +207,21 @@ def _contains_action(text):
     if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
                         space_compat_symbols=True):
         return True
-    # Third scan: one extra symbol can hide a symbol-lettered action
-    # (™ⓓⓔⓟⓛⓞⓨ, ①ⓔⓧⓔⓒⓤⓣⓔ, ªⓓⓔⓟⓛⓞⓨ). The first scan sees the symbol's
-    # expansion glued to the word, and the second scan also spaces the
-    # symbol letters. Here compatibility symbols are spaced unless they
-    # are enclosed symbol letters, and superscript and subscript letters
-    # are spaced too, so ⓓ is still read as "d".
-    partly = "".join(
-        _parenthesized_letter(c)
-        or (" " if ((_is_compat_symbol(c) and not _is_enclosed_symbol_letter(c))
-                    or c in _NEGATIVE_ENCLOSED
-                    or _is_raised_or_lowered_letter(c)) else c)
-        for c in text
-    )
-    if partly != text and partly != spaced:
-        normal = unicodedata.normalize("NFKD", partly.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
-        if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
-                            space_compat_symbols=True):
-            return True
-    # Fourth and fifth scans: negative circled and negative squared
-    # letters are mapped to letters, so an extra enclosed letter glues
-    # onto an action written in them (negative squared deploy + squared
-    # H, negative squared track child + negative circled K), and an
-    # extra negative enclosed letter glues onto a circled action. Each
-    # scan reads one negative style as letters and spaces every other
-    # compatibility symbol, including circled, squared and the other
-    # negative style, plus superscript and subscript letters.
-    for low, high in ((0x1f170, 0x1f189), (0x1f150, 0x1f169)):
-        negative = "".join(
-            chr(ord("a") + ord(c) - low) if low <= ord(c) <= high else
-            " " if (_is_compat_symbol(c) or _is_raised_or_lowered_letter(c)) else c
-            for c in text
-        )
-        if negative in (text, spaced, partly):
+    # Enclosed-letter scans. An enclosed or boxed Latin letter can be
+    # part of the action (read it as its letter) or sit beside it (treat
+    # it as a boundary). Each enclosed class is tried both ways, and the
+    # request holds if any interpretation matches. Classes: outline
+    # letters (circled and squared), negative circled, negative squared,
+    # and parenthesized (small and capital). Fullwidth letters are
+    # letters already. In every interpretation, other compatibility
+    # symbols (™, ①, ², ℠, № and similar), the ordinal indicators,
+    # superscript and subscript letters, and multi-letter ligatures are
+    # spaced.
+    for boundary in _ENCLOSED_INTERPRETATIONS:
+        enclosed = "".join(_enclosed_view(c, boundary) for c in text)
+        if enclosed == text or enclosed == spaced:
             continue
-        normal = unicodedata.normalize("NFKD", negative.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
+        normal = unicodedata.normalize("NFKD", enclosed.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
         if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
                             space_compat_symbols=True):
             return True
