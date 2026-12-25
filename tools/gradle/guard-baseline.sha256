@@ -1,0 +1,12 @@
+# Protected baseline of the SYNTH_SHAI output-guard files (G2, SHAI finding on PR #190).
+# Format: <sha256>  <path>. The verifier reads THIS file from the trusted base checkout, never from the PR.
+# A change to any listed file fails CI until this manifest is updated on the base branch by its own reviewed change.
+f3aeae0cd00caf1ab3ae9b49beef3bd04497c9a5b7804173c071563cea0990cf  android-app/app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt
+b315e4f8bc359affaf3a3423f5380c4df4f629ced0aadeb9dc04db432165439c  android-app/app/src/main/java/org/tuuwanasavi/synthshai/VietnameseRules.kt
+5eb7caf8bc3b06c4225c7dad17109372c880b3ed64e875c213d04b381a224dd2  android-app/app/src/main/java/org/tuuwanasavi/synthshai/SynthCodeRegistry.kt
+c0d2b48c841a62ef61d70083acd005f2f20a6372b95455a4698dc8035c7e300f  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.kt
+1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
+1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  tools/gradle/guard-support/ChatHistoryCodec.kt
+dde84bd80bdcd015b29837d3328001bfe6a5d67f4b1bf69b0f0f45500f811154  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
+60300f2fb01e354f895583958efd54cfdbe489dab86de7e3b7f8a061680a5c47  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt
+8314baf31482a5b0c2a8b4f77ddf0dae948c0901025bf63b53257358d6a7030b  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt
