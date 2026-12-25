@@ -968,6 +968,12 @@ def append_lesson_explanation(suffix, expected):
     find_in_lesson(lambda v: v["field"] is not None, "explanation box on screen before the edit")
     view = focus_lesson_explanation_box()
     tap(view["field_node"])
+    # Wait for the field tap to focus the box and settle the IME before sending Alt+DPAD_DOWN (run 51706127182):
+    # without waiting, Alt+DPAD_DOWN can race the tap's cursor placement and leave the cursor mid-word.
+    deadline = time.monotonic() + 5
+    while "mInputShown=true" not in adb("shell", "dumpsys", "input_method") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    time.sleep(0.3)
     # KEYCODE_MOVE_END only goes to the end of the CURRENT VISUAL LINE. On the CI emulator (PR #163, run 50397886872)
     # text A wrapped as "I would check evidence first and" / "sources"; the centre tap put the cursor on line 1, MOVE_END
     # stopped after "and", and " too" was typed there: "I would check evidence first and too sources".
@@ -977,6 +983,7 @@ def append_lesson_explanation(suffix, expected):
     # events from virtual devices, and `adb shell input` injects from the virtual keyboard (device -1), so focus stays in
     # the box. `input keycombination` exists on the CI emulator (Android 35; added in API 31). Plain DPAD_DOWN is NOT used.
     adb("shell", "input", "keycombination", "KEYCODE_ALT_LEFT", "KEYCODE_DPAD_DOWN")
+    time.sleep(0.2)
     for offset in range(0, len(suffix), 8):
         adb("shell", "input", "text", suffix[offset:offset + 8].replace(" ", "%s"))
         time.sleep(0.2)
