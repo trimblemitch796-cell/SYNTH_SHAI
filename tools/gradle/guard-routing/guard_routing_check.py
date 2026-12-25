@@ -711,6 +711,17 @@ def _model_access_problems(root, voice):
         if p.name != "LocalEngine.kt" and re.search(r"\bVerifiedModelStore\s*\(", code):
             if not (p.name == "VerifiedModelStore.kt" and re.search(r"\bclass\s+VerifiedModelStore\s*\(", code) and len(re.findall(r"\bVerifiedModelStore\s*\(", code)) == 1):
                 problems.append("%s constructs VerifiedModelStore outside LocalEngine.kt" % rel)
+    # 水銀 F2f: a shipped dex/jar/apk can be loaded by a class loader.
+    assets = voice / "app/src/main/assets"
+    if assets.is_dir():
+        for q in sorted(assets.rglob("*")):
+            if q.is_file() and q.suffix.lower() in (".dex", ".jar", ".apk"):
+                problems.append("%s is a dex, jar or apk under assets" % q.relative_to(root).as_posix())
+    jni = voice / "app/src/main/jniLibs"
+    if jni.exists():
+        for q in sorted(jni.rglob("*")):
+            if q.is_file():
+                problems.append("%s is under jniLibs, which has no reviewed CMake output" % q.relative_to(root).as_posix())
     cpp = voice / "app/src/main/cpp"
     allowed = {"CMakeLists.txt", "LoadDiagnostics.h", "ModelFilePreflight.h", "chat.cpp"}
     if cpp.is_dir():

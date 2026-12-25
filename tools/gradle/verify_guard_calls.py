@@ -187,10 +187,11 @@ def reflection_problems(text):
         if not inv:
             continue
         target = inv.group(1)
+        # 水銀 F2f: partition(".") keeps the trailing ';' on the owner, so compare the ';'-terminated form.
         owner, _, rest = target.partition(".")
         method = rest.split(":", 1)[0]
-        loader = (owner.endswith("ClassLoader") and method in ("loadClass", "<init>"))
-        class_lookup = owner == "Ljava/lang/Class" and method in CLASS_REFLECT_METHODS
+        loader = owner.endswith("ClassLoader;") and method in ("loadClass", "<init>")
+        class_lookup = owner == "Ljava/lang/Class;" and method in CLASS_REFLECT_METHODS
         if (
             owner.startswith("Ljava/lang/reflect/")
             or owner.startswith("Ljava/lang/invoke/")

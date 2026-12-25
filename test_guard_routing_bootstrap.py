@@ -673,6 +673,23 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("uses reflection (getDeclaredMethods)" in x for x in found), found)
 
 
+    def test_assets_dex_jar_apk_fail(self):
+        assets = self.pr / "android-voice-research/app/src/main/assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "payload.dex").write_bytes(b"dex\n")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under assets" in x for x in found), found)
+
+    def test_jnilibs_file_fails(self):
+        jni = self.pr / "android-voice-research/app/src/main/jniLibs/arm64-v8a"
+        jni.mkdir(parents=True, exist_ok=True)
+        (jni / "libevil.so").write_bytes(b"so")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under jniLibs" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -848,6 +865,18 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("uses reflection or a native load", r.stdout)
 
+
+    def test_bytecode_compiled_getdeclaredmethods_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object Peek3 {\n"
+            "  fun show(): Any = Class::class.java.getDeclaredMethods()\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -905,6 +934,51 @@ class RealVoiceApkBytecodeTest(unittest.TestCase):
         r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"), "--apk", str(apk), "--dexdump", str(self.DEXDUMP)], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("GUARD-CALLS VERIFY OK", r.stdout)
+
+
+class ReflectionOwnerParsingTest(unittest.TestCase):
+    """水銀 F2f: Class and ClassLoader owners keep the trailing ';'."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("guard_calls_owner", ROOT / "tools/gradle/verify_guard_calls.py")
+        cls.calls = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.calls)
+
+    def flagged(self, invoke):
+        text = "Class descriptor  : 'Lorg/tuuwanasavi/synthshai/Peek;'\n" + invoke + "\n"
+        return self.calls.reflection_problems(text)
+
+    def test_class_forname_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-static {v0}, Ljava/lang/Class;.forName:(Ljava/lang/String;)Ljava/lang/Class;"))
+
+    def test_class_getdeclaredmethods_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getDeclaredMethods:()[Ljava/lang/reflect/Method;"))
+
+    def test_class_getmethods_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getMethods:()[Ljava/lang/reflect/Method;"))
+
+    def test_class_newinstance_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.newInstance:()Ljava/lang/Object;"))
+
+    def test_class_getconstructor_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getConstructor:([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"))
+
+    def test_classloader_loadclass_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Ljava/lang/ClassLoader;.loadClass:(Ljava/lang/String;)Ljava/lang/Class;"))
+
+    def test_pathclassloader_init_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-direct {v0, v1, v2}, Ldalvik/system/PathClassLoader;.<init>:(Ljava/lang/String;Ljava/lang/ClassLoader;)V"))
+
+    def test_dexclassloader_init_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-direct {v0, v1}, Ldalvik/system/DexClassLoader;.<init>:(Ljava/lang/String;Ljava/lang/ClassLoader;)V"))
+
+    def test_inmemorydexclassloader_init_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-direct {v0, v1}, Ldalvik/system/InMemoryDexClassLoader;.<init>:(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"))
+
+    def test_class_getsimplename_is_allowed(self):
+        self.assertEqual(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getSimpleName:()Ljava/lang/String;"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
