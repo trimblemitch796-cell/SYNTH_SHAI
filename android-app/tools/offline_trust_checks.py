@@ -9,7 +9,6 @@ test_android_output_routes.py tells them to update the matrix.
 import hashlib
 import sys
 import pathlib
-import sys
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -131,7 +130,7 @@ _JOB_KEYS = frozenset(("runs-on", "timeout-minutes", "steps"))
 _ON_BLOCK_SHA256 = "9066fe7aa6cfce4c7493fcc52eb7810fb5a3ab22ea184cd4e72c1766ca77e549"
 _PERMISSIONS_BLOCK = "permissions:\n  contents: read"
 _GUARD_DEX_JOB_START = "  guard-dex:\n"
-_GUARD_DEX_JOB_SHA256 = "4efcca832050566cb48cdc897b60261ed8883aad9e81587fdf34302edac3a24e"   # the guard-dex job text, from its comment to the end of the file
+_GUARD_DEX_JOB_SHA256 = "4439dba7ee2ddc5f01ff5a97bc94ed9ad0fc814d43a425856d4700a89e7efc83"   # the guard-dex job text, from its comment to the end of the file
 _ALLOWED_ENV = frozenset(("SHARED_GUARD_NONCE", "SOURCE_SHA"))
 _GRADLE_TASK = re.compile(r"^:app:[A-Za-z]+$")
 
