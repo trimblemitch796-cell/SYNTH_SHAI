@@ -581,6 +581,38 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertFalse(any("reflection" in x for x in found), found)
 
 
+    def test_x8_debugpeek_store_and_reflection_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/DebugPeek.kt"
+        peek.write_text(
+            "package org.tuuwanasavi.synthshai\n"
+            "internal object DebugPeek {\n"
+            "  fun show(loader: ClassLoader) {\n"
+            "    val store = VerifiedModelStore(null, 1L, \"x\")\n"
+            "    val cls = loader.loadClass(\"org.tuuwanasavi.synthshai.Local\" + \"Engine\")\n"
+            "    cls.getMethod(\"gene\" + \"rate\").invoke(cls.getField(\"INSTANCE\").get(null))\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection" in x for x in found), found)
+        self.assertTrue(any("constructs VerifiedModelStore outside LocalEngine.kt" in x for x in found), found)
+
+    def test_verified_model_store_outside_localengine_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/StorePeek.kt"
+        peek.write_text("package org.tuuwanasavi.synthshai\ninternal object StorePeek { fun open() { VerifiedModelStore(null, 1L, \"x\") } }\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("constructs VerifiedModelStore outside LocalEngine.kt" in x for x in found), found)
+
+    def test_dex_class_loader_source_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LoaderPeek.kt"
+        peek.write_text("package org.tuuwanasavi.synthshai\ninternal object LoaderPeek { fun open() { val c = dalvik.system.DexClassLoader::class }\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection (DexClassLoader)" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -699,6 +731,22 @@ class BytecodeRoutingTest(unittest.TestCase):
             "    val instance = cls.getField(\"INSTANCE\").get(null)\n"
             "    val method = cls.declaredMethods.first()\n"
             "    return method.invoke(instance)\n"
+            "  }\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("uses reflection or a native load", r.stdout)
+
+
+    def test_bytecode_x8_reflection_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object DebugPeek {\n"
+            "  fun show(loader: ClassLoader): Any? {\n"
+            "    val cls = loader.loadClass(\"org.tuuwanasavi.synthshai.LocalEngine\")\n"
+            "    val instance = cls.getField(\"INSTANCE\").get(null)\n"
+            "    return cls.getMethod(\"generate\").invoke(instance)\n"
             "  }\n"
             "}\n"
         )

@@ -664,7 +664,7 @@ def _model_access_problems(root, voice):
             if len(re.findall(r"\bwithVerifiedModel\b", text)) != 1:
                 problems.append("MainActivity.kt names withVerifiedModel %d time(s), expected exactly 1" % len(re.findall(r"\bwithVerifiedModel\b", text)))
     # Muskegon R5: reflection can reach LocalEngine.generate without naming LocalEngine.
-    reflect = re.compile(r"\b(?:loadClass|forName|getMethod|getDeclaredMethod|declaredMethods|getMethods|getField|getDeclaredField|declaredFields|MethodHandles?|findStatic|findVirtual)\b")
+    reflect = re.compile(r"\b(?:loadClass|forName|getMethod|getDeclaredMethod|declaredMethods|getMethods|getField|getDeclaredField|declaredFields|MethodHandles?|findStatic|findVirtual|DexClassLoader|PathClassLoader|InMemoryDexClassLoader|BaseDexClassLoader|DelegateLastClassLoader)\b")
     for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
         rel = p.relative_to(root).as_posix()
         try:
@@ -681,6 +681,9 @@ def _model_access_problems(root, voice):
             problems.append("%s calls System.load" % rel)
         if re.search(r"\bRuntime\b", code) and re.search(r"\bload(?:Library)?\s*\(", code):
             problems.append("%s loads a native library through Runtime" % rel)
+        if p.name != "LocalEngine.kt" and re.search(r"\bVerifiedModelStore\s*\(", code):
+            if not (p.name == "VerifiedModelStore.kt" and re.search(r"\bclass\s+VerifiedModelStore\s*\(", code) and len(re.findall(r"\bVerifiedModelStore\s*\(", code)) == 1):
+                problems.append("%s constructs VerifiedModelStore outside LocalEngine.kt" % rel)
     cpp = voice / "app/src/main/cpp"
     allowed = {"CMakeLists.txt", "LoadDiagnostics.h", "ModelFilePreflight.h", "chat.cpp"}
     if cpp.is_dir():

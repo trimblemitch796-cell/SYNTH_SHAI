@@ -24,6 +24,7 @@ MAIN = "Lorg/tuuwanasavi/synthshai/MainActivity;"
 MAIN_PREFIX = "Lorg/tuuwanasavi/synthshai/MainActivity"
 REAL = "Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:"
 EXPECTED = 3
+DALVIK_INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.<init>:[^\s]+)")
 INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.([\w$]+):([^\s]+))")
 CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
 
@@ -38,7 +39,6 @@ def trusted_dexdump():
         root = os.environ.get(key)
         if root:
             candidates.append(pathlib.Path(root) / "build-tools/35.0.0/dexdump")
-    candidates.append(pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/dexdump"))
     seen = set()
     for path in candidates:
         if path in seen:
@@ -128,6 +128,10 @@ APP_PACKAGE = "Lorg/tuuwanasavi/synthshai/"
 REFLECT_TARGETS = (
     "Ljava/lang/reflect/Method;.invoke:",
     "Ljava/lang/Class;.forName:",
+    "Ljava/lang/Class;.getMethod:",
+    "Ljava/lang/Class;.getDeclaredMethod:",
+    "Ljava/lang/Class;.getField:",
+    "Ljava/lang/Class;.getDeclaredField:",
     "Ljava/lang/ClassLoader;.loadClass:",
     "Ljava/lang/reflect/Field;.get:",
     "Ljava/lang/System;.load:",
@@ -149,13 +153,15 @@ def reflection_problems(text):
         if m:
             current = m.group(1)
             continue
-        if current is None or not current.startswith(APP_PACKAGE):
+        if current is None or not current.startswith("Lorg/tuuwanasavi/"):
             continue
-        inv = INVOKE.search(line)
+        inv = INVOKE.search(line) or DALVIK_INVOKE.search(line)
         if not inv:
             continue
         target = inv.group(1)
-        if any(item in target for item in REFLECT_TARGETS) or target.startswith("Ljava/lang/invoke/MethodHandle"):
+        owner = target.split(".", 1)[0]
+        loader = owner.startswith("Ldalvik/system/") and owner.endswith("ClassLoader")
+        if any(item in target for item in REFLECT_TARGETS) or target.startswith("Ljava/lang/invoke/MethodHandle") or loader:
             problems.append("%s uses reflection or a native load: %s" % (current, target))
         elif "Ljava/lang/System;.loadLibrary:" in target and current != "Lorg/tuuwanasavi/synthshai/LocalEngine;":
             problems.append("%s calls System.loadLibrary outside LocalEngine" % current)
