@@ -530,6 +530,69 @@ def _guarded_ctor_problems(text, rel, lexer):
     return problems
 
 
+
+def _matching_paren(names, open_at):
+    depth = 0
+    for j in range(open_at, len(names)):
+        if names[j] == "(":
+            depth += 1
+        elif names[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _direct_decode_problems(text, lexer):
+    """Whitelist: ReplyGate.decide(LocalEngine.generate(<args>).decodeToString()).
+
+    Nothing may sit between generate(...) and .decodeToString(), and the generate
+    result must not be assigned to a variable. Generate arguments are evaluated
+    before the call returns, so they cannot read the result; a nested generate is
+    already rejected by the exactly-one generate rule.
+    """
+    names = _names(_tokens(text, lexer))
+    problems = []
+    found = 0
+    for i, n in enumerate(names):
+        if n != "generate" or i < 2 or names[i-1] != "." or names[i-2] != "LocalEngine":
+            continue
+        found += 1
+        if i < 5 or names[i-5:i-2] != ["ReplyGate", ".", "decide"] or names[i-3] != "(":
+            # names[i-5:i] should be ReplyGate . decide ( LocalEngine
+            pass
+        prefix_ok = i >= 6 and names[i-6:i-1] == ["ReplyGate", ".", "decide", "(", "LocalEngine"]
+        if not prefix_ok:
+            problems.append("MainActivity.kt does not call ReplyGate.decide(LocalEngine.generate(...).decodeToString()) directly")
+        if i + 1 >= len(names) or names[i+1] != "(":
+            problems.append("MainActivity.kt generate is not a direct call")
+            continue
+        close = _matching_paren(names, i + 1)
+        if close is None:
+            problems.append("MainActivity.kt generate call is not closed")
+            continue
+        tail = names[close+1:close+6]
+        if tail != [".", "decodeToString", "(", ")", ")"]:
+            problems.append("MainActivity.kt does not decode the generate result immediately")
+    if found != 1:
+        problems.append("MainActivity.kt has %d LocalEngine.generate call(s), expected exactly 1" % found)
+    # F2: a try that encloses the worker can save raw text in its catch.
+    try_depth = []
+    depth = 0
+    for i, n in enumerate(names):
+        if n == "{":
+            depth += 1
+        elif n == "}":
+            depth -= 1
+            if try_depth and depth < try_depth[-1]:
+                try_depth.pop()
+        elif n == "try":
+            try_depth.append(depth + 1)
+        elif n == "generate" and i >= 2 and names[i-2] == "LocalEngine" and try_depth:
+            problems.append("MainActivity.kt wraps the generation worker in try/catch")
+    return problems
+
+
 def _generation_shape_problems(text, lexer):
     """水銀 F2b: raw generated text must not exist as a String in MainActivity.
     The only generate/decodeToString result is the direct argument of ReplyGate.decide inside runCatching.
@@ -821,6 +884,7 @@ def routing_problems(root=ROOT):
         problems.extend(_sink_argument_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_raw_name_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_generation_shape_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_direct_decode_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_fold_sink_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_lookalike_and_inline_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_guarded_ctor_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))

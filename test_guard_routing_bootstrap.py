@@ -730,6 +730,77 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("declares decodeToString" in x or "extension on ByteArray" in x for x in found), found)
 
 
+
+    def _main_text(self):
+        return (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").read_text(encoding="utf-8")
+
+    def _write_main(self, text):
+        (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt").write_text(text, encoding="utf-8")
+        commit(self.pr)
+
+    def test_apply_before_decode_fails(self):
+        text = self._main_text()
+        old = ").decodeToString())"
+        self.assertIn(old, text)
+        self._write_main(text.replace(old, ").apply{}.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
+
+    def test_run_before_decode_fails(self):
+        text = self._main_text()
+        self._write_main(text.replace(").decodeToString())", ").run{this}.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
+
+    def test_safe_call_before_decode_fails(self):
+        text = self._main_text()
+        self._write_main(text.replace(").decodeToString())", ")?.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
+
+    def test_assigned_bytes_then_decode_fails(self):
+        text = self._main_text()
+        needle = "ReplyGate.decide(LocalEngine.generate("
+        self.assertIn(needle, text)
+        self._write_main(text.replace(needle, "ReplyGate.decide(run{val rawBytes=LocalEngine.generate(", 1).replace(").decodeToString())", ").decodeToString()})", 1))
+        found = self.check()
+        self.assertTrue(found, found)
+
+
+    def test_with_before_decode_fails(self):
+        text = self._main_text()
+        self._write_main(text.replace(").decodeToString())", ").let{it}.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(found, found)
+
+    def test_takeif_before_decode_fails(self):
+        text = self._main_text()
+        self._write_main(text.replace(").decodeToString())", ").takeIf{true}!!.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
+
+    def test_source_catch_around_worker_fails(self):
+        text = self._main_text()
+        needle = "val result=runCatching{"
+        self.assertIn(needle, text)
+        self._write_main(text.replace('path->ReplyGate.decide(', 'path->try{ReplyGate.decide(', 1).replace(').decodeToString())}}', ').decodeToString());saved="x"}catch(e:Exception){saved=e.message;throw e}}', 1))
+        found = self.check()
+        self.assertTrue(any("try/catch" in x for x in found), found)
+
+
+    def test_dirty_voice_working_tree_is_refused(self):
+        path = self.pr / MAIN
+        path.write_text(path.read_text(encoding="utf-8") + chr(10) + "// uncommitted", encoding="utf-8")
+        found = self.check()
+        self.assertTrue(any("uncommitted" in x for x in found), found)
+
+
+    def test_not_null_before_decode_fails(self):
+        text = self._main_text()
+        self._write_main(text.replace(").decodeToString())", ")!!.decodeToString())", 1))
+        found = self.check()
+        self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
+
     def test_unexpected_cpp_file_fails(self):
         cpp = self.pr / "android-voice-research/app/src/main/cpp"
         cpp.mkdir(parents=True, exist_ok=True)
@@ -1083,6 +1154,82 @@ class BytecodeRoutingTest(unittest.TestCase):
         r = self.build(main, extra="package org.tuuwanasavi.synthshai\nfun take(a: String, s: String): String = a + s\n")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+
+
+    def leak_main(self, body):
+        return (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            + body +
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+
+    def test_bytecode_apply_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().apply { }.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("generate result", r.stdout)
+
+
+    def test_bytecode_apply_peek_fails(self):
+        r = self.build(self.leak_main("  fun peek(b: ByteArray) { saved = String(b) }\n  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().apply { peek(this) }.decodeToString())\n  companion object { var saved: String? = null }\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_run_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().run { this }.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_takeif_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().takeIf { true }!!.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_copy_inside_apply_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().apply { saved = copyOf() }.decodeToString())\n  companion object { var saved: ByteArray? = null }\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+
+    def test_bytecode_pluto_catch_after_local_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { val raw = LocalEngine.generate().decodeToString(); try { return ReplyGate.decide(raw) } catch (e: Throwable) { saved = raw; throw e } }\n  companion object { var saved: String? = null }"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+
+    def test_bytecode_copyof_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().copyOf().decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_slicearray_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().sliceArray(0 until 1).decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_also_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().also { }.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_let_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().let { it }.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_takeif_elvis_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide((LocalEngine.generate().takeIf { true } ?: ByteArray(0)).decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_copyof_also_before_decode_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().copyOf().also { }.decodeToString())\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_try_decide_rethrow_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { try { return ReplyGate.decide(LocalEngine.generate().decodeToString()) } catch (e: Exception) { throw e } }\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_assigned_bytes_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { val raw = LocalEngine.generate(); return ReplyGate.decide(raw.decodeToString()) }\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_bytecode_catch_saves_raw_fails(self):
+        r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { try { return ReplyGate.decide(LocalEngine.generate().decodeToString()) } catch (e: Exception) { saved = e.message; throw e } }\n  companion object { var saved: String? = null }\n"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
 
     def test_claude_leakraw_const_strings_fail(self):
         main = (

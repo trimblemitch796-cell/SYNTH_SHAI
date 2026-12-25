@@ -63,7 +63,20 @@ def _load_routing(trusted):
     return module, None
 
 
+def _dirty_voice_tree(pr):
+    """Refuse uncommitted voice edits. ls-tree HEAD ignores the working tree (Jupiter 6)."""
+    status = _git(pr, "status", "--porcelain", "--", VOICE_MAIN, "android-voice-research/app/src/main")
+    if status.returncode:
+        return "cannot read the PR working tree status"
+    if status.stdout.strip():
+        return "PR working tree has uncommitted voice changes; routing reads HEAD only"
+    return None
+
+
 def _pr_voice_files(pr):
+    dirty = _dirty_voice_tree(pr)
+    if dirty:
+        return None, dirty
     listed = _git(pr, "ls-tree", "-r", "-z", "HEAD", "--", VOICE_MAIN)
     if listed.returncode:
         return None, "cannot read the PR checkout %s" % pr

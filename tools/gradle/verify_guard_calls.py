@@ -88,9 +88,9 @@ def instruction(line):
     m = INSN.match(line)
     if m:
         return m.group(1), m.group(2) or ""
-    m = BARE_INSN.match(line)
-    if m:
-        return m.group(1), m.group(2) or ""
+    # Hope: bare lines that start with an opcode are not dexdump output.
+    # Real dexdump instructions always carry the '|offset:' prefix, so a bare
+    # line is never treated as an instruction.
     return None, None
 
 
@@ -320,7 +320,15 @@ def decoded_result_flows_to_decide(lines, i):
         return False
     if not inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)"):
         return False
-    if decoded is None or decoded not in _regs(args1):
+    regs = _regs(args1)
+    # Jupiter (3): the decoded register must be the String argument, not merely
+    # present in the register list (a virtual receiver can hold it instead).
+    if decoded is None or not regs or regs[-1] != decoded:
+        return False
+    if op1.startswith("invoke-virtual") or op1.startswith("invoke-direct") or op1.startswith("invoke-interface"):
+        if len(regs) != 2:
+            return False
+    elif len(regs) != 1:
         return False
     if op2 != "move-result-object":
         return False
@@ -328,6 +336,280 @@ def decoded_result_flows_to_decide(lines, i):
     if op3 != "return-object" or decided is None or _dest(args3) != decided:
         return False
     return True
+
+
+
+def _method_bounds(lines, i):
+    start = 0
+    for j in range(i, -1, -1):
+        if NAME.search(lines[j]) or CLASS.search(lines[j]):
+            start = j
+            break
+    end = len(lines)
+    for j in range(i + 1, len(lines)):
+        if NAME.search(lines[j]) or CLASS.search(lines[j]):
+            end = j
+            break
+    return start, end
+
+
+def _register_reads(op, operands):
+    regs = []
+    if op and op.startswith("invoke-"):
+        regs.extend(_regs(operands))
+    else:
+        # destination is written; other registers are reads
+        found = re.findall(r"\b[vp]\d+\b", operands or "")
+        if found and op and not op.startswith("move-result"):
+            regs.extend(found[1:] if op.startswith(("move", "const", "new-", "sget", "iget", "aget")) or op in ("move-result-object",) else found)
+        elif found:
+            regs.extend(found[1:])
+    return regs
+
+
+def generate_to_decode_problems(text):
+    """generate result must be decoded immediately, and its register must not be read elsewhere.
+
+    invoke LocalEngine.generate
+    move-result-object vA
+    invoke-static {vA}, StringsKt.decodeToString
+    with no instruction between them. vA must not be read again before it is overwritten
+    by the decode result, and must not be read after that except as the decode destination reuse.
+    """
+    current = None
+    lines = dex_lines(text)
+    problems = []
+    generates = 0
+    for i, line in enumerate(lines):
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+            continue
+        op, operands = instruction(line)
+        inv = INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not inv:
+            continue
+        if not inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:"):
+            continue
+        generates += 1
+        nxt = None
+        nxt2 = None
+        seen = 0
+        for later in lines[i+1:]:
+            if CLASS.search(later) or NAME.search(later):
+                break
+            lop, largs = instruction(later)
+            if lop is None:
+                continue
+            seen += 1
+            if seen == 1:
+                nxt = (lop, largs, later)
+            elif seen == 2:
+                nxt2 = (lop, largs, later)
+                break
+        if not nxt or nxt[0] != "move-result-object":
+            problems.append("LocalEngine.generate is not followed immediately by move-result-object")
+            continue
+        reg = _dest(nxt[1])
+        if not nxt2 or not nxt2[0].startswith("invoke-"):
+            problems.append("generate result is not decoded immediately")
+            continue
+        inv2 = INVOKE.search(nxt2[2])
+        if not inv2 or inv2.group(1) != "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
+            problems.append("generate result is not decoded immediately")
+            continue
+        if reg is None or _regs(nxt2[1]) != [reg]:
+            problems.append("decodeToString does not read only the generate result register")
+            continue
+        start, end = _method_bounds(lines, i)
+        # After the decode invoke, the next move-result-object overwrites the decoded string, not the bytes,
+        # unless it writes a different register. Count reads of reg from after the decode call until overwritten.
+        decode_index = None
+        for j in range(i+1, end):
+            if instruction(lines[j])[0] and lines[j] == nxt2[2]:
+                decode_index = j
+                break
+        overwritten = False
+        for j in range((decode_index or i) + 1, end):
+            lop, largs = instruction(lines[j])
+            if lop is None:
+                if lines[j].strip().startswith("catches") and "(none)" not in lines[j]:
+                    problems.append("generation method has a catch handler")
+                continue
+            if lop == "move-result-object" and _dest(largs) == reg and not overwritten:
+                overwritten = True
+                continue
+            if overwritten:
+                continue
+            if reg in _register_reads(lop, largs) or (lop and lop.startswith("invoke-") and reg in _regs(largs)):
+                problems.append("generate result register is read outside the decode")
+                break
+        for j in range(start, end):
+            if lines[j].strip().startswith("catches") and "(none)" not in lines[j]:
+                problems.append("generation method has a catch handler")
+    if generates != 1:
+        problems.append("MainActivity has %d LocalEngine.generate call(s) in bytecode, expected exactly 1" % generates)
+    return problems
+
+
+
+OFFSET = re.compile(r"\|([0-9a-f]+):")
+
+
+def _offset(line):
+    m = OFFSET.search(line)
+    return int(m.group(1), 16) if m else None
+
+
+def generation_method_return_and_handler_problems(text):
+    """Every return in the generation method must be the decide result, and no handler may cover it."""
+    current = None
+    lines = dex_lines(text)
+    problems = []
+    for i, line in enumerate(lines):
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+            continue
+        op, operands = instruction(line)
+        inv = INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not inv:
+            continue
+        if not inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:"):
+            continue
+        start, end = _method_bounds(lines, i)
+        returns = []
+        for j in range(start, end):
+            lop, largs = instruction(lines[j])
+            if lop and lop.startswith("return"):
+                returns.append((j, lop, largs))
+        if len(returns) != 1 or returns[0][1] != "return-object":
+            problems.append("generation method has %d return(s), expected exactly one return-object of the decide result" % len(returns))
+        # handlers
+        gen_off = _offset(line)
+        ret_off = _offset(lines[returns[0][0]]) if returns else None
+        j = start
+        while j < end:
+            if lines[j].strip().startswith("catches") and "(none)" not in lines[j]:
+                problems.append("generation method has a catch handler")
+                k = j + 1
+                while k < end and (lines[k].startswith(" ") or lines[k].strip().startswith("0x")):
+                    rng = re.search(r"0x([0-9a-f]+)\s*-\s*0x([0-9a-f]+)", lines[k])
+                    if rng and gen_off is not None and ret_off is not None:
+                        a, b = int(rng.group(1), 16), int(rng.group(2), 16)
+                        if a <= gen_off <= b or a <= ret_off <= b:
+                            problems.append("a catch handler covers the generation sequence")
+                    k += 1
+            j += 1
+    return problems
+
+
+
+def strict_worker_sequence_problems(text):
+    """Muskegon: the generate method must be exactly this consecutive sequence:
+
+      invoke LocalEngine.generate
+      move-result-object vB
+      invoke-static {vB} StringsKt.decodeToString
+      move-result-object vX
+      invoke ReplyGate.decide with vX as the String argument
+      move-result-object vY
+      return-object vY
+
+    The honest APK calls generate with invoke-virtual (LocalEngine is an object),
+    so any invoke-* of that exact target is accepted for step 1.
+    vB may not be read except by the decode. vX may not be read except as decide's argument.
+    The method catches table must be (none). Applied to the method that contains generate.
+    """
+    current = None
+    lines = dex_lines(text)
+    problems = []
+    found = 0
+    for i, line in enumerate(lines):
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+            continue
+        op, operands = instruction(line)
+        inv = INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not inv:
+            continue
+        if not inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:"):
+            continue
+        found += 1
+        start, end = _method_bounds(lines, i)
+        insns = []
+        for j in range(i, end):
+            lop, largs = instruction(lines[j])
+            if lop is None:
+                continue
+            insns.append((j, lop, largs, lines[j]))
+        if len(insns) < 7:
+            problems.append("generation method does not have the seven-instruction worker sequence")
+            continue
+        seq = insns[:7]
+        ok = True
+        if seq[1][1] != "move-result-object":
+            ok = False
+        vb = _dest(seq[1][2])
+        inv2 = INVOKE.search(seq[2][3])
+        if not seq[2][1].startswith("invoke-") or not inv2 or inv2.group(1) != "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
+            ok = False
+        elif vb is None or _regs(seq[2][2]) != [vb]:
+            ok = False
+        if seq[3][1] != "move-result-object":
+            ok = False
+        vx = _dest(seq[3][2])
+        inv4 = INVOKE.search(seq[4][3])
+        if not seq[4][1].startswith("invoke-") or not inv4 or not inv4.group(1).startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)"):
+            ok = False
+        else:
+            regs = _regs(seq[4][2])
+            if vx is None or not regs or regs[-1] != vx:
+                ok = False
+        if seq[5][1] != "move-result-object":
+            ok = False
+        vy = _dest(seq[5][2])
+        if seq[6][1] != "return-object" or vy is None or _dest(seq[6][2]) != vy:
+            ok = False
+        if not ok:
+            problems.append("generation method is not the exact generate, decode, decide, return sequence")
+        # extra reads of vB while it holds the bytes: only the decode invoke
+        if vb is not None:
+            for j, lop, largs, raw in insns[2:]:
+                if j == seq[2][0]:
+                    continue
+                if lop == "move-result-object" and _dest(largs) == vb:
+                    break
+                reads = _regs(largs) if lop.startswith("invoke-") else _register_reads(lop, largs)
+                if vb in reads:
+                    problems.append("generate result register is read outside decodeToString")
+                    break
+        if vx is not None:
+            for j, lop, largs, raw in insns[4:]:
+                if j == seq[4][0]:
+                    reads = _regs(largs)
+                    if reads.count(vx) > 1:
+                        problems.append("decoded string register is read outside the decide argument")
+                    continue
+                if lop == "move-result-object" and _dest(largs) == vx:
+                    break
+                reads = _regs(largs) if lop.startswith("invoke-") else _register_reads(lop, largs)
+                if vx in reads and not (lop == "return-object" and False):
+                    problems.append("decoded string register is read outside the decide argument")
+                    break
+        catches = [lines[j].strip() for j in range(start, end) if lines[j].strip().startswith("catches")]
+        if catches != ["catches       : (none)"] and not (len(catches) == 1 and catches[0].endswith("(none)")):
+            problems.append("generation method catches table is not (none)")
+    if found != 1:
+        problems.append("MainActivity has %d LocalEngine.generate call(s) in bytecode, expected exactly 1" % found)
+    return problems
 
 
 def generation_result_problems(text):
@@ -523,6 +805,9 @@ def main(argv=None):
         found = problems_from_dump(text)
         found.extend(sink_type_problems(text))
         found.extend(generation_result_problems(text))
+        found.extend(generate_to_decode_problems(text))
+        found.extend(generation_method_return_and_handler_problems(text))
+        found.extend(strict_worker_sequence_problems(text))
         found.extend(native_generate_problems(text))
         found.extend(same_lambda_problems(text))
         found.extend(guarded_ctor_problems(text))
