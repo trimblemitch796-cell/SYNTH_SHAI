@@ -1,0 +1,172 @@
+// SYNTH_SHAI voice app: build-time shared-guard assertion (gate 3 round 7; load-time snapshot added in round 8).
+//
+// Use:  gradle -I ../tools/gradle/shared-guard-assert.init.gradle -DsharedGuardAssert.nonce=<run id> <tasks>
+//       (from android-voice-research), then  python3 tools/gradle/verify_shared_guard_build.py android-voice-research
+//       --nonce <run id> --require compileDebugKotlin [--canonical-from-git HEAD]  checks that this script ran and
+//       re-checks the copied bytes (CI adds --canonical-from-git HEAD).
+//
+// RTE-10 and test_voice_shared_guard.py read app/build.gradle.kts as TEXT. A Gradle script is a program, so a text check
+// can always be fooled (shadowing locals, a later setSrcDirs, enabled = false, onlyIf { false }, a buildFileName fork,
+// apply(from = ...), ...). CI passes this separately versioned repository script with -I; its integrity still depends
+// on the reviewed build environment (code that runs in the same job can edit it; round 8 review, SHAI F2). It checks what Gradle actually resolved, after every build script, afterEvaluate and
+// projectsEvaluated hook has run:
+//   when this script is loaded (before settings.gradle.kts and every build script):
+//     S   snapshot the bytes of the three canonical android-app guard files and the root folder Gradle was started in;
+//         C5 and E2 compare against the snapshot, so a build script that rewrites android-app's copy to match a
+//         tampered copy fails this check (Muskegon's mitigation, round 8; Hope and Jupiter suggested it too);
+//   when the task graph is ready (configuration is finished):
+//     C1  :app exists, its project folder is <root>/app, its build file is <root>/app/build.gradle.kts and its build
+//         directory is <root>/app/build (no buildFileName fork, no redirected build folder);
+//     C2  android.sourceSets.main java and kotlin srcDirs hold ONLY app/src/main/java, app/src/main/kotlin and
+//         app/build/generated/shared-guard/kotlin, and the shared-guard folder is one of them;
+//     C3  syncSharedGuard exists, is a Sync task, is enabled and writes to that folder; if any :app main compile task
+//         will run, syncSharedGuard is in the task graph;
+//   in the task sharedGuardAssert, which this script adds to :app; every :app main compile task
+//   (compile<Variant>Kotlin / compile<Variant>JavaWithJavac) depends on it and it runs after syncSharedGuard. It has no
+//   outputs, so it is never UP-TO-DATE or FROM-CACHE: it runs in every build that compiles, even when the compile task
+//   itself comes from the build cache (a doFirst on the compile task would not run then):
+//     E1  syncSharedGuard has run in this build: executed, not failed, not NO-SOURCE, not SKIPPED (UP-TO-DATE is fine,
+//         its outputs are checked next);
+//     E2  android-app's guard files still equal the load-time snapshot, and the shared-guard folder holds exactly
+//         OutputGuard.kt, VietnameseRules.kt and SynthCodeRegistry.kt, each byte for byte equal to that SNAPSHOT (not
+//         re-read from android-app; Jupiter, round 8 N5);
+//     E3  every source file the compile task will read is under app/src/ or the shared-guard folder, and (Kotlin) each
+//         guard file name appears exactly once, from the shared-guard folder.
+//   C4  (when the graph is ready) if a main compile task will run, sharedGuardAssert will run too.
+//   C5  (when the graph is ready) the root project is the folder Gradle was started in and android-app's guard files
+//       still equal the snapshot.
+// Each passed check writes app/build/shared-guard-assert/<check>.ok with the nonce, which the verifier reads.
+// Any failure stops the build with "SHARED-GUARD ASSERT FAILED".
+//
+// Limits (also in android-voice-research/VOICE_OUTPUT_GUARD.md): this catches drift and the known text tricks above. It is
+// not a security boundary. Build scripts run in the same JVM with full rights, so any code in the voice build files can
+// defeat this assertion AND the verifier: for example a background thread that swaps the generated file after
+// sharedGuardAssert has checked it (Jupiter's round 7 variant, which the snapshot does not stop), a doFirst/doLast that
+// swaps it around the compile task, a shutdown hook, reflection, or simply writing the .ok records. RTE-10's text checks
+// refuse the APIs they know of; build-file and workflow changes still need a human read. A <compile>.ok record means that
+// compile task's inputs were inspected before it ran, not that the build finished. Other PR code in the same CI job (the
+// voice unit tests, the native sanitizer tests, CMake, lint rules) can do the same; the guard-dex job checks the shipped
+// APK's guard classes from a job that runs none of it (Pluto, round 8). Not reached at all: CMakeLists.txt and
+// native code, lint rules shipped inside AARs, the toolchain (JDK, Android Gradle Plugin, Kotlin, Gradle) and
+// gradle.properties beyond RTE-10's allow-list. An honest build with the configuration cache on fails (this script reads
+// the live task graph), so the voice build keeps it off.
+// It checks the files that get compiled, not what ReplyGate does with them. The voice JVM tests do not run MainActivity; RTE-19 checks that wiring.
+
+def GUARD_FILES = ["OutputGuard.kt", "VietnameseRules.kt", "SynthCodeRegistry.kt"]
+def GUARD_PKG = "org/tuuwanasavi/synthshai"
+def MAIN_COMPILE = ~/^compile[A-Z]\w*?(Kotlin|JavaWithJavac)$/
+def isMainCompile = { t -> t.name ==~ MAIN_COMPILE && !(t.name =~ /UnitTest|AndroidTest/) }
+
+def assertFail = { String msg -> throw new GradleException("SHARED-GUARD ASSERT FAILED: " + msg) }
+def under = { File f, File dir -> f.path == dir.path || f.path.startsWith(dir.path + File.separator) }
+def ctx = [:]   // filled when the task graph is ready, read by sharedGuardAssert
+
+// S: the snapshot, taken now, before settings.gradle.kts or any build script runs. Muskegon (Grok Bot), round 7 review.
+def snapRoot = (gradle.startParameter.projectDir ?: gradle.startParameter.currentDir).canonicalFile
+def snapCanonical = new File(snapRoot.parentFile, "android-app/app/src/main/java/" + GUARD_PKG).canonicalFile
+def snapshot = GUARD_FILES.collectEntries { f -> def x = new File(snapCanonical, f); [(f): x.isFile() ? x.bytes : null] }
+
+gradle.afterProject { p ->
+    if (p.path != ":app" || !p.parent.is(p.rootProject)) return
+    def assertTask = p.tasks.register("sharedGuardAssert") { t ->
+        t.description = "Build-time shared-guard assertion (tools/gradle/shared-guard-assert.init.gradle)"
+        t.mustRunAfter(p.tasks.matching { it.name == "syncSharedGuard" })
+        t.doLast {
+            if (ctx.isEmpty()) assertFail("the configuration checks did not run")
+            def sync = ctx.sync, gen = ctx.gen, canonical = ctx.canonical, appDir = ctx.appDir
+            // E1: the copy really ran in this build
+            def st = sync.state
+            if (!st.executed) assertFail("syncSharedGuard did not run in this build")
+            if (st.failure != null) assertFail("syncSharedGuard failed")
+            if (st.noSource) assertFail("syncSharedGuard had no source (NO-SOURCE)")
+            if (st.skipped && !st.upToDate) assertFail("syncSharedGuard was skipped: " + st.skipMessage)
+            // E2: exactly the three files, byte for byte
+            def found = []
+            if (gen.isDirectory()) gen.eachFileRecurse(groovy.io.FileType.FILES) { found << gen.toPath().relativize(it.toPath()).toString().replace(File.separator, "/") }
+            def want = GUARD_FILES.collect { GUARD_PKG + "/" + it }
+            if (found.sort() != want.sort()) assertFail("the shared-guard folder holds " + found + ", not exactly " + want)
+            GUARD_FILES.each { f ->
+                if (!Arrays.equals(new File(canonical, f).bytes, snapshot[f]))
+                    assertFail("android-app's " + f + " changed during this build (it differs from the snapshot taken when this script loaded)")
+                if (!Arrays.equals(new File(gen, GUARD_PKG + "/" + f).bytes, snapshot[f]))
+                    assertFail(f + " in the shared-guard folder differs from android-app's canonical copy")
+            }
+            def hashes = GUARD_FILES.collect { f ->
+                f + " " + java.security.MessageDigest.getInstance("SHA-256").digest(snapshot[f]).encodeHex()
+            }.join("\n")
+            // E3: what each compile task in this build will read
+            def src = new File(appDir, "src").canonicalFile
+            ctx.compiles.each { c ->
+                def counts = [:]
+                c.sources.files.each { f0 ->
+                    def f = f0.canonicalFile
+                    if (!under(f, src) && !under(f, gen)) assertFail(c.name + " compiles " + f + ", outside app/src and the shared-guard folder")
+                    if (f.name in GUARD_FILES) {
+                        if (f != new File(gen, GUARD_PKG + "/" + f.name).canonicalFile) assertFail(c.name + " compiles a guard file from " + f)
+                        counts[f.name] = (counts[f.name] ?: 0) + 1
+                    }
+                }
+                if (c.kotlin) GUARD_FILES.each { if (counts[it] != 1) assertFail(c.name + " compiles " + it + " " + (counts[it] ?: 0) + " times, not once") }
+                new File(ctx.reportDir, c.name + ".ok").text = ctx.nonce + "\n" + hashes + "\n"
+            }
+            new File(ctx.reportDir, "sharedGuardAssert.ok").text = ctx.nonce + "\n" + hashes + "\n"
+        }
+    }
+    p.tasks.matching { isMainCompile(it) }.configureEach { it.dependsOn(assertTask) }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def root = gradle.rootProject
+    def rootDir = root.projectDir.canonicalFile
+    def nonce = System.getProperty("sharedGuardAssert.nonce", "none")
+    def app = root.findProject(":app")
+    if (app == null) assertFail("the voice build has no :app project (" + rootDir + ")")
+    def appDir = new File(rootDir, "app").canonicalFile
+    if (app.projectDir.canonicalFile != appDir) assertFail(":app is " + app.projectDir + ", not " + appDir)
+    if (app.buildFile.canonicalFile != new File(appDir, "build.gradle.kts").canonicalFile)
+        assertFail(":app is configured by " + app.buildFile + ", not app/build.gradle.kts (buildFileName fork?)")
+    def buildDir = app.layout.buildDirectory.get().asFile.canonicalFile
+    if (buildDir != new File(appDir, "build").canonicalFile) assertFail(":app build directory is " + buildDir + ", not app/build")
+    def canonical = new File(rootDir.parentFile, "android-app/app/src/main/java/" + GUARD_PKG).canonicalFile
+    GUARD_FILES.each { if (!new File(canonical, it).isFile()) assertFail("canonical guard file missing: " + new File(canonical, it)) }
+    // C5: the build is the one Gradle was started in, and android-app's guard files still equal the load-time snapshot
+    if (rootDir != snapRoot) assertFail("the root project is " + rootDir + ", not the folder Gradle was started in (" + snapRoot + ")")
+    GUARD_FILES.each { f ->
+        if (snapshot[f] == null) assertFail("canonical guard file was missing when this script loaded: " + new File(snapCanonical, f))
+        if (!Arrays.equals(new File(canonical, f).bytes, snapshot[f]))
+            assertFail("android-app's " + f + " changed during configuration (it differs from the snapshot taken when this script loaded)")
+    }
+    def gen = new File(buildDir, "generated/shared-guard/kotlin").canonicalFile
+    def reportDir = new File(buildDir, "shared-guard-assert")
+    reportDir.deleteDir()
+    reportDir.mkdirs()
+
+    // C2: the main source set, as Gradle resolved it
+    def android = app.extensions.findByName("android")
+    if (android == null) assertFail(":app has no android extension")
+    def main = android.sourceSets.findByName("main")
+    if (main == null) assertFail("android.sourceSets has no main")
+    def allowed = [new File(appDir, "src/main/java").canonicalFile, new File(appDir, "src/main/kotlin").canonicalFile, gen]
+    def javaDirs = main.java.srcDirs.collect { it.canonicalFile }
+    def kotlinDirs = main.kotlin.srcDirs.collect { it.canonicalFile }
+    (javaDirs + kotlinDirs).unique().each { d ->
+        if (!(d in allowed)) assertFail("main source set has " + d + "; only " + allowed + " are allowed")
+    }
+    if (!(gen in kotlinDirs) && !(gen in javaDirs)) assertFail("the shared-guard folder " + gen + " is not in the main source set")
+
+    // C3: the copy task; C4: the assertion task
+    def sync = app.tasks.findByName("syncSharedGuard")
+    if (sync == null) assertFail("syncSharedGuard is not registered")
+    if (!(sync instanceof org.gradle.api.tasks.Sync)) assertFail("syncSharedGuard is not a Sync task: " + sync.getClass())
+    if (!sync.enabled) assertFail("syncSharedGuard is disabled (enabled = false)")
+    if (sync.destinationDir.canonicalFile != gen) assertFail("syncSharedGuard writes to " + sync.destinationDir + ", not " + gen)
+    def compiles = graph.allTasks.findAll { it.project.is(app) && isMainCompile(it) }
+    def assertTask = app.tasks.findByName("sharedGuardAssert")
+    if (!compiles.isEmpty()) {
+        if (!graph.hasTask(sync)) assertFail("syncSharedGuard is not in the task graph of " + compiles*.name)
+        if (assertTask == null || !graph.hasTask(assertTask) || !assertTask.enabled) assertFail("sharedGuardAssert will not run before " + compiles*.name)
+    }
+    ctx.putAll([sync: sync, gen: gen, canonical: canonical, appDir: appDir, reportDir: reportDir, nonce: nonce,
+                compiles: compiles.collect { t -> [name: t.name, kotlin: t.name.endsWith("Kotlin"), sources: t.name.endsWith("Kotlin") ? t.sources : t.source] }])
+    new File(reportDir, "configuration.ok").text = nonce + "\n" + (javaDirs + kotlinDirs).unique().join("\n") + "\n"
+}
