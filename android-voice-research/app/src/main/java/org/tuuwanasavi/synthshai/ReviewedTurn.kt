@@ -5,7 +5,7 @@ class ReviewedTurn {
     enum class Phase { IDLE, TRANSCRIPT, GENERATING, REPLY, SPEAKING }
     var phase = Phase.IDLE; private set
     private var token: Long? = null
-    var reply: String? = null; private set
+    var reply: ReplyGate.GuardedText? = null; private set
     fun clear() { token = null; reply = null; phase = Phase.IDLE }
     fun offer(t: Long, text: String?): Boolean {
         clear()
@@ -19,14 +19,14 @@ class ReviewedTurn {
         phase = Phase.GENERATING
         return corrected.trim()
     }
-    fun generated(t: Long, text: String): Boolean {
+    fun generated(t: Long, text: ReplyGate.GuardedText): Boolean {
         if (token != t || phase != Phase.GENERATING) return false
-        if (text.isBlank() || text.length > 3000) { clear(); return false }
+        if (text.text.isBlank() || text.text.length > 3000) { clear(); return false }
         reply = text; phase = Phase.REPLY
         return true
     }
     fun canSpeak(t: Long) = token == t && phase == Phase.REPLY
-    fun approve(t: Long): String? {
+    fun approve(t: Long): ReplyGate.GuardedText? {
         if (!canSpeak(t)) return null
         phase = Phase.SPEAKING
         return reply

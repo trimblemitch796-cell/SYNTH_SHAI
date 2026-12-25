@@ -271,7 +271,7 @@ class PathsAndPathsIgnoreTogetherTest(unittest.TestCase):
 class PlaybackNoticeSourceTest(unittest.TestCase):
     def test_reply_gate_defines_the_fixed_playback_notice(self):
         code = (VOICE_SRC / "ReplyGate.kt").read_text(encoding="utf-8")
-        self.assertIn('internal const val PLAYBACK_HOLD_NOTICE = "%s"' % PLAYBACK, code)
+        self.assertIn('internal val PLAYBACK_HOLD_NOTICE = GuardedText("%s")' % PLAYBACK, code)
         only = checks._kotlin_code_only(code)
         self.assertRegex(only, r"heldNotice\s*=\s*ReplyGate\.PLAYBACK_HOLD_NOTICE\s*\n\s*return Outcome\.HELD")
         self.assertNotIn("heldNotice = ReplyGate.heldNoticeOf", only)

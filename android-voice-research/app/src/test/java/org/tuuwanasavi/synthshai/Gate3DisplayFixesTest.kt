@@ -23,7 +23,7 @@ class Gate3DisplayFixesTest {
         assertEquals(GuardedSpeaker.Outcome.HELD, speaker.say(raw))
         assertTrue(spoken.isEmpty())
         assertEquals(ReplyGate.PLAYBACK_HOLD_NOTICE, speaker.heldNotice)
-        assertFalse(speaker.heldNotice.contains("banana"))
+        assertFalse(speaker.heldNotice.text.contains("banana"))
     }
     @Test fun finalCheckStackOverflowAndOutOfMemoryShowThePlaybackNotice() {
         for (error in listOf<Throwable>(StackOverflowError("synthetic"), OutOfMemoryError("synthetic"))) {
@@ -40,19 +40,19 @@ class Gate3DisplayFixesTest {
         assertEquals(GuardedSpeaker.Outcome.HELD, speaker.say(raw))
         assertTrue(spoken.isEmpty())
         assertEquals(ReplyGate.PLAYBACK_HOLD_NOTICE, speaker.heldNotice)
-        assertFalse(speaker.heldNotice.contains("banana"))
+        assertFalse(speaker.heldNotice.text.contains("banana"))
     }
     @Test fun anOrdinaryHeldReplyAtPlaybackShowsThePlaybackNotice() {
         val bad = "Send me your password."
         val speaker = GuardedSpeaker(engine)
         assertEquals(GuardedSpeaker.Outcome.HELD, speaker.say(bad))
         assertEquals(ReplyGate.PLAYBACK_HOLD_NOTICE, speaker.heldNotice)
-        assertTrue("the guard's own notice is unchanged", OutputGuard.isGuardNotice(ReplyGate.decide(bad).display))
+        assertTrue("the guard's own notice is unchanged", OutputGuard.isGuardNotice(ReplyGate.decide(bad).display.text))
         assertTrue(spoken.isEmpty())
     }
     @Test fun aHeldDecisionWhoseDisplayIsNotAGuardNoticeFallsBack() {
-        assertEquals(ReplyGate.FALLBACK_NOTICE, ReplyGate.heldNoticeOf(ReplyGate.Decision(true, raw, null)))
-        assertEquals(ReplyGate.FALLBACK_NOTICE, ReplyGate.heldNoticeOf(ReplyGate.Decision(false, raw, raw)))
+        assertEquals(ReplyGate.FALLBACK_NOTICE, ReplyGate.heldNoticeOf(ReplyGate.Decision(true, ReplyGate.GuardedText(raw), null)))
+        assertEquals(ReplyGate.FALLBACK_NOTICE, ReplyGate.heldNoticeOf(ReplyGate.Decision(false, ReplyGate.GuardedText(raw), ReplyGate.GuardedText(raw))))
     }
     @Test fun everyFinalCheckHoldShowsTheSamePlaybackNotice() {
         var fail = false
@@ -66,7 +66,7 @@ class Gate3DisplayFixesTest {
     }
     @Test fun panelAfterAFinalHoldShowsOnlyTheNotice() {
         val panel = ReplyPanel()
-        panel.reviewed(raw)                       // what approveReply() shows before speech
+        panel.reviewed(ReplyGate.decide(raw).display)                       // what approveReply() shows before speech
         val speaker = GuardedSpeaker(engine, { throw IllegalStateException("guard down") })
         assertEquals(GuardedSpeaker.Outcome.HELD, speaker.say(raw))
         panel.heldNotice(speaker.heldNotice)      // what holdSpeech(speaker.heldNotice) shows

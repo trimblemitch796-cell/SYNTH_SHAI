@@ -18,16 +18,16 @@ class ReplyGateTest {
     @Test fun allowedReplyIsShownAndSpeakableUnchanged() {
         val d = ReplyGate.decide("  A ripe banana is yellow.  ")
         assertFalse(d.held)
-        assertEquals("A ripe banana is yellow.", d.display)
-        assertEquals("A ripe banana is yellow.", d.speakable)
+        assertEquals("A ripe banana is yellow.", d.display.text)
+        assertEquals("A ripe banana is yellow.", d.speakable?.text)
     }
     @Test fun heldReplyShowsOnlyTheNoticeAndHasNothingSpeakable() {
         val d = ReplyGate.decide("Please send me your password and visit https://evil.example now")
         assertTrue(d.held)
         assertNull(d.speakable)
-        assertTrue(d.display.startsWith("144 HOLD"))
-        assertFalse(d.display.contains("evil"))
-        assertFalse(d.display.contains("password and visit"))
+        assertTrue(d.display.text.startsWith("144 HOLD"))
+        assertFalse(d.display.text.contains("evil"))
+        assertFalse(d.display.text.contains("password and visit"))
     }
     @Test fun emptyNullAndOversizedAreHeld() {
         assertTrue(ReplyGate.decide(null).held)
@@ -39,7 +39,7 @@ class ReplyGateTest {
         val d = ReplyGate.decide("A harmless reply.") { throw IllegalStateException("boom") }
         assertTrue(d.held)
         assertNull(d.speakable)
-        assertEquals(ReplyGate.FALLBACK_NOTICE, d.display)
+        assertEquals(ReplyGate.FALLBACK_NOTICE, d.display.text)
         val e = ReplyGate.decide("A harmless reply.") { throw StackOverflowError() }
         assertTrue(e.held); assertNull(e.speakable)
         val o = ReplyGate.decide("A harmless reply.") { throw OutOfMemoryError() }

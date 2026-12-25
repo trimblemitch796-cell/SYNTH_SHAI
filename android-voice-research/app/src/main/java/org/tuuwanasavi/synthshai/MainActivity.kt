@@ -188,12 +188,12 @@ class MainActivity : Activity(), VoicePorts {
     override fun onEvent(e:Int,b:Bundle?){}
    })
  }
- private fun holdSpeech(notice:String){
+ private fun holdSpeech(notice:ReplyGate.GuardedText){
   loop.stop("144 HOLD: output guard held this reply; nothing was spoken");panel.heldNotice(notice)
   details="The on-device output guard held this reply. Nothing was spoken; the raw text was dropped.";stage="Reply held — nothing spoken";draw()
  }
- private fun prepareTts(t:Long,text:String,after:()->Unit){
-  val gate=ReplyGate.decide(text)
+ private fun prepareTts(t:Long,text:ReplyGate.GuardedText,after:()->Unit){
+  val gate=ReplyGate.decide(text.text)
   // Playback-time hold: the reply was already on screen, so show the fixed playback notice (SHAI gate 3 round 2, finding 4).
   if(gate.held){holdSpeech(ReplyGate.PLAYBACK_HOLD_NOTICE);return}
   mark("Initialising local speech output")
@@ -212,7 +212,7 @@ class MainActivity : Activity(), VoicePorts {
     mark("Speech playback")
     // Last checkpoint: only text that passes the output guard can reach the speech engine.
     val speaker=GuardedSpeaker({s->tts!!.speak(s,TextToSpeech.QUEUE_FLUSH,null,t.toString())==TextToSpeech.SUCCESS})
-    when(speaker.say(text)){
+    when(speaker.say(text.text)){
      GuardedSpeaker.Outcome.SPOKEN->{}
      // The FINAL check held it: show the fixed playback notice (never the earlier allowed text in gate).
      GuardedSpeaker.Outcome.HELD->holdSpeech(speaker.heldNotice)
@@ -239,7 +239,7 @@ class MainActivity : Activity(), VoicePorts {
    if(review.completed(t)){loop.stop("Reply completed");stage="Reply completed — tap Start for the next turn";draw()}
   }
  }
- private fun fixedSpeech(){if(working)return;loop.stop();startAt=SystemClock.elapsedRealtime();callbacks="";details="Independent fixed text output test. Microphone off.";val t=loop.token;prepareTts(t,"SYNTH SHAI speech output test. The garden is green."){loop.stop("Fixed output completed");draw()}}
+ private fun fixedSpeech(){if(working)return;loop.stop();startAt=SystemClock.elapsedRealtime();callbacks="";details="Independent fixed text output test. Microphone off.";val t=loop.token;prepareTts(t,ReplyGate.FIXED_SPEECH_TEST){loop.stop("Fixed output completed");draw()}}
  override fun speak(token:Long,text:String){val gate=ReplyGate.decide(text);val allowed=gate.speakable?:run{holdSpeech(gate.display);return};panel.approved(allowed);runCatching{recognizer?.destroy()};recognizer=null;prepareTts(token,allowed){runCatching{tts?.shutdown()};tts=null;loop.spoken(token);draw()}}
  override fun generate(token:Long,text:String){runModel(token,text,false)}
  private fun typedTest(){

@@ -173,4 +173,4 @@ jobs:
         run: python3 trusted/tools/gradle/verify_guard_routing.py --pr pr --trusted trusted
 
       - name: Check MainActivity decide calls in the uploaded APK bytecode
-        run: python3 trusted/tools/gradle/verify_guard_calls.py --artifact apk
+        run: python3 trusted/tools/gradle/verify_guard_calls.py --artifact apk --dexdump "$ANDROID_HOME/build-tools/35.0.0/dexdump"

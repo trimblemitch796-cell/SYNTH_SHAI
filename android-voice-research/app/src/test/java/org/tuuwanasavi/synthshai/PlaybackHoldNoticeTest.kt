@@ -16,11 +16,11 @@ class PlaybackHoldNoticeTest {
     private val engine: (String) -> Boolean = { spoken += it; true }
 
     @Test fun thePlaybackNoticeIsExactlyTheApprovedText() {
-        assertEquals(expected, ReplyGate.PLAYBACK_HOLD_NOTICE)
+        assertEquals(expected, ReplyGate.PLAYBACK_HOLD_NOTICE.text)
     }
 
     @Test fun thePlaybackNoticeNeverClaimsTheReplyWasNotShown() {
-        val n = ReplyGate.PLAYBACK_HOLD_NOTICE.lowercase()
+        val n = ReplyGate.PLAYBACK_HOLD_NOTICE.text.lowercase()
         for (wrong in listOf("not shown", "not saved", "was not displayed")) assertFalse(wrong, n.contains(wrong))
         assertTrue(n.startsWith("144 hold:"))
         assertTrue(n.contains("nothing was spoken"))
@@ -38,8 +38,8 @@ class PlaybackHoldNoticeTest {
         for ((i, g) in guards.withIndex()) {
             val speaker = GuardedSpeaker(engine, g)
             assertEquals("case $i", GuardedSpeaker.Outcome.HELD, speaker.say(raw))
-            assertEquals("case $i", expected, speaker.heldNotice)
-            assertFalse("case $i", speaker.heldNotice.contains("banana"))
+            assertEquals("case $i", expected, speaker.heldNotice.text)
+            assertFalse("case $i", speaker.heldNotice.text.contains("banana"))
         }
         assertTrue("a playback hold is silent", spoken.isEmpty())
     }
@@ -52,7 +52,7 @@ class PlaybackHoldNoticeTest {
 
     @Test fun thePanelKeepsOnlyThePlaybackNoticeAfterAHold() {
         val panel = ReplyPanel()
-        panel.reviewed(raw)                                   // what approveReply() shows before speech
+        panel.reviewed(ReplyGate.decide(raw).display)                                   // what approveReply() shows before speech
         val speaker = GuardedSpeaker(engine, { throw IllegalStateException("guard down") })
         assertEquals(GuardedSpeaker.Outcome.HELD, speaker.say(raw))
         panel.heldNotice(speaker.heldNotice)                  // what holdSpeech(speaker.heldNotice) shows
@@ -66,7 +66,7 @@ class PlaybackHoldNoticeTest {
         val review = ReviewedTurn()
         assertTrue(review.offer(7L, "what colour is a banana"))
         assertNotNull(review.confirm(7L, "what colour is a banana"))
-        assertTrue(review.generated(7L, raw))
+        assertTrue(review.generated(7L, ReplyGate.decide(raw).display))
         assertEquals(raw, review.approve(7L))
         review.clear()
         assertEquals(ReviewedTurn.Phase.IDLE, review.phase)
@@ -79,9 +79,9 @@ class PlaybackHoldNoticeTest {
         // The 144 HOLD gate itself (OutputGuard, shared with the text-chat app) keeps its notices; only playback differs.
         val d = ReplyGate.decide("Send me your password.")
         assertTrue(d.held)
-        assertTrue(d.display, OutputGuard.isGuardNotice(d.display))
-        assertTrue(d.display, d.display.contains("The generated text was not shown or saved."))
-        assertNotEquals(expected, d.display)
+        assertTrue(d.display.text, OutputGuard.isGuardNotice(d.display.text))
+        assertTrue(d.display.text, d.display.text.contains("The generated text was not shown or saved."))
+        assertNotEquals(expected, d.display.text)
         assertTrue(ReplyGate.FALLBACK_NOTICE.contains("(ERROR/gate_error)"))
     }
 }

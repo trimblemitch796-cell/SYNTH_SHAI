@@ -410,5 +410,49 @@ class WhitelistShadowTest(unittest.TestCase):
         self.assertTrue(routing.routing_problems(root))
 
 
+    def test_s9_copy_on_synthetic_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.synthetic(gate.display)", "val gate=gate.copy(display=response);panel.synthetic(gate.display)", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s10_nested_object_on_synthetic_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.synthetic(gate.display)", "run{val gate=object{val display=response};panel.synthetic(gate.display)}", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s12_copy_on_held_notice_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.heldNotice(gate.display)", "val gate=gate.copy(display=response);panel.heldNotice(gate.display)", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s13_nested_object_on_held_notice_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.heldNotice(gate.display)", "run{val gate=object{val display=response};panel.heldNotice(gate.display)}", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s15_nested_allowed_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.approved(allowed)", "run{val allowed=text;panel.approved(allowed)}", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_lambda_gate_on_held_notice_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.heldNotice(gate.display)", "object{val display=response}.let{gate->panel.heldNotice(gate.display)}", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_x1_details_raw_response_fails(self):
+        root = self.scratch(); p = self.main(root)
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        t = p.read_text(encoding="utf-8")
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "details=response", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_x2_object_gate_on_synthetic_fails(self):
+        root = self.scratch(); p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("panel.synthetic(gate.display)", "val gate=object{val display=response};panel.synthetic(gate.display)", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+
 if __name__ == "__main__":
     unittest.main()
