@@ -645,6 +645,34 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("constructs ReplyPanel outside the honest panel declaration" in x or "binds a local panel" in x for x in found), found)
 
 
+    def test_t11_foreign_package_reflection_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/com/example/Peek3.kt"
+        peek.parent.mkdir(parents=True, exist_ok=True)
+        peek.write_text(
+            "package com.example\n"
+            "internal object Peek3 {\n"
+            "  fun show() {\n"
+            "    val cls = Class::class.java.getDeclaredMethods().first().invoke(null, \"x\")\n"
+            "    cls.getDeclaredFields().first().get(null)\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("declares package com.example" in x for x in found), found)
+        self.assertTrue(any("uses reflection" in x for x in found), found)
+
+    def test_t11b_plural_reflection_inside_package_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Peek3.kt"
+        peek.write_text(
+            "package org.tuuwanasavi.synthshai\n"
+            "internal object Peek3 { fun show() { Class::class.java.getDeclaredMethods(); } }\n",
+            encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection (getDeclaredMethods)" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -694,7 +722,7 @@ class BytecodeRoutingTest(unittest.TestCase):
         env["PATH"] = str(self.JAVA_HOME / "bin") + os.pathsep + env.get("PATH", "")
         c = subprocess.run([str(self.KOTLINC), str(src), "-d", str(out)], capture_output=True, text=True, env=env)
         self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
-        classes = [str(p) for p in (out / "org/tuuwanasavi/synthshai").glob("*.class")]
+        classes = [str(p) for p in out.rglob("*.class")]
         d = subprocess.run([str(self.D8), "--output", str(dex), *classes], capture_output=True, text=True, env=env)
         self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
         apk = tmp / "app.apk"
@@ -793,6 +821,32 @@ class BytecodeRoutingTest(unittest.TestCase):
         )
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("GuardedText is constructed outside ReplyGate", r.stdout)
+
+
+    def test_bytecode_t11_foreign_package_fails(self):
+        extra = (
+            "package com.example\n"
+            "object Peek3 {\n"
+            "  fun show(): Any? {\n"
+            "    val cls = Class::class.java.getDeclaredMethods().first { it.name == \"forName\" }.invoke(null, \"java.lang.String\")\n"
+            "    return cls\n"
+            "  }\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("app class outside org.tuuwanasavi", r.stdout)
+
+    def test_bytecode_t11b_plural_reflection_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object Peek3 {\n"
+            "  fun show(): Any? = Class::class.java.getDeclaredMethods().first().invoke(null, \"java.lang.String\")\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("uses reflection or a native load", r.stdout)
 
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")

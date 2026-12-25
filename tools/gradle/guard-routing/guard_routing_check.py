@@ -669,17 +669,39 @@ def _model_access_problems(root, voice):
             if len(re.findall(r"\bwithVerifiedModel\b", text)) != 1:
                 problems.append("MainActivity.kt names withVerifiedModel %d time(s), expected exactly 1" % len(re.findall(r"\bwithVerifiedModel\b", text)))
     # Muskegon R5: reflection can reach LocalEngine.generate without naming LocalEngine.
-    reflect = re.compile(r"\b(?:loadClass|forName|getMethod|getDeclaredMethod|declaredMethods|getMethods|getField|getDeclaredField|declaredFields|MethodHandles?|findStatic|findVirtual|DexClassLoader|PathClassLoader|InMemoryDexClassLoader|BaseDexClassLoader|DelegateLastClassLoader)\b")
-    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
+    # Muskegon R6: match reflection identifiers case-insensitively, including plurals.
+    # Honest voice sources use no ::class, KClass, or invoke.
+    reflect = re.compile(
+        r"(?:declared|getmethods?|getfields?|getconstructors?|forname|loadclass|methodhandles?|findstatic|findvirtual|kclass|dexclassloader|pathclassloader|newinstance|^invoke$)",
+        re.I,
+    )
+    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() in (".kt", ".java")):
         rel = p.relative_to(root).as_posix()
         try:
-            code = _lexer().code_only(p.read_text(encoding="utf-8"))
+            raw = p.read_text(encoding="utf-8")
+            toks = _tokens(raw, _lexer())
+            code = _lexer().code_only(raw)
         except Exception as exc:
             problems.append("cannot lex %s: %s: %s" % (rel, type(exc).__name__, exc))
             continue
-        hit = reflect.search(code)
+        names = _names(toks)
+        pkg = None
+        m = re.search(r"(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)", code)
+        if m:
+            pkg = m.group(1)
+        if pkg != "org.tuuwanasavi.synthshai" and not (pkg or "").startswith("org.tuuwanasavi.synthshai."):
+            problems.append("%s declares package %s, expected org.tuuwanasavi.synthshai" % (rel, pkg or "(none)"))
+        hit = None
+        for kind, name in toks:
+            if kind == "ident" and reflect.search(name):
+                hit = name
+                break
         if hit:
-            problems.append("%s uses reflection (%s)" % (rel, hit.group(0)))
+            problems.append("%s uses reflection (%s)" % (rel, hit))
+        for i, n in enumerate(names):
+            if n == "::" and i + 1 < len(names) and names[i + 1] == "class":
+                problems.append("%s uses reflection (::class)" % rel)
+                break
         if "java.lang.reflect" in code or "kotlin.reflect" in code:
             problems.append("%s imports or names a reflection package" % rel)
         if re.search(r"\bSystem\s*\.\s*load\s*\(", code):

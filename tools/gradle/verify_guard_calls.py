@@ -140,11 +140,37 @@ REFLECT_TARGETS = (
 )
 
 
-def reflection_problems(text):
-    """Muskegon R5: app classes must not reach the model through reflection or a second native load.
+LIBRARY_PREFIXES = (
+    "Lkotlin/",
+    "Lkotlinx/",
+    "Landroidx/",
+    "Landroid/",
+    "Ljava/",
+    "Ljavax/",
+    "Lcom/google/",
+    "Lorg/intellij/",
+    "Lorg/jetbrains/",
+    "Ldalvik/",
+)
+CLASS_REFLECT_METHODS = {
+    "forName",
+    "getMethod", "getMethods",
+    "getDeclaredMethod", "getDeclaredMethods",
+    "getField", "getFields",
+    "getDeclaredField", "getDeclaredFields",
+    "getConstructor", "getConstructors",
+    "getDeclaredConstructor", "getDeclaredConstructors",
+    "newInstance",
+}
 
-    The honest APK has no such invoke in Lorg/tuuwanasavi/synthshai/. System.loadLibrary is
-    allowed only inside LocalEngine, which loads shai_local.
+
+def reflection_problems(text):
+    """Muskegon R6: scan every app class, not only Lorg/tuuwanasavi/.
+
+    Honest APK classes are under Lkotlin/, Lorg/intellij/, Lorg/jetbrains/ or
+    Lorg/tuuwanasavi/. App classes outside Lorg/tuuwanasavi/ fail. Honest app
+    classes call Class.getSimpleName and Object.getClass, which are not lookups,
+    and LocalEngine calls System.loadLibrary.
     """
     current = None
     problems = []
@@ -152,16 +178,27 @@ def reflection_problems(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
+            if not current.startswith("Lorg/tuuwanasavi/") and not current.startswith(LIBRARY_PREFIXES):
+                problems.append("%s is an app class outside org.tuuwanasavi" % current)
             continue
-        if current is None or not current.startswith("Lorg/tuuwanasavi/"):
+        if current is None or current.startswith(LIBRARY_PREFIXES):
             continue
         inv = INVOKE.search(line) or DALVIK_INVOKE.search(line)
         if not inv:
             continue
         target = inv.group(1)
-        owner = target.split(".", 1)[0]
-        loader = owner.startswith("Ldalvik/system/") and owner.endswith("ClassLoader")
-        if any(item in target for item in REFLECT_TARGETS) or target.startswith("Ljava/lang/invoke/MethodHandle") or loader:
+        owner, _, rest = target.partition(".")
+        method = rest.split(":", 1)[0]
+        loader = (owner.endswith("ClassLoader") and method in ("loadClass", "<init>"))
+        class_lookup = owner == "Ljava/lang/Class" and method in CLASS_REFLECT_METHODS
+        if (
+            owner.startswith("Ljava/lang/reflect/")
+            or owner.startswith("Ljava/lang/invoke/")
+            or class_lookup
+            or loader
+            or "Ljava/lang/System;.load:" in target
+            or "Ljava/lang/Runtime;.load" in target
+        ):
             problems.append("%s uses reflection or a native load: %s" % (current, target))
         elif "Ljava/lang/System;.loadLibrary:" in target and current != "Lorg/tuuwanasavi/synthshai/LocalEngine;":
             problems.append("%s calls System.loadLibrary outside LocalEngine" % current)
