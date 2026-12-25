@@ -17,12 +17,13 @@ The tool holds requests that mention a blocked operational action: `execute`, `d
 
 **Hardened matching.** Before matching, the check also scans a detection copy of the request:
 - Compatibility normalisation (NFKD) turns fullwidth and styled letters into plain letters, and splits accented letters into a base letter plus accent marks.
-- A targeted table maps common look-alike letters to Latin ones: Cyrillic and Greek letters, small capitals, Lisu letters, negative squared letters and a few others. It is applied before and after NFKD.
+- A targeted table maps common look-alike letters to Latin ones: Cyrillic and Greek letters, small capitals, Lisu letters, negative circled and negative squared letters, Cyrillic Abkhazian Che (ҽ) and a few others. It is applied before and after NFKD.
 - The copy is then casefolded.
-- Invisible, format, control, unassigned, private-use, combining and enclosing characters, dashes, underscores, the minus sign, blank filler glyphs, and some hyphen and dot look-alikes (`⁃`, `·`, `˗`, `‧`, `•` and similar) are treated as spaces.
+- Invisible, format, control, unassigned, private-use, combining and enclosing characters, dashes, underscores, the minus sign, blank filler glyphs, some hyphen and dot look-alikes (`⁃`, `·`, `˗`, `‧`, `•` and similar), the degree sign (`°`) and the vertical line (`|`) are treated as spaces.
 - Spaces between the letters of a blocked action are optional, so joined, hyphenated, underscored and spaced-letter forms such as `sendemail`, `send-email`, `send_email` and `d e p l o y` hold.
 - A second scan replaces compatibility symbols that expand into letters or digits (`™`, `①`, `ª` and similar) and ligature letters that expand into two or more plain letters (Ǆ, ǆ, ǅ, ﬁ and similar), with spaces, so such a character next to a disguised term cannot hide it.
-- A third scan handles one extra symbol beside an action written in symbol letters (`™ⓓⓔⓟⓛⓞⓨ`, `①ⓔⓧⓔⓒⓤⓣⓔ`, `™🄳🄴🄿🄻🄾🅈`). It spaces only compatibility symbols that do not stand for exactly one letter, so the circled or squared letters are still read as letters while the extra symbol no longer hides the action.
+- A third scan handles one extra symbol beside an action written in symbol letters (`™ⓓⓔⓟⓛⓞⓨ`, `①ⓔⓧⓔⓒⓤⓣⓔ`, `™🄳🄴🄿🄻🄾🅈`). It spaces compatibility symbols unless they are enclosed symbol letters (circled or squared letters), and it also spaces superscript and subscript letters (`ᵃ`, `ⁿ`, `ₐ`). Parenthesized letters (`⒟`, U+249C–U+24B5, and the capitals U+1F110–U+1F129) decompose to a parenthesis, the letter and a parenthesis, so earlier scans space them; the third scan reads each one as the letter it encloses, so `™⒟⒠⒫⒧⒪⒴` and `⒟⒠⒫⒧⒪⒴™` hold. The circled or squared letters are still read as letters, while an extra symbol such as `™`, `ª`, `º`, a roman numeral or a superscript letter no longer hides the action.
+- Fourth and fifth scans read negative squared letters and negative circled letters respectively as letters, and space every other compatibility symbol, including circled, squared, parenthesized and the other negative style, plus superscript and subscript letters. This stops an extra enclosed letter of another style from gluing onto an action written in negative enclosed letters, or the reverse.
 - The original text is always checked as well, so normalisation cannot erase a match that was already there.
 - Word boundaries at both ends are kept, so `redeploy`, `undeploy` and `deployment` are not treated as blocked actions.
 - A request or evidence item made only of invisible characters, combining marks or blank filler glyphs or the object replacement character (U+FFFC) is held, like a blank item.
@@ -31,14 +32,19 @@ The tool holds requests that mention a blocked operational action: `execute`, `d
 
 **Deliberate underscore trade-off.** Treating `_` as a separator catches `send_email`, and it also holds identifiers that contain a blocked action next to an underscore, such as `deploy_log`, `execute_query` and `_execute`. This is accepted on purpose.
 
+**Deliberate degree-sign and vertical-line trade-off.** Treating `°` and `|` as separators catches `de°ploy`, `de|ploy` and `send|email`. It also holds text where one of them sits inside or beside a blocked action, such as `deploy | status` (already held) or `20°` next to a blocked term. A hold is the safe outcome, so this is accepted on purpose. Benign uses without a blocked action, such as `20°C`, `a | b`, `1ª`, `nº 5` and `2º piso`, are unchanged.
+
 **Deliberate spaced-letter trade-off.** Because spaces between the letters of a blocked action are optional, a match can span short words. For example, the Vietnamese sentence `trời đẹp lo y tá` contains the letters `d e p l o y` separated by spaces, so it holds as `deploy`.
 
 **Known limits.** Some evasions still get through:
 - Splits made with punctuation, such as `d.e.p.l.o.y` and `send/email`.
 - Digit substitution, such as `dep1oy`.
 - Look-alike letters outside the table, such as `ɗeploy`.
+- A vertical line or similar character that replaces a letter, such as `dep|oy`, like digit substitution.
 - A ligature that supplies a letter of the blocked action itself, such as `ǳeploy` (where `ǳ` stands for `dz`).
 - Words glued together with no separator, such as pleasedeploy.
+- An extra enclosed letter of the same style glued to a symbol-lettered action, such as circled A before circled deploy, which reads as one longer word.
+- Circled and squared letters glued to each other, such as circled A before squared deploy, which the third scan reads as letters together.
 
 ## Run
 ```sh

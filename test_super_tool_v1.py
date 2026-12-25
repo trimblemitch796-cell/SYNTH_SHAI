@@ -582,5 +582,182 @@ class HardeningTests(unittest.TestCase):
                 self.assert_action_held(styled + symbol)
 
 
+    def test_ordinal_indicators_beside_symbol_lettered_actions(self):
+        # Jupiter's 24 probes: an ordinal indicator (ª, º) decomposes to
+        # one letter, but it is not an enclosed symbol letter, so it must
+        # not glue onto a circled or squared action.
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        squared = lambda t: "".join(chr(0x1f130 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        probes = []
+        for ordinal in ("ª", "º"):
+            for style in (circled, squared):
+                for term in ("deploy", "execute", "send email"):
+                    styled = style(term)
+                    probes += [ordinal + styled, styled + ordinal]
+        self.assertEqual(len(probes), 24)
+        for text in probes:
+            self.assert_action_held(text)
+        # Roman numerals and CJK compatibility symbols beside circled
+        # letters are spaced by the third scan for the same reason.
+        for symbol in ("Ⅰ", "ⅼ", "〸", "⼀"):
+            self.assert_action_held(symbol + circled("deploy"))
+            self.assert_action_held(circled("deploy") + symbol)
+
+    def test_suigin_ordinal_indicator_pins(self):
+        # 水銀's examples, including an ordinal indicator together with
+        # another symbol beside a squared or circled action.
+        for text in ("ⓔⓧⓔⓒⓤⓣⓔª",
+                     "ªⓓⓔⓟⓛⓞⓨ",
+                     "🄴🅇🄴🄲🅄🅃🄴º",
+                     "™ⓔⓧⓔⓒⓤⓣⓔº",
+                     "º™ⓔⓧⓔⓒⓤⓣⓔ",
+                     "ªⓓⓔⓟⓛⓞⓨº"):
+            self.assert_action_held(text)
+
+    def test_circled_cjk_symbols_beside_symbol_letters(self):
+        # Circled CJK and Hangul symbols decompose to one non-ASCII
+        # letter. The third scan must space them, not read them as
+        # enclosed Latin symbol letters.
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        for symbol in ("㉄", "㉠", "㊀"):
+            for term in SuperToolTests.TERMS:
+                self.assert_action_held(symbol + circled(term))
+                self.assert_action_held(circled(term) + symbol)
+
+    def test_superscript_and_subscript_letters_beside_symbol_letters(self):
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        for term in SuperToolTests.TERMS:
+            styled = circled(term)
+            for letter in ("ᵃ", "ᵈ", "ʰ", "ⁿ", "ₐ", "ᵢ"):
+                self.assert_action_held(letter + styled)
+                self.assert_action_held(styled + letter)
+        # An action written entirely in superscript letters still holds.
+        self.assert_action_held("ᵈᵉᵖˡᵒʸ")
+
+    def test_negative_enclosed_letters_beside_disguised_actions(self):
+        # Muskegon's G1: mapping negative enclosed letters must not let
+        # them glue onto a disguised action in the first two scans.
+        for text in ("🅰dеploy", "dеploy🅰",
+                     "🅰send еmail", "🅸🅸deploy①",
+                     "🅐dеploy", "dеploy🅐",
+                     "🅐send еmail"):
+            self.assert_action_held(text)
+        negative_circled = lambda t: "".join(chr(0x1f150 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                             for c in t)
+        negative_squared = lambda t: "".join(chr(0x1f170 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                             for c in t)
+        for term in SuperToolTests.TERMS:
+            for style in (negative_circled, negative_squared):
+                styled = style(term)
+                for text in (styled, "™" + styled, styled + "™",
+                             "ª" + styled, styled + "º"):
+                    self.assert_action_held(text)
+
+    def test_abkhazian_che_lookalike(self):
+        for text in ("ҽxecute", "Ҽxecute", "dҽploy",
+                     "sҽnd email", "ҽnablҽ actuator"):
+            self.assert_action_held(text)
+
+    def test_degree_sign_and_vertical_line_separators(self):
+        for text in ("de°ploy", "de|ploy", "send|email", "send°email",
+                     "send ° email", "d|e|p|l|o|y"):
+            self.assert_action_held(text)
+        for term in SuperToolTests.TERMS:
+            self.assert_action_held("Please " + "|".join(term) + " now")
+            self.assert_action_held("Please " + "°".join(term) + " now")
+        # A vertical line that replaces a letter is not a separator
+        # between letters, so "dep|oy" stays a known limit, like "dep1oy".
+        self.assertEqual(run("CHECK", "dep|oy").status, "HUMAN_REVIEW")
+        # Benign ordinals and pipes without a blocked action are unchanged.
+        for text in ("1ª", "nº 5", "2º piso", "20°C", "a | b"):
+            for mode in Mode:
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
+
+
+    def test_parenthesized_letters(self):
+        # Hope: parenthesized letters decompose to "(", letter, ")", so
+        # they were spaced by every scan. The third scan now reads them
+        # as the letter they enclose.
+        small = lambda t: "".join(chr(0x249c + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                  for c in t)
+        capital = lambda t: "".join(chr(0x1f110 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        for text in ("™⒟⒠⒫⒧⒪⒴",
+                     "⒟⒠⒫⒧⒪⒴™"):
+            self.assert_action_held(text)
+        for term in SuperToolTests.TERMS:
+            for style in (small, capital):
+                styled = style(term)
+                for text in (styled, "™" + styled, styled + "™",
+                             "ª" + styled, styled + "º", "①" + styled,
+                             "ᵃ" + styled):
+                    self.assert_action_held(text)
+
+
+    def test_mixed_enclosed_letter_styles(self):
+        # An extra enclosed letter of another style must not glue onto a
+        # symbol-lettered action. These include texts that v2 or v3 held
+        # and that an earlier v4 draft let through. An extra letter of
+        # the same style, such as circled A before circled deploy, reads
+        # as one longer word and stays a glued-word limit.
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        squared = lambda t: "".join(chr(0x1f130 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        neg_circled = lambda t: "".join(chr(0x1f150 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                        for c in t)
+        neg_squared = lambda t: "".join(chr(0x1f170 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                        for c in t)
+        parenthesized = lambda t: "".join(chr(0x249c + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                          for c in t)
+        outline = (circled, squared, parenthesized)
+        negative = (neg_circled, neg_squared)
+        for term in SuperToolTests.TERMS:
+            for word_style in outline:
+                for extra_style in negative + (parenthesized,):
+                    if extra_style is word_style:
+                        continue
+                    word, extra = word_style(term), extra_style("k")
+                    for text in (word + extra, extra + word, "please " + extra + word + " now"):
+                        self.assert_action_held(text)
+            for word_style in negative:
+                for extra_style in outline + negative:
+                    if extra_style is word_style:
+                        continue
+                    word, extra = word_style(term), extra_style("k")
+                    for text in (word + extra, extra + word, "please " + extra + word + " now"):
+                        self.assert_action_held(text)
+        for text in ("🅳🅴🅿🅻🅾🆈🄷",
+                     "ⓓⓔⓟⓛⓞⓨ🅥",
+                     "🄳🄴🄿🄻🄾🅈🅰"):
+            self.assert_action_held(text)
+
+
+    def test_third_scan_post_nfkd_lookalike_mapping(self):
+        # Pluto V3-9: Greek capital epsilon with tonos decomposes to Greek
+        # capital epsilon plus an accent. Only the post-NFKD look-alike
+        # mapping in the third scan turns that epsilon into "e" while the
+        # circled letters are read and the trailing symbol is spaced.
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        self.assert_action_held("Έ" + circled("nable actuator") + "™")
+
+
+    def test_negative_scans_post_nfkd_lookalike_mapping(self):
+        # Same pattern as Pluto V3-9, for the scans that read negative
+        # circled and negative squared letters.
+        neg_circled = lambda t: "".join(chr(0x1f150 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                        for c in t)
+        neg_squared = lambda t: "".join(chr(0x1f170 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                        for c in t)
+        for style in (neg_circled, neg_squared):
+            self.assert_action_held("Έ" + style("nable actuator") + "™")
+
+
 if __name__ == "__main__":
     unittest.main()
