@@ -130,7 +130,7 @@ _JOB_KEYS = frozenset(("runs-on", "timeout-minutes", "steps"))
 _ON_BLOCK_SHA256 = "9066fe7aa6cfce4c7493fcc52eb7810fb5a3ab22ea184cd4e72c1766ca77e549"
 _PERMISSIONS_BLOCK = "permissions:\n  contents: read"
 _GUARD_DEX_JOB_START = "  guard-dex:\n"
-_GUARD_DEX_JOB_SHA256 = "4439dba7ee2ddc5f01ff5a97bc94ed9ad0fc814d43a425856d4700a89e7efc83"   # the guard-dex job text, from its comment to the end of the file
+_GUARD_DEX_JOB_SHA256 = "436e4d957ce51ea3734c17f63d531be83ba90c02e64b8a84df02418440ccbdae"   # the guard-dex job text, from its comment to the end of the file
 _ALLOWED_ENV = frozenset(("SHARED_GUARD_NONCE", "SOURCE_SHA"))
 _GRADLE_TASK = re.compile(r"^:app:[A-Za-z]+$")
 
