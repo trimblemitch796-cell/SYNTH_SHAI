@@ -4,6 +4,7 @@ Deterministic document helper; NOT an AI model, web service, safety certificatio
 or autonomous executor. Never runs generated code or takes external actions.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 from enum import Enum
 import re
 import unicodedata
@@ -69,6 +70,7 @@ _LIGATURE_LETTERS = frozenset(
 )
 
 
+@lru_cache(maxsize=None)
 def _is_compat_symbol(char):
     # A non-letter, non-digit symbol or number (™, ①, ², ℠) whose NFKD
     # expansion contains letters or digits. Left as-is, that expansion
@@ -85,6 +87,7 @@ def _is_compat_symbol(char):
     return any(part.isalnum() for part in unicodedata.normalize("NFKD", char))
 
 
+@lru_cache(maxsize=None)
 def _is_enclosed_symbol_letter(char):
     # Only enclosed symbol letters (circled ⓓ, squared 🄳, negative
     # circled 🅓, negative squared 🅳) are read as letters by the third
@@ -100,6 +103,7 @@ def _is_enclosed_symbol_letter(char):
     return unicodedata.decomposition(char).split(" ")[0] in ("<circle>", "<square>")
 
 
+@lru_cache(maxsize=None)
 def _parenthesized_letter(char):
     # Parenthesized Latin small and capital letters (capitals U+1F110-U+1F129; small ⒜-⒵, ⒟ = (d)) decompose
     # to "(", the letter and ")", so every scan spaces them. The third
@@ -112,6 +116,7 @@ def _parenthesized_letter(char):
     return None
 
 
+@lru_cache(maxsize=None)
 def _is_raised_or_lowered_letter(char):
     # Superscript and subscript letters (ᵃ, ⁿ, ₐ) are letters, so no
     # scan spaces them, yet they decompose to plain letters and glue
@@ -119,7 +124,30 @@ def _is_raised_or_lowered_letter(char):
     return unicodedata.decomposition(char).startswith(("<super>", "<sub>"))
 
 
-def _enclosed_class(char):
+def _stands_for_one_latin_letter(char):
+    decomposed = unicodedata.normalize("NFKD", char)
+    return len(decomposed) == 1 and decomposed.isascii() and decomposed.isalpha()
+
+
+@lru_cache(maxsize=None)
+def _is_letter_symbol(char):
+    # Roman numerals (ⅾ, ⅹ), ordinal indicators (ª, º) and superscript
+    # or subscript letters (ʸ, ₙ) can stand for one Latin letter inside
+    # a word, or sit beside a word as a boundary. The enclosed-letter
+    # scans try both readings. Ligatures that expand to two or more
+    # letters are not included.
+    if _enclosed_class_without_letter_symbol(char) is not None:
+        return False
+    if char in _LIGATURE_LETTERS:
+        return False
+    if not _stands_for_one_latin_letter(char):
+        return False
+    return (_is_compat_symbol(char) or _is_raised_or_lowered_letter(char)
+            or char in _ORDINAL_INDICATORS)
+
+
+@lru_cache(maxsize=None)
+def _enclosed_class_without_letter_symbol(char):
     cp = ord(char)
     if 0x1f150 <= cp <= 0x1f169:
         return "negative_circled"
@@ -132,13 +160,23 @@ def _enclosed_class(char):
     return None
 
 
+@lru_cache(maxsize=None)
+def _enclosed_class(char):
+    cls = _enclosed_class_without_letter_symbol(char)
+    if cls is not None:
+        return cls
+    if _is_letter_symbol(char):
+        if char in _ORDINAL_INDICATORS:
+            return "ordinal"
+        if unicodedata.decomposition(char).startswith("<compat>"):
+            return "roman"
+        return "raised"
+    return None
+
+
 # Each entry is the set of enclosed classes treated as boundaries.
 # The empty set reads every enclosed class as its letter.
-_ENCLOSED_CLASSES = ("outline", "negative_circled", "negative_squared", "parenthesized")
-_ENCLOSED_INTERPRETATIONS = tuple(
-    frozenset(c for i, c in enumerate(_ENCLOSED_CLASSES) if mask >> i & 1)
-    for mask in range(1 << len(_ENCLOSED_CLASSES))
-)
+_ENCLOSED_CLASSES = ("outline", "negative_circled", "negative_squared", "parenthesized", "ordinal", "roman", "raised")
 
 
 def _enclosed_view(char, boundary):
@@ -146,6 +184,8 @@ def _enclosed_view(char, boundary):
     if cls is not None:
         if cls in boundary:
             return " "
+        if cls in ("ordinal", "roman", "raised"):
+            return char
         letter = _parenthesized_letter(char)
         if letter:
             return letter
@@ -212,13 +252,25 @@ def _contains_action(text):
     # it as a boundary). Each enclosed class is tried both ways, and the
     # request holds if any interpretation matches. Classes: outline
     # letters (circled and squared), negative circled, negative squared,
-    # and parenthesized (small and capital). Fullwidth letters are
-    # letters already. In every interpretation, other compatibility
-    # symbols (™, ①, ², ℠, № and similar), the ordinal indicators,
-    # superscript and subscript letters, and multi-letter ligatures are
-    # spaced.
-    for boundary in _ENCLOSED_INTERPRETATIONS:
+    # and parenthesized (small and capital), plus ordinal indicators,
+    # one-letter Roman numerals, and superscript or subscript letters.
+    # Those three are separate classes so one can be a boundary while
+    # another is a letter. Only classes that appear are combined.
+    # Fullwidth letters are letters already. Other compatibility symbols
+    # and multi-letter ligatures are spaced.
+    present = tuple(cls for cls in _ENCLOSED_CLASSES if any(_enclosed_class(c) == cls for c in text))
+    if not present:
+        return False
+    interpretations = tuple(
+        frozenset(c for i, c in enumerate(present) if mask >> i & 1)
+        for mask in range(1 << len(present))
+    )
+    seen = set()
+    for boundary in interpretations:
         enclosed = "".join(_enclosed_view(c, boundary) for c in text)
+        if enclosed in seen:
+            continue
+        seen.add(enclosed)
         if enclosed == text or enclosed == spaced:
             continue
         normal = unicodedata.normalize("NFKD", enclosed.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))

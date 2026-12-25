@@ -836,6 +836,31 @@ class HardeningTests(unittest.TestCase):
                 with self.subTest(mode=mode, text=text):
                     self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
 
+    def test_v6_roman_ordinal_or_superscript_inside_word(self):
+        # Claude F1: a Roman numeral, ordinal indicator or superscript
+        # letter inside a word, plus one symbol, held in v3 and returned
+        # HUMAN_REVIEW in v4 and v5.
+        for text in ("™ⅾeploy", "™eⅹecute", "™ⓓⓔⓟⓛⓞʸ"):
+            self.assert_action_held(text)
+        # An ordinal indicator beside the word and a subscript inside it
+        # need different readings.
+        self.assert_action_held("ª🅴🆇🅴🅲ᵤ🆃🅴")
+        self.assert_action_held("ª🆃🆁🅰🅽🆂🅵🅴🆁 🅼🅾ₙ🅴🆈")
+
+    def test_v6_mixed_negative_and_squared_pins(self):
+        # Hope M16 and M25.
+        for text in ("🄴🆇🄴🅲🅤🅃🄔",
+                     "ⓣ🅁ⓐ🅝🄢ⓕ🅴🅁 🅼🅞⒩ⓔⓨ",
+                     "ｅｘ⒠⒞⒰⒯⒠"):
+            self.assert_action_held(text)
+
+    def test_v6_circled_letter_glued_to_parenthesized_action(self):
+        # Newly held from v5: a circled letter glued to a parenthesized action.
+        self.assert_action_held("⒟⒠⒫⒧⒪⒴ⓚ")
+
+    def test_v6_degree_sign_replacing_a_letter_is_a_known_limit(self):
+        self.assertEqual(run("CHECK", "dep°oy").status, "HUMAN_REVIEW")
+
 
 if __name__ == "__main__":
     unittest.main()
