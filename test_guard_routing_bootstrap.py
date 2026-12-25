@@ -613,6 +613,27 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("uses reflection (DexClassLoader)" in x for x in found), found)
 
 
+    def test_fold_details_plus_assign_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, old + ";details+=response", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("compound-assigns details inside result.fold" in x for x in found), found)
+
+    def test_fold_stage_plus_assign_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken.";stage="Reply held — nothing spoken"'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, old + ";stage.plusAssign(response)", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("compound-assigns stage inside result.fold" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 

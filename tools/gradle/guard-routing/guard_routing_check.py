@@ -596,6 +596,11 @@ def _fold_sink_problems(text, lexer):
         if n in ("details", "stage", "callbacks") and i + 1 < len(body) and body[i + 1] == "=":
             if i + 2 >= len(body) or not is_string(body[i + 2]):
                 problems.append("MainActivity.kt assigns %s inside result.fold from something other than a string literal" % n)
+        # Pluto v9: details += raw, and plusAssign, are not the '=' form above.
+        if n in ("details", "stage", "callbacks") and i + 2 < len(body) and body[i + 1] in ("+", "-", "*", "/", "%") and body[i + 2] == "=":
+            problems.append("MainActivity.kt compound-assigns %s inside result.fold" % n)
+        if n in ("details", "stage", "callbacks") and i + 2 < len(body) and body[i + 1] == "." and body[i + 2] in ("plusAssign", "minusAssign", "timesAssign", "divAssign", "remAssign"):
+            problems.append("MainActivity.kt compound-assigns %s inside result.fold" % n)
         if n == "error" and i and body[i - 1] == "." and i + 1 < len(body) and body[i + 1] == "(":
             if i + 4 >= len(body) or body[i + 3] != ",":
                 problems.append("MainActivity.kt calls loop.error inside result.fold without a pinned message")
