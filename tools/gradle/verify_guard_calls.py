@@ -24,10 +24,10 @@ MAIN = "Lorg/tuuwanasavi/synthshai/MainActivity;"
 MAIN_PREFIX = "Lorg/tuuwanasavi/synthshai/MainActivity"
 REAL = "Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:"
 EXPECTED = 3
-DALVIK_INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.<init>:[^\s]+)")
-INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.([\w$]+):([^\s]+))")
-SUPER = re.compile(r"Superclass\s+:\s+'([^']+)'")
-CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
+DALVIK_INVOKE = re.compile(r"^(?:\s*[0-9a-f]+:\s+(?:[0-9a-f]{4}\s+)+\|[0-9a-f]+:\s+|\s*)invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.<init>:[^\s]+)")
+INVOKE = re.compile(r"^(?:\s*[0-9a-f]+:\s+(?:[0-9a-f]{4}\s+)+\|[0-9a-f]+:\s+|\s*)invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.([\w$]+):([^\s]+))")
+SUPER = re.compile(r"^\s*Superclass\s+:\s+'([^']+)'\s*$")
+CLASS = re.compile(r"^\s*Class descriptor\s+:\s+'([^']+)'\s*$")
 
 
 
@@ -213,6 +213,7 @@ def reflection_problems(text):
         while owner.startswith("["):
             owner = owner[1:]
         method = rest.split(":", 1)[0]
+        # R37: a method named loadClass, findClass or defineClass is flagged even when the owner is not a ClassLoader.
         loader = (owner.endswith("ClassLoader;") and method == "<init>") or method in ("loadClass", "findClass", "defineClass")
         class_lookup = owner == "Ljava/lang/Class;" and method in CLASS_REFLECT_METHODS
         if (
@@ -251,6 +252,9 @@ def generation_result_problems(text):
         if "decodeToString:" not in line or "invoke-" not in line:
             continue
         decodes += 1
+        inv = INVOKE.search(line)
+        if not inv or inv.group(1) != "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
+            problems.append("decodeToString is not Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;")
         seen_move = False
         saw_decide = False
         ok = False
@@ -326,7 +330,8 @@ def same_lambda_problems(text):
         slot = hits.setdefault(key, set())
         if "LocalEngine;.generate:" in line:
             slot.add("generate")
-        if "decodeToString:" in line:
+        inv = INVOKE.search(line)
+        if inv and inv.group(1) == "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
             slot.add("decode")
         if "ReplyGate;.decide:" in line:
             slot.add("decide")

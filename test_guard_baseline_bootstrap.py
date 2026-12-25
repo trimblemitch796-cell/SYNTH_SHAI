@@ -81,6 +81,19 @@ class GuardBaselineBootstrapTest(unittest.TestCase):
             self.assertTrue(src.is_file(), rel)
             self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), digest, rel)
 
+
+    def test_loaddiagnostics_header_change_fails(self):
+        p = self.pr / "android-voice-research/app/src/main/cpp/LoadDiagnostics.h"
+        p.write_text(p.read_text(encoding="utf-8") + "\n// changed\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(any("LoadDiagnostics.h" in x for x in self.check()), self.check())
+
+    def test_modelfilepreflight_header_change_fails(self):
+        p = self.pr / "android-voice-research/app/src/main/cpp/ModelFilePreflight.h"
+        p.write_text(p.read_text(encoding="utf-8") + "\n// changed\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(any("ModelFilePreflight.h" in x for x in self.check()), self.check())
+
     def test_clean_pr_passes(self):
         self.assertEqual(self.check(), [])
 

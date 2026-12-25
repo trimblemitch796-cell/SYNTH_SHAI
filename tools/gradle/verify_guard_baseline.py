@@ -38,6 +38,8 @@ REQUIRED = (
     "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt",
     "android-voice-research/app/src/main/cpp/chat.cpp",
     "android-voice-research/app/src/main/cpp/CMakeLists.txt",
+    "android-voice-research/app/src/main/cpp/LoadDiagnostics.h",
+    "android-voice-research/app/src/main/cpp/ModelFilePreflight.h",
 )
 
 

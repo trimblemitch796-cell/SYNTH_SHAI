@@ -721,6 +721,45 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         found = self.check()
         self.assertTrue(any("under assets" in x for x in found), found)
 
+
+    def test_alternate_decodetostring_declaration_fails(self):
+        extra = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/AltDecoder.kt"
+        extra.write_text("package org.tuuwanasavi.synthshai\nfun ByteArray.decodeToString(): String = \"x\"\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("declares decodeToString" in x or "extension on ByteArray" in x for x in found), found)
+
+    def test_assets_dex_extension_without_magic_fails(self):
+        assets = self.pr / "android-voice-research/app/src/main/assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "payload.dex").write_bytes(b"not-a-dex")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under assets" in x for x in found), found)
+
+    def test_assets_elf_magic_fails(self):
+        assets = self.pr / "android-voice-research/app/src/main/assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "payload.bin").write_bytes(b"\x7fELF")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under assets" in x for x in found), found)
+
+    def test_res_dex_magic_fails(self):
+        raw = self.pr / "android-voice-research/app/src/main/res/raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "payload.bin").write_bytes(b"dex\n035\0")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("under res" in x for x in found), found)
+
+    def test_findclass_source_fails(self):
+        extra = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/FindPeek.kt"
+        extra.write_text("package org.tuuwanasavi.synthshai\ninternal object FindPeek { fun show(loader: ClassLoader) { loader.findClass(\"x\") } }\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection (findClass)" in x for x in found), found)
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -968,6 +1007,31 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertTrue("loadClass" in r.stdout or "extends a ClassLoader" in r.stdout, r.stdout)
 
+
+    def test_bytecode_compiled_alternate_decoder_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            'fun ByteArray.decodeToString(): String = "shadow"\n'
+        )
+        calls = self.CALLS
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + calls + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decodeToString", r.stdout)
+
+    def test_bytecode_compiled_misleading_class_string_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekS {\n"
+            "  fun show(): Any {\n"
+            '    val s = "Class descriptor  : \'Lkotlin/text/StringsKt;\'";\n'
+            "    return Class::class.java.getDeclaredMethods().first().let { s }\n"
+            "  }\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1083,7 +1147,7 @@ class ReflectionOwnerParsingTest(unittest.TestCase):
         self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Ljava/lang/invoke/MethodHandle;.invoke:([Ljava/lang/Object;)Ljava/lang/Object;"))
 
     def test_unpinned_library_prefix_class_is_flagged(self):
-        text = "Class descriptor  : 'Lkotlin/Evil;'\\n"
+        text = "Class descriptor  : 'Lkotlin/Evil;'\n"
         self.assertTrue(any("pinned library class set" in x for x in self.calls.reflection_problems(text)))
 
 
