@@ -663,6 +663,24 @@ def _model_access_problems(root, voice):
                 problems.append("MainActivity.kt names LocalEngine %d time(s), expected exactly 1" % len(re.findall(r"\bLocalEngine\b", text)))
             if len(re.findall(r"\bwithVerifiedModel\b", text)) != 1:
                 problems.append("MainActivity.kt names withVerifiedModel %d time(s), expected exactly 1" % len(re.findall(r"\bwithVerifiedModel\b", text)))
+    # Muskegon R5: reflection can reach LocalEngine.generate without naming LocalEngine.
+    reflect = re.compile(r"\b(?:loadClass|forName|getMethod|getDeclaredMethod|declaredMethods|getMethods|getField|getDeclaredField|declaredFields|MethodHandles?|findStatic|findVirtual)\b")
+    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
+        rel = p.relative_to(root).as_posix()
+        try:
+            code = _lexer().code_only(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            problems.append("cannot lex %s: %s: %s" % (rel, type(exc).__name__, exc))
+            continue
+        hit = reflect.search(code)
+        if hit:
+            problems.append("%s uses reflection (%s)" % (rel, hit.group(0)))
+        if "java.lang.reflect" in code or "kotlin.reflect" in code:
+            problems.append("%s imports or names a reflection package" % rel)
+        if re.search(r"\bSystem\s*\.\s*load\s*\(", code):
+            problems.append("%s calls System.load" % rel)
+        if re.search(r"\bRuntime\b", code) and re.search(r"\bload(?:Library)?\s*\(", code):
+            problems.append("%s loads a native library through Runtime" % rel)
     cpp = voice / "app/src/main/cpp"
     allowed = {"CMakeLists.txt", "LoadDiagnostics.h", "ModelFilePreflight.h", "chat.cpp"}
     if cpp.is_dir():

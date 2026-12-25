@@ -124,6 +124,44 @@ def problems_from_dump(text):
 
 
 
+APP_PACKAGE = "Lorg/tuuwanasavi/synthshai/"
+REFLECT_TARGETS = (
+    "Ljava/lang/reflect/Method;.invoke:",
+    "Ljava/lang/Class;.forName:",
+    "Ljava/lang/ClassLoader;.loadClass:",
+    "Ljava/lang/reflect/Field;.get:",
+    "Ljava/lang/System;.load:",
+    "Ljava/lang/Runtime;.loadLibrary:",
+    "Ljava/lang/Runtime;.load:",
+)
+
+
+def reflection_problems(text):
+    """Muskegon R5: app classes must not reach the model through reflection or a second native load.
+
+    The honest APK has no such invoke in Lorg/tuuwanasavi/synthshai/. System.loadLibrary is
+    allowed only inside LocalEngine, which loads shai_local.
+    """
+    current = None
+    problems = []
+    for line in text.splitlines():
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if current is None or not current.startswith(APP_PACKAGE):
+            continue
+        inv = INVOKE.search(line)
+        if not inv:
+            continue
+        target = inv.group(1)
+        if any(item in target for item in REFLECT_TARGETS) or target.startswith("Ljava/lang/invoke/MethodHandle"):
+            problems.append("%s uses reflection or a native load: %s" % (current, target))
+        elif "Ljava/lang/System;.loadLibrary:" in target and current != "Lorg/tuuwanasavi/synthshai/LocalEngine;":
+            problems.append("%s calls System.loadLibrary outside LocalEngine" % current)
+    return problems
+
+
 def generation_result_problems(text):
     """The decoded model output must be returned straight to ReplyGate.decide.
 
@@ -327,6 +365,7 @@ def main(argv=None):
         found.extend(native_generate_problems(text))
         found.extend(same_lambda_problems(text))
         found.extend(guarded_ctor_problems(text))
+        found.extend(reflection_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
         return 1

@@ -558,6 +558,29 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
 
 
 
+    def test_t10_reflection_peek_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Peek2.kt"
+        peek.write_text(
+            "package org.tuuwanasavi.synthshai\n"
+            "private const val ENGINE = \"org.tuuwanasavi.synthshai.Local\" + \"Engine\"\n"
+            "internal object Peek2 {\n"
+            "  fun show(loader: ClassLoader) {\n"
+            "    val cls = loader.loadClass(ENGINE)\n"
+            "    val instance = cls.getField(\"INSTANCE\").get(null)\n"
+            "    val method = cls.declaredMethods.first { it.name.startsWith(\"gen\") }\n"
+            "    method.invoke(instance)\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection" in x for x in found), found)
+
+    def test_honest_voice_sources_have_no_reflection_problem(self):
+        found = self.check()
+        self.assertFalse(any("reflection" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -665,6 +688,23 @@ class BytecodeRoutingTest(unittest.TestCase):
                        "\n  fun extra(text: String) { ReplyGate.decide(text) { it } }\n}\n")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertTrue("decide" in r.stdout, r.stdout)
+
+
+    def test_bytecode_t10_reflection_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object Peek2 {\n"
+            "  fun show(loader: ClassLoader): Any? {\n"
+            "    val cls = loader.loadClass(\"org.tuuwanasavi.synthshai.LocalEngine\")\n"
+            "    val instance = cls.getField(\"INSTANCE\").get(null)\n"
+            "    val method = cls.declaredMethods.first()\n"
+            "    return method.invoke(instance)\n"
+            "  }\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("uses reflection or a native load", r.stdout)
 
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
