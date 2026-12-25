@@ -698,6 +698,37 @@ def _model_access_problems(root, voice):
     return problems
 
 
+def _panel_binding_problems(root, voice):
+    """Hope: a local ReplyPanel can shadow the activity panel and hide the reply.
+
+    The only ReplyPanel construction is the honest MainActivity declaration
+    private val panel = ReplyPanel(). Any other ReplyPanel( or local val/var panel fails.
+    """
+    problems = []
+    src = voice / "app/src/main"
+    honest = 0
+    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
+        rel = p.relative_to(root).as_posix()
+        try:
+            names = _names(_tokens(p.read_text(encoding="utf-8"), _lexer()))
+        except Exception as exc:
+            problems.append("cannot lex %s: %s: %s" % (rel, type(exc).__name__, exc))
+            continue
+        for i, n in enumerate(names):
+            if n == "ReplyPanel" and i + 1 < len(names) and names[i + 1] == "(":
+                if p.name == "MainActivity.kt" and i >= 3 and i >= 4 and names[i - 4:i] == ["private", "val", "panel", "="]:
+                    honest += 1
+                    continue
+                problems.append("%s constructs ReplyPanel outside the honest panel declaration" % rel)
+            if n in ("val", "var") and i + 1 < len(names) and names[i + 1] == "panel":
+                if p.name == "MainActivity.kt" and i > 0 and names[i - 1] == "private" and i + 3 < len(names) and names[i + 2] == "=" and names[i + 3] == "ReplyPanel":
+                    continue
+                problems.append("%s binds a local panel" % rel)
+    if honest != 1:
+        problems.append("MainActivity.kt declares the honest panel %d time(s), expected exactly 1" % honest)
+    return problems
+
+
 def _all_details_problems(text, lexer):
     """Every details assignment in MainActivity is a string literal or the microphone message parameter."""
     problems = []
@@ -739,6 +770,7 @@ def routing_problems(root=ROOT):
         problems.extend(_lookalike_and_inline_problems(gate_path.read_text(encoding="utf-8"), "ReplyGate.kt", lexer))
         problems.extend(_module_problems(root, voice))
         problems.extend(_panel_overload_problems(root))
+        problems.extend(_panel_binding_problems(root, voice))
         problems.extend(_model_access_problems(root, voice))
         problems.extend(_all_details_problems(main_path.read_text(encoding="utf-8"), lexer))
         if _OUTPUTGUARD_DECL.search(gate):

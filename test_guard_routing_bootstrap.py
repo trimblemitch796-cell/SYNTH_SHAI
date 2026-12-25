@@ -634,6 +634,17 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("compound-assigns stage inside result.fold" in x for x in found), found)
 
 
+    def test_row67_local_replypanel_shadow_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = "panel.unreviewed(gate.display)"
+        self.assertEqual(t.count(old), 1)
+        p.write_text(t.replace(old, "run{val panel=ReplyPanel();panel.unreviewed(gate.display)}", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("constructs ReplyPanel outside the honest panel declaration" in x or "binds a local panel" in x for x in found), found)
+
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
