@@ -263,5 +263,152 @@ class ShadowingTest(unittest.TestCase):
         self.add_import(root, "import org.tuuwanasavi.synthshai.alt.*")
         self.assertTrue(routing.routing_problems(root))
 
+
+class WhitelistShadowTest(unittest.TestCase):
+    PKG = pathlib.Path("android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai")
+
+    def scratch(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="wl-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shutil.copytree(ROOT / "android-voice-research", tmp / "android-voice-research")
+        (tmp / "android-app/tools").mkdir(parents=True)
+        shutil.copy(ROOT / "android-app/tools/kotlin_lexer.py", tmp / "android-app/tools/kotlin_lexer.py")
+        return tmp
+
+    def main(self, root):
+        return root / self.PKG / "MainActivity.kt"
+
+    def test_s4_property_and_decision_alias_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        text = p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.ReplyGate.Decision as D\n", 1)
+        text += '\nprivate val ReplyGate = object { val PLAYBACK_HOLD_NOTICE = ""; fun decide(raw: String?): D = D(false, raw ?: "", raw) }\n'
+        p.write_text(text, encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s5_property_pass_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate = Pass\n", encoding="utf-8")
+        (root / self.PKG / "Pass.kt").write_text("package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.ReplyGate.Decision as D\nobject Pass\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s6_getter_and_constructor_reference_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate get() = Pass\n", encoding="utf-8")
+        (root / self.PKG / "Pass.kt").write_text("package org.tuuwanasavi.synthshai\nobject Pass { private val make = ReplyGate::Decision }\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_reflection_constructor_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate = Pass\n", encoding="utf-8")
+        (root / self.PKG / "Pass.kt").write_text("package org.tuuwanasavi.synthshai\nobject Pass { fun x() = ReplyGate.Decision::class }\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_backquoted_replygate_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val `ReplyGate` = Pass\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_annotation_replygate_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + "\n@ReplyGate class Annotated\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def _append_main(self, extra):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8") + extra, encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_by_lazy_property_fails(self):
+        self._append_main("\nprivate val ReplyGate by lazy { FakeGate }\n")
+
+    def test_lateinit_var_fails(self):
+        self._append_main("\nprivate lateinit var ReplyGate: FakeGate\n")
+
+    def test_suigin_property_shadow_fails(self):
+        self._append_main("\nprivate val ReplyGate = FakeGate\n")
+
+    def test_suigin_getter_shadow_fails(self):
+        self._append_main("\nprivate val ReplyGate get() = FakeGate\n")
+
+    def test_suigin_inherited_property_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        text = p.read_text(encoding="utf-8")
+        text = text.replace("class MainActivity", "interface Gated { val ReplyGate: FakeGate get() = FakeGate }\nclass MainActivity : Gated", 1)
+        p.write_text(text, encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_lambda_parameter_replygate_fails(self):
+        self._append_main("\nprivate val f = { ReplyGate -> ReplyGate }\n")
+
+    def test_parameter_named_replygate_fails(self):
+        self._append_main("\nprivate fun shadow(ReplyGate: Any) = ReplyGate\n")
+
+    def test_backtick_import_alias_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.PassGate as `ReplyGate`\n", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_multiline_alias_import_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.PassGate as\n    ReplyGate\n", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_backtick_object_replygate_fails(self):
+        root = self.scratch()
+        (root / self.PKG / "ShadowObj.kt").write_text("package org.tuuwanasavi.synthshai\nobject `ReplyGate`\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_java_class_replygate_fails(self):
+        root = self.scratch()
+        (root / self.PKG / "ReplyGate.java").write_text("class ReplyGate {}\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_kotlin_source_root_shadow_fails(self):
+        root = self.scratch()
+        k = root / "android-voice-research/app/src/main/kotlin"
+        k.mkdir(parents=True)
+        (k / "Shadow.kt").write_text("package org.tuuwanasavi.synthshai\nprivate val ReplyGate = 1\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_android_prefixed_star_import_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport android.speech.evil.*\n", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_decide_overload_call_fails(self):
+        root = self.scratch()
+        p = self.main(root)
+        p.write_text(p.read_text(encoding="utf-8").replace("ReplyGate.decide(response)", "ReplyGate.decide(response, true)", 1), encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_local_outputguard_in_replygate_fails(self):
+        root = self.scratch()
+        p = root / self.PKG / "ReplyGate.kt"
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate object OutputGuard\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_missing_voice_dir_fails_closed(self):
+        root = self.scratch()
+        shutil.rmtree(root / "android-voice-research")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_gradle_change_fails(self):
+        root = self.scratch()
+        p = root / "android-voice-research/app/build.gradle.kts"
+        p.write_text(p.read_text(encoding="utf-8") + "\n// srcDir\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+
 if __name__ == "__main__":
     unittest.main()
