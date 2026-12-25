@@ -57,12 +57,12 @@ class ApkMagicScan(unittest.TestCase):
         self.assertEqual(found, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IgnoredLocalProperties(unittest.TestCase):
     def test_routing_and_baseline_define_ignored_check(self):
         base = load("vgb_v18", "tools/gradle/verify_guard_baseline.py")
         self.assertTrue(hasattr(vgr, "_ignored_voice_problems"))
         self.assertTrue(hasattr(base, "_ignored_voice_problems"))
+
+
+if __name__ == "__main__":
+    unittest.main()
