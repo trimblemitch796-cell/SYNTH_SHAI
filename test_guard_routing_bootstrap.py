@@ -775,6 +775,14 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("uses reflection or a native load", r.stdout)
 
+    def test_bytecode_guarded_text_outside_replygate_fails(self):
+        r = self.build(
+            "package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS +
+            "\n  fun forged() { val forged = ReplyGate.GuardedText(\"raw\") }\n}\n"
+        )
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("GuardedText is constructed outside ReplyGate", r.stdout)
+
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
