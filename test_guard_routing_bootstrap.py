@@ -35,6 +35,15 @@ def commit(repo):
         "commit", "-qm", "scratch")
 
 
+def pinned_dexdump_available():
+    """True when the trusted verifier can resolve the pinned dexdump from ANDROID_HOME or ANDROID_SDK_ROOT."""
+    spec = importlib.util.spec_from_file_location("guard_calls_pin", ROOT / "tools/gradle/verify_guard_calls.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    path, err = module.trusted_dexdump()
+    return err is None and path is not None
+
+
 class TrustedRoutingBootstrapTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="g1boot-"))
@@ -383,6 +392,8 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
 
 
     def test_fake_dexdump_argument_is_ignored(self):
+        if not pinned_dexdump_available():
+            self.skipTest("no pinned dexdump is available from ANDROID_HOME or ANDROID_SDK_ROOT")
         apk = pathlib.Path("/tmp/pr190-v6b/android-voice-research/app/build/outputs/apk/debug/app-debug.apk")
         if not apk.is_file():
             apk = pathlib.Path("/tmp/v6c/app.apk")
@@ -690,6 +701,17 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertTrue(any("under jniLibs" in x for x in found), found)
 
 
+
+    def test_t12_backtick_getdeclaredmethods_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Peek3.kt"
+        peek.write_text(
+            "package org.tuuwanasavi.synthshai\n"
+            "internal object Peek3 { fun show(): Any = \"\".javaClass.javaClass.`getDeclaredMethods`() }\n",
+            encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses reflection (getDeclaredMethods)" in x for x in found), found)
+
 class BytecodeRoutingTest(unittest.TestCase):
     """Compile 水銀's property shadows and check the trusted bytecode verifier."""
 
@@ -701,6 +723,8 @@ class BytecodeRoutingTest(unittest.TestCase):
     def setUp(self):
         if not (self.KOTLINC.is_file() and self.D8.is_file() and self.DEXDUMP.is_file()):
             self.skipTest("kotlinc, d8 or dexdump is not installed")
+        if not pinned_dexdump_available():
+            self.skipTest("no pinned dexdump is available from ANDROID_HOME or ANDROID_SDK_ROOT")
 
     def build(self, main_body, extra="", sinks=None):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="bc-"))
@@ -909,6 +933,8 @@ class RealVoiceApkBytecodeTest(unittest.TestCase):
     def test_honest_real_voice_apk_passes_bytecode_check(self):
         if not (self.KOTLINC.is_file() and self.D8.is_file() and self.DEXDUMP.is_file() and self.ANDROID.is_file()):
             self.skipTest("kotlinc, d8, dexdump or android.jar is not installed")
+        if not pinned_dexdump_available():
+            self.skipTest("no pinned dexdump is available from ANDROID_HOME or ANDROID_SDK_ROOT")
         voice = FIXTURES / "android-voice-research/app/src/main/java"
         guards = ROOT / "android-app/app/src/main/java/org/tuuwanasavi/synthshai"
         if not voice.is_dir() or not (guards / "OutputGuard.kt").is_file():
