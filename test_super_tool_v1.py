@@ -846,6 +846,19 @@ class HardeningTests(unittest.TestCase):
         # need different readings.
         self.assert_action_held("ª🅴🆇🅴🅲ᵤ🆃🅴")
         self.assert_action_held("ª🆃🆁🅰🅽🆂🅵🅴🆁 🅼🅾ₙ🅴🆈")
+        # Jupiter N1 / Pluto M02: dropping the ordinal class passes the
+        # earlier tests but lets an ordinal indicator inside a word through.
+        for text in ("™enªble actuator", "™send emªil", "deplºy™",
+                     "control rºbot™", "™depªloy", "exeºcute™"):
+            self.assert_action_held(text)
+        # Claude: catches a roman numeral merged into the raised class.
+        self.assert_action_held("ⅹdeplᵒy")
+        # Hope N4/N11: roman numeral merged into the raised class.
+        self.assert_action_held("Ⅰ🅓ᵉⓅ⒧Ⓞ🄨")
+        # Hope N5 / Pluto M08: ordinal indicator merged into the roman class.
+        self.assert_action_held("🄲🅾🄽ⓣⓡºⓛ Ⓡ🅞b🅾🄣Ⅰ")
+        # Hope M30: outline letters must include squared letters.
+        self.assert_action_held("ʸ🄳🄴🄿🄻🄾🅈")
 
     def test_v6_mixed_negative_and_squared_pins(self):
         # Hope M16 and M25.

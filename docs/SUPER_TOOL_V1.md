@@ -44,6 +44,11 @@ The tool holds requests that mention a blocked operational action: `execute`, `d
 - Words glued together with no separator, such as pleasedeploy.
 - An extra enclosed letter glued to a symbol-lettered action when every interpretation still reads the extra letter as part of the word, such as circled A before circled deploy, or an extra parenthesized or plain letter glued to a parenthesized action (`⒟⒠⒫⒧⒪⒴⒦`, `⒦⒟⒠⒫⒧⒪⒴`, `⒟⒠⒫⒧⒪⒴k`). Those parenthesized cases are also missed on main, v2 and v3. An extra circled letter glued to a parenthesized action, such as `⒟⒠⒫⒧⒪⒴ⓚ`, is newly held from v5.
 - Circled and squared letters are one outline class, so an extra outline letter glued to an outline action of the other outline style can still read as one longer word when no interpretation separates them.
+- Same-class conflicts, where one member of a class has to be read as a letter and another member of the same class has to be a boundary, such as `ªtrªnsfer money`, `ⅹeⅹecute`, `ᵃdepˡoy` and `ªⅾ⒠ⓟⅼºy`. No version from main through v6 held these.
+- A raised or lowered letter glued to another raised or lowered letter, such as `deploʸᵃ` and `ᵃⓓⓔⓟⓛⓞʸ`.
+- A character whose compatibility decomposition supplies more than one character of the action, such as `dep㎕oy` (`㎕` is `μl`) and `send e㎡ail` (`㎡` is `m2`). `trans℉er money` is not one of these misses: `℉` decomposes to `°F`, the degree sign is a separator, and spaces between letters are optional, so it holds.
+
+**Performance.** At 4,000 characters, the worst case measured for v6 was about 210–465 ms when all seven classes are present, depending on box load. Padding with U+FDFA was the slowest input tried; on a later run that padding took about 580 ms, while the all-seven-classes input without it stayed about 213 ms. The request length is bounded by `MAX_CHARS`, and the enclosed-letter scans try at most 128 views.
 
 ## Run
 ```sh
