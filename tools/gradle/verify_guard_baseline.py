@@ -118,12 +118,36 @@ def pr_blob(pr, rel):
     return blob.stdout, None
 
 
+
+# Hope v17 residual: gitignored untracked files, especially android-voice-research/local.properties,
+# are invisible to git status --porcelain. local.properties can set ndk.dir or cmake.dir.
+
+def _ignored_voice_problems(pr):
+    status = _git(pr, "status", "--porcelain", "--ignored", "--", "android-voice-research")
+    if status.returncode:
+        return ["cannot read ignored files under android-voice-research"]
+    problems = []
+    for raw in status.stdout.decode("utf-8", "replace").splitlines():
+        if not raw.startswith("!! "):
+            continue
+        rel = raw[3:].strip()
+        inner = rel[len("android-voice-research/"):] if rel.startswith("android-voice-research/") else rel
+        parts = [p for p in inner.split("/") if p]
+        if any(part in (".gradle", "build", ".cxx", ".kotlin") for part in parts):
+            continue
+        problems.append("ignored file under android-voice-research is not a build output: %s" % rel)
+    return problems
+
+
 def problems(pr, trusted):
     status = _git(pr, "status", "--porcelain")
     if status.returncode:
         return ["cannot read the PR working tree status"]
     if status.stdout.strip():
         return ["PR working tree has uncommitted changes; baseline reads HEAD only"]
+    ignored = _ignored_voice_problems(pr)
+    if ignored:
+        return ignored
     data, err = trusted_manifest(trusted)
     if err:
         return [err]

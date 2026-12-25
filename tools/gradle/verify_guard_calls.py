@@ -795,7 +795,10 @@ def native_lib_problems(apk):
         libs = [n for n in names if n.endswith(".so") or n.startswith("lib/")]
         payloads = []
         for n in names:
-            if not (n.startswith("assets/") or n.startswith("res/")):
+            parts = n.split("/")
+            if len(parts) == 3 and parts[0] == "lib" and parts[2] == "libshai_local.so":
+                continue
+            if re.fullmatch(r"classes\d*\.dex", n):
                 continue
             data = z.read(n)[:4]
             if data == b"\x7fELF" or data.startswith(b"dex\n") or data.startswith(b"PK\x03\x04"):
