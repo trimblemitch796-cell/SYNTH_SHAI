@@ -159,3 +159,6 @@ jobs:
 
       - name: Compare the APK's classes with the reference builds
         run: python3 trusted/tools/gradle/verify_guard_dex.py --pr pr --artifact apk
+
+      - name: Check the guard files against the protected baseline
+        run: python3 trusted/tools/gradle/verify_guard_baseline.py --pr pr --trusted trusted
