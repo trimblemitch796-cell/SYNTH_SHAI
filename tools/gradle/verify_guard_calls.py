@@ -70,6 +70,17 @@ def dexdump_text(apk, dexdump):
     return "\n".join(chunks)
 
 
+
+def dex_lines(text):
+    """Split dexdump output only on \n.
+
+    Python str.splitlines() also breaks on U+0085, U+2028 and U+2029, which dexdump
+    prints raw inside string constants and static values (Claude F1 on v13b).
+    """
+    lines = text.split("\n")
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def problems_from_dump(text):
     current = None
     real = 0
@@ -78,7 +89,7 @@ def problems_from_dump(text):
     other_generate = []
     verified = []
     seen_main = False
-    for line in text.splitlines():
+    for line in dex_lines(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
@@ -185,7 +196,7 @@ def reflection_problems(text):
         return ["pinned library class set is missing"]
     current = None
     problems = []
-    for line in text.splitlines():
+    for line in dex_lines(text):
         s = SUPER.search(line)
         if s and current is not None and current.startswith("Lorg/tuuwanasavi/") and s.group(1).endswith("ClassLoader;"):
             problems.append("%s extends a ClassLoader: %s" % (current, s.group(1)))
@@ -239,7 +250,7 @@ def generation_result_problems(text):
     .also { lastRaw = it } inserts a field write before the return.
     """
     current = None
-    lines = text.splitlines()
+    lines = dex_lines(text)
     problems = []
     decodes = 0
     for i, line in enumerate(lines):
@@ -286,13 +297,13 @@ def native_generate_problems(text):
     pending = None
     found = False
     native = False
-    for line in text.splitlines():
+    for line in dex_lines(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
             pending = None
             continue
-        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        nm = re.search(r"^\s*name\s+:\s+'([^']+)'\s*$", line)
         if nm:
             pending = nm.group(1)
             continue
@@ -312,13 +323,13 @@ def same_lambda_problems(text):
     current = None
     method = None
     hits = {}
-    for line in text.splitlines():
+    for line in dex_lines(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
             method = None
             continue
-        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        nm = re.search(r"^\s*name\s+:\s+'([^']+)'\s*$", line)
         if nm:
             method = nm.group(1)
             continue
@@ -346,7 +357,7 @@ def guarded_ctor_problems(text):
     """GuardedText may be constructed only inside ReplyGate."""
     current = None
     problems = []
-    for line in text.splitlines():
+    for line in dex_lines(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
@@ -377,17 +388,17 @@ def sink_type_problems(text):
     current = None
     pending = None
     found = {}
-    for line in text.splitlines():
+    for line in dex_lines(text):
         m = CLASS.search(line)
         if m:
             current = m.group(1)
             pending = None
             continue
-        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        nm = re.search(r"^\s*name\s+:\s+'([^']+)'\s*$", line)
         if nm:
             pending = nm.group(1)
             continue
-        tm = re.search(r"type\s+:\s+'([^']+)'", line)
+        tm = re.search(r"^\s*type\s+:\s+'([^']+)'\s*$", line)
         if tm and pending and current:
             key = (current, pending)
             if key in SINK_TYPES:

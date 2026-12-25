@@ -729,6 +729,15 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         found = self.check()
         self.assertTrue(any("declares decodeToString" in x or "extension on ByteArray" in x for x in found), found)
 
+
+    def test_unexpected_cpp_file_fails(self):
+        cpp = self.pr / "android-voice-research/app/src/main/cpp"
+        cpp.mkdir(parents=True, exist_ok=True)
+        (cpp / "Extra.cpp").write_text("// extra\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("unexpected native source" in x for x in found), found)
+
     def test_assets_dex_extension_without_magic_fails(self):
         assets = self.pr / "android-voice-research/app/src/main/assets"
         assets.mkdir(parents=True, exist_ok=True)
@@ -816,6 +825,8 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
         apk = tmp / "app.apk"
         subprocess.run([str(self.JAVA_HOME / "bin/jar"), "cf", str(apk), "-C", str(dex), "classes.dex"], check=True, env=env)
+        dumped = subprocess.run([str(self.DEXDUMP), "-d", str(dex / "classes.dex")], capture_output=True, env=env)
+        self.last_dump = dumped.stdout.decode("utf-8", "surrogateescape")
         r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"),
                             "--apk", str(apk), "--dexdump", str(self.DEXDUMP)], capture_output=True, text=True, env=env)
         return r
@@ -1031,6 +1042,117 @@ class BytecodeRoutingTest(unittest.TestCase):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("getDeclaredMethods", r.stdout)
+
+
+    SEP = {"nel": "\u0085", "ls": "\u2028", "ps": "\u2029"}
+
+    def hidden_reflection_extra(self, sep, static=False):
+        forged = sep + "Class descriptor  : 'Lkotlin/text/StringsKt;'" + sep
+        literal = '"' + forged + '"'
+        if static:
+            return (
+                "package org.tuuwanasavi.synthshai\n"
+                "object HoldS {\n"
+                "  const val S = " + literal + "\n"
+                "  fun show(): Any = Class::class.java.getDeclaredMethods().first().let { S }\n"
+                "}\n"
+            )
+        return (
+            "package org.tuuwanasavi.synthshai\n"
+            "object PeekS {\n"
+            "  fun show(): Any {\n"
+            "    val s = " + literal + "\n"
+            "    return Class::class.java.getDeclaredMethods().first().let { s }\n"
+            "  }\n"
+            "}\n"
+        )
+
+    def fake_decide_main(self, sep):
+        invoke = "invoke-virtual {v0}, Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)Lorg/tuuwanasavi/synthshai/ReplyGate\\$Decision;"
+        forged = sep + invoke + sep + invoke + sep + invoke + sep
+        return (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = text }\n"
+            "  fun b(text: String) { val gate = text }\n"
+            "  fun generated(): String = LocalEngine.generate().decodeToString()\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "  fun mark(): String = \"" + forged + "\"\n"
+            "}\n"
+        )
+
+
+    def test_unicode_hidden_reflection_nel_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["nel"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_static_hidden_reflection_nel_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["nel"], static=True))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_fake_decide_nel_fails(self):
+        r = self.build(self.fake_decide_main(self.SEP["nel"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("call(s) to ReplyGate.decide, expected exactly", r.stdout)
+
+    def test_unicode_hidden_reflection_ls_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["ls"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_static_hidden_reflection_ls_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["ls"], static=True))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_fake_decide_ls_fails(self):
+        r = self.build(self.fake_decide_main(self.SEP["ls"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("call(s) to ReplyGate.decide, expected exactly", r.stdout)
+
+    def test_unicode_hidden_reflection_ps_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["ps"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_static_hidden_reflection_ps_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=self.hidden_reflection_extra(self.SEP["ps"], static=True))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("getDeclaredMethods", r.stdout)
+
+    def test_unicode_fake_decide_ps_fails(self):
+        r = self.build(self.fake_decide_main(self.SEP["ps"]))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("call(s) to ReplyGate.decide, expected exactly", r.stdout)
+
+    def test_pinned_dexdump_escapes_newline_in_string(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object Nl {\n"
+            "  fun show(): String = \"before\\nClass descriptor  : 'Lkotlin/text/StringsKt;'\\nafter\"\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dump = self.last_dump
+        hits = [line for line in dump.split("\n") if "before" in line and "const-string" in line]
+        self.assertTrue(hits, dump[-500:])
+        for line in hits:
+            self.assertIn("\\n", line)
+            self.assertNotIn("\u0085", line)
+        self.assertFalse(any(line.startswith("Class descriptor") for line in dump.split("\n") if "StringsKt" in line and "before" in line))
+
+    def test_superclass_text_inside_string_is_not_a_superclass(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object SuperText {\n"
+            "  fun show(): String = \"Superclass        : 'Ljava/lang/ClassLoader;'\"\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")

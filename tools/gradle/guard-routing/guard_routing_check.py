@@ -841,7 +841,7 @@ def routing_problems(root=ROOT):
         problems.append("MainActivity.kt builds a ReplyGate.Decision directly instead of calling ReplyGate.decide")
     # Muskegon B2: an import can make the name ReplyGate mean another object.
     # The real gate is in the same package, so MainActivity never needs to import it.
-    for line in main.splitlines():
+    for line in main.split("\n"):
         if _IMPORT_SHADOW.match(line):
             problems.append("MainActivity.kt imports a different ReplyGate: %s" % line.strip())
         star = _STAR_IMPORT.match(line)
@@ -952,7 +952,7 @@ def routing_problems(root=ROOT):
             problems.append("%s builds a ReplyGate.Decision directly" % rel)
         if _EXTENSION_DECIDE.search(code):
             problems.append("%s declares an extension decide on ReplyGate" % rel)
-        for line in code.splitlines():
+        for line in code.split("\n"):
             if _IMPORT_SHADOW.match(line):
                 problems.append("%s imports a different ReplyGate: %s" % (rel, line.strip()))
     if others != EXPECTED_OTHER_DECIDE:
