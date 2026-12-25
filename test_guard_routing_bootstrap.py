@@ -88,6 +88,23 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         commit(self.pr)
         self.assertTrue(self.check(), "the trusted checker must ignore the PR's own checker")
 
+    def test_s1_import_alias_fails(self):
+        p = self.pr / MAIN
+        text = p.read_text(encoding="utf-8")
+        p.write_text(text.replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.PassGate as ReplyGate\n", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s2_imported_other_replygate_fails(self):
+        p = self.pr / MAIN
+        text = p.read_text(encoding="utf-8")
+        p.write_text(text.replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.alt.ReplyGate\n", 1), encoding="utf-8")
+        alt = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/alt"
+        alt.mkdir()
+        (alt / "AltGate.kt").write_text("package org.tuuwanasavi.synthshai.alt\nobject ReplyGate\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
     def test_symlink_mainactivity_is_not_a_plain_blob(self):
         p = self.pr / MAIN
         data = p.read_bytes()
