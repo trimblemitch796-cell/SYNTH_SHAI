@@ -10,3 +10,6 @@ b315e4f8bc359affaf3a3423f5380c4df4f629ced0aadeb9dc04db432165439c  android-app/ap
 dde84bd80bdcd015b29837d3328001bfe6a5d67f4b1bf69b0f0f45500f811154  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
 60300f2fb01e354f895583958efd54cfdbe489dab86de7e3b7f8a061680a5c47  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt
 8314baf31482a5b0c2a8b4f77ddf0dae948c0901025bf63b53257358d6a7030b  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt
+2508041e214526354df257c287adf976d6d3c14816b4a94522b797ec00ff63cc  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt
+b8698af357e5faca3e7dde953796d2ce0ddb6a2a535d19e15cc5252162b8e1ef  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt
+094dadf73ebb092712433ea12c351d1ed86b89be02dddd107a516372379c4b4a  android-voice-research/app/src/main/cpp/chat.cpp

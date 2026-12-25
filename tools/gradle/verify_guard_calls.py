@@ -113,25 +113,89 @@ def generation_result_problems(text):
             continue
         decodes += 1
         seen_move = False
+        saw_decide = False
         ok = False
-        for later in lines[i + 1:i + 8]:
+        for later in lines[i + 1:i + 10]:
             if "Class descriptor" in later or later.strip().startswith("name"):
                 break
             body = later.split("|", 1)[-1]
             if "move-result-object" in body:
                 seen_move = True
                 continue
+            if "ReplyGate;.decide:" in body and "invoke-" in body:
+                saw_decide = seen_move
+                continue
             if "return-object" in body:
-                ok = seen_move
+                ok = seen_move and saw_decide
                 break
             if body.strip() and not body.strip().startswith("catches") and ":" in body:
-                # any other instruction before the return is a capture or reuse
                 break
         if not ok:
-            problems.append("decoded model output is not returned directly after decodeToString")
+            problems.append("decoded model output is not passed directly to ReplyGate.decide")
     if decodes != 1:
         problems.append("MainActivity has %d decodeToString call(s), expected exactly 1" % decodes)
     return problems
+
+
+def native_generate_problems(text):
+    """LocalEngine.generate must stay a native method, not a Kotlin wrapper."""
+    current = None
+    pending = None
+    found = False
+    native = False
+    for line in text.splitlines():
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            pending = None
+            continue
+        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        if nm:
+            pending = nm.group(1)
+            continue
+        if pending == "generate" and current == "Lorg/tuuwanasavi/synthshai/LocalEngine;" and "access" in line:
+            found = True
+            native = "NATIVE" in line
+            pending = None
+    if not found:
+        return ["LocalEngine.generate is missing from the APK"]
+    if not native:
+        return ["LocalEngine.generate is not a native method"]
+    return []
+
+
+def same_lambda_problems(text):
+    """generate, decodeToString and ReplyGate.decide must sit in the same MainActivity method."""
+    current = None
+    method = None
+    hits = {}
+    for line in text.splitlines():
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            method = None
+            continue
+        nm = re.search(r"name\s+:\s+'([^']+)'", line)
+        if nm:
+            method = nm.group(1)
+            continue
+        if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+            continue
+        if "invoke-" not in line:
+            continue
+        key = (current, method)
+        slot = hits.setdefault(key, set())
+        if "LocalEngine;.generate:" in line:
+            slot.add("generate")
+        if "decodeToString:" in line:
+            slot.add("decode")
+        if "ReplyGate;.decide:" in line:
+            slot.add("decide")
+    together = [k for k, v in hits.items() if {"generate", "decode", "decide"} <= v]
+    if len(together) != 1:
+        return ["generate, decodeToString and ReplyGate.decide are not in the same MainActivity lambda"]
+    return []
+
 
 GUARDED = "Lorg/tuuwanasavi/synthshai/ReplyGate$GuardedText;"
 SINK_TYPES = {
@@ -203,6 +267,8 @@ def main(argv=None):
         found = problems_from_dump(text)
         found.extend(sink_type_problems(text))
         found.extend(generation_result_problems(text))
+        found.extend(native_generate_problems(text))
+        found.extend(same_lambda_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
         return 1

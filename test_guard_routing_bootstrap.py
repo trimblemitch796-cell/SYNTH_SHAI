@@ -332,7 +332,7 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         p = self.pr / MAIN
         t = p.read_text(encoding="utf-8")
         t = t.replace("private var details=", "private var lastRaw=""\n private var details=", 1)
-        t = t.replace(".decodeToString()})}", ".decodeToString().also{lastRaw=it}})}", 1)
+        t = t.replace(".decodeToString())}}", ".decodeToString().also{lastRaw=it}})}", 1)
         old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
         t = t.replace(old, "details=lastRaw", 1)
         p.write_text(t, encoding="utf-8")
@@ -342,9 +342,9 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
     def test_n1_trailing_lambda_on_decide_fails(self):
         p = self.pr / MAIN
         t = p.read_text(encoding="utf-8")
-        old = ".decodeToString()})}"
+        old = ".decodeToString())}}"
         self.assertIn(old, t)
-        p.write_text(t.replace(old, '.decodeToString()}){OutputGuard.Guarded(false,null,null,it?:"")}}', 1), encoding="utf-8")
+        p.write_text(t.replace(old, '.decodeToString()){OutputGuard.Guarded(false,null,null,it?:"")}}', 1), encoding="utf-8")
         commit(self.pr)
         found = self.check()
         self.assertTrue(any("trailing lambda" in x for x in found), found)
@@ -427,7 +427,7 @@ class BytecodeRoutingTest(unittest.TestCase):
             "  fun decide(raw: String?): ReplyGate.Decision = ReplyGate.Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "MainActivity.kt").write_text(main_body, encoding="utf-8")
         (src / "LocalEngine.kt").write_text(
-            "package org.tuuwanasavi.synthshai\nobject LocalEngine { fun generate(): ByteArray = byteArrayOf(1) }\n", encoding="utf-8")
+            "package org.tuuwanasavi.synthshai\nobject LocalEngine { external fun generate(): ByteArray }\n", encoding="utf-8")
         (src / "Sinks.kt").write_text(
             "package org.tuuwanasavi.synthshai\n"
             "class ReplyPanel {\n"
@@ -457,8 +457,7 @@ class BytecodeRoutingTest(unittest.TestCase):
     CALLS = """
   fun a(text: String) { val gate = ReplyGate.decide(text) }
   fun b(text: String) { val gate = ReplyGate.decide(text) }
-  fun c(response: String) { val gate = ReplyGate.decide(response) }
-  fun generated(): String = LocalEngine.generate().decodeToString()
+  fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().decodeToString())
 """
 
     def test_honest_mainactivity_has_three_replygate_calls(self):

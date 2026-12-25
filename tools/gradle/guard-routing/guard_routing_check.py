@@ -182,7 +182,7 @@ def _one_arg_decide_problems(text, rel, lexer):
             else:
                 arg_names.append(t)
             j += 1
-        worker_arg = arg_names[:1] == ["withVerifiedModel"] and "decodeToString" in arg_names[-4:] and "generate" in arg_names
+        worker_arg = arg_names[:1] == ["LocalEngine"] and "generate" in arg_names and "decodeToString" in arg_names[-4:]
         if commas or (tuple(arg_names) not in (("text",), ("text", ".", "text")) and not worker_arg):
             problems.append("%s calls ReplyGate.decide with other than exactly one argument" % rel)
         # Muskegon N1: a trailing lambda calls the internal two-argument decide.
@@ -538,18 +538,63 @@ def _generation_shape_problems(text, lexer):
     for i, n in enumerate(names):
         if n in ("also", "let") and i and names[i-1] == ".":
             problems.append("MainActivity.kt uses .%s, which can capture raw model text" % n)
-        if n == "decodeToString" and names[i+1:i+6] != ["(", ")", "}", ")", "}"]:
+        if n == "decodeToString" and names[i+1:i+6] != ["(", ")", ")", "}", "}"]:
             problems.append("MainActivity.kt does not pass decodeToString directly to ReplyGate.decide")
         if n == "details" and i + 2 < len(names) and names[i+1] == "=" and names[i+2] == "result":
             problems.append("MainActivity.kt assigns details from result, which is not a pinned display string")
-    prefix = ("val", "result", "=", "runCatching", "{", "ReplyGate", ".", "decide", "(", "withVerifiedModel")
+    prefix = ("val", "result", "=", "runCatching", "{", "withVerifiedModel")
     hits = sum(1 for i in range(len(names)-len(prefix)+1) if tuple(names[i:i+len(prefix)]) == prefix)
     if hits != 1:
-        problems.append("MainActivity.kt has %d pinned worker form(s) val result=runCatching{ReplyGate.decide(withVerifiedModel(...))}, expected exactly 1" % hits)
+        problems.append("MainActivity.kt has %d pinned worker form(s) val result=runCatching{withVerifiedModel(...){...ReplyGate.decide(...)}}, expected exactly 1" % hits)
     fold = ("result", ".", "fold", "(", "{", "gate", "-", ">")
     folds = sum(1 for i in range(len(names)-len(fold)+1) if tuple(names[i:i+len(fold)]) == fold)
     if folds != 1:
         problems.append("MainActivity.kt has %d result.fold({gate->...}) form(s), expected exactly 1" % folds)
+    return problems
+
+
+
+def _fold_sink_problems(text, lexer):
+    """Muskegon R3: inside result.fold, details, stage and callbacks are string literals,
+    and loop.error messages are string literals or the ModelFailureNotice template.
+    """
+    problems = []
+    names = _names(_tokens(text, lexer))
+    start = None
+    for i in range(len(names) - 2):
+        if names[i:i + 3] == ["result", ".", "fold"]:
+            start = i
+            break
+    if start is None:
+        return ["MainActivity.kt has no result.fold"]
+    depth = 0
+    end = len(names)
+    seen = False
+    for j in range(start, len(names)):
+        if names[j] == "(":
+            depth += 1
+            seen = True
+        elif names[j] == ")":
+            depth -= 1
+            if seen and depth == 0:
+                end = j
+                break
+    body = names[start:end]
+
+    def is_string(tok):
+        return isinstance(tok, str) and len(tok) >= 2 and tok[0] in ('"', "'")
+
+    for i, n in enumerate(body):
+        if n in ("details", "stage", "callbacks") and i + 1 < len(body) and body[i + 1] == "=":
+            if i + 2 >= len(body) or not is_string(body[i + 2]):
+                problems.append("MainActivity.kt assigns %s inside result.fold from something other than a string literal" % n)
+        if n == "error" and i and body[i - 1] == "." and i + 1 < len(body) and body[i + 1] == "(":
+            if i + 4 >= len(body) or body[i + 3] != ",":
+                problems.append("MainActivity.kt calls loop.error inside result.fold without a pinned message")
+                continue
+            msg = body[i + 4]
+            if not is_string(msg):
+                problems.append("MainActivity.kt calls loop.error inside result.fold with a message that is not a string literal")
     return problems
 
 
@@ -591,6 +636,7 @@ def routing_problems(root=ROOT):
         problems.extend(_sink_argument_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_raw_name_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_generation_shape_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_fold_sink_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_lookalike_and_inline_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_guarded_ctor_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_lookalike_and_inline_problems(gate_path.read_text(encoding="utf-8"), "ReplyGate.kt", lexer))
@@ -620,7 +666,7 @@ def routing_problems(root=ROOT):
         problems.append("MainActivity.kt has %d ReplyGate.decide call(s), expected exactly %d"
                         % (len(calls), EXPECTED_MAIN_DECIDE))
     assigned = list(_ASSIGNED.finditer(main))
-    worker_decide = len(re.findall(r"\bval\s+result\s*=\s*runCatching\s*\{\s*ReplyGate\s*\.\s*decide\s*\(", main))
+    worker_decide = len(re.findall(r"\bval\s+result\s*=\s*runCatching\s*\{\s*withVerifiedModel\s*\(", main))
     if len(assigned) != 2 or worker_decide != 1 or len(calls) != len(assigned) + worker_decide:
         problems.append("MainActivity.kt has %d ReplyGate.decide call(s) assigned to a val and %d worker runCatching decide call(s), expected 2 and 1"
                         % (len(assigned), worker_decide))

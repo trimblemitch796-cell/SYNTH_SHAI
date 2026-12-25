@@ -34,6 +34,9 @@ REQUIRED = (
     "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt",
     "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt",
     "android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt",
+    "android-voice-research/app/src/main/cpp/chat.cpp",
 )
 
 
