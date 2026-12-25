@@ -16,3 +16,4 @@ b8698af357e5faca3e7dde953796d2ce0ddb6a2a535d19e15cc5252162b8e1ef  android-voice-
 80bc6b4eb548bda7c550607b2c85e8b351406d8ff9f588be9c9a56c938f685e5  android-voice-research/app/src/main/cpp/CMakeLists.txt
 db7220e49aef86e59e30403c4a44489e6f89416bb3bd4ff12f6d964f06ee707d  android-voice-research/app/src/main/cpp/LoadDiagnostics.h
 baba23471d49db497e24369ae6280a23aea75e0abbc4efeaa926e5dc856f5272  android-voice-research/app/src/main/cpp/ModelFilePreflight.h
+bba8013b5e9f0d1cdebfa809d829b6fd864c0c1285d23f28ca2a4f212dadaa6d  tools/gradle/shared-guard-assert.init.gradle

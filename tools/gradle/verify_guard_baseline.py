@@ -40,6 +40,7 @@ REQUIRED = (
     "android-voice-research/app/src/main/cpp/CMakeLists.txt",
     "android-voice-research/app/src/main/cpp/LoadDiagnostics.h",
     "android-voice-research/app/src/main/cpp/ModelFilePreflight.h",
+    "tools/gradle/shared-guard-assert.init.gradle",
 )
 
 

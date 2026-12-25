@@ -94,6 +94,17 @@ class GuardBaselineBootstrapTest(unittest.TestCase):
         commit(self.pr)
         self.assertTrue(any("ModelFilePreflight.h" in x for x in self.check()), self.check())
 
+    def test_init_script_is_pinned_in_the_trusted_baseline(self):
+        self.assertIn("tools/gradle/shared-guard-assert.init.gradle", vgb.REQUIRED)
+        self.assertIn("tools/gradle/shared-guard-assert.init.gradle", manifest_entries())
+
+    def test_changed_init_script_fails_the_baseline(self):
+        rel = "tools/gradle/shared-guard-assert.init.gradle"
+        p = self.pr / rel
+        p.write_text(p.read_text(encoding="utf-8") + chr(10) + "// changed" + chr(10), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(any("shared-guard-assert.init.gradle" in x for x in self.check()), self.check())
+
     def test_clean_pr_passes(self):
         self.assertEqual(self.check(), [])
 
