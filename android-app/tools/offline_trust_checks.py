@@ -128,7 +128,7 @@ _USES_WITH = {
 _TOP_KEYS = frozenset(("name", "on", "permissions", "jobs"))
 _JOB_KEYS = frozenset(("runs-on", "timeout-minutes", "steps"))
 # Hope, round 8 n1: the triggers are pinned (sha256 of the on: block), so the workflow cannot stop running on guard changes.
-_ON_BLOCK_SHA256 = "48b875033b1ab94b912ae11767b12b7f08c8f96133378f08ffb1e4b0c81e04c1"
+_ON_BLOCK_SHA256 = "9066fe7aa6cfce4c7493fcc52eb7810fb5a3ab22ea184cd4e72c1766ca77e549"
 _PERMISSIONS_BLOCK = "permissions:\n  contents: read"
 _GUARD_DEX_JOB_START = "  guard-dex:\n"
 _GUARD_DEX_JOB_SHA256 = "4efcca832050566cb48cdc897b60261ed8883aad9e81587fdf34302edac3a24e"   # the guard-dex job text, from its comment to the end of the file
