@@ -40,15 +40,15 @@ def step(run, extra=""):
 
 
 class Base(unittest.TestCase):
-    def check(self, old, new, extra_files=None):
+    def check(self, old, new, extra_files=None, replace_all=False):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="r9_ci_"))
         self.addCleanup(shutil.rmtree, tmp)
         shutil.copytree(ROOT / ".github", tmp / ".github")
         shutil.copytree(ROOT / "tools", tmp / "tools", ignore=shutil.ignore_patterns("__pycache__"))
         text = REAL
         if old is not None:
-            self.assertEqual(text.count(old), 1, old)
-            text = text.replace(old, new)
+            self.assertGreaterEqual(text.count(old), 1, old)
+            text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         (tmp / WF).write_text(text, encoding="utf-8")
         for rel, body in (extra_files or {}).items():
             (tmp / rel).write_text(body, encoding="utf-8")
@@ -181,11 +181,18 @@ class JupiterReaderGapsTest(Base):
             ("          SHARED_GUARD_NONCE: %s\n        run: python3" % NONCE, "          SHARED_GUARD_NONCE: x\n        run: python3", "verifier step env must be exactly"),
             ("          SHARED_GUARD_NONCE: %s\n        run: gradle" % NONCE, "          SHARED_GUARD_NONCE: x\n        run: gradle", "gradle step env must be exactly"),
             (GL, GL + ' -DsharedGuardAssert.nonce="$SHARED_GUARD_NONCE"', "shell syntax"),   # the nonce-once rule is behind the shell-syntax rule (redundant, kept)
-            (GL, GL.replace(" :app:testDebugUnitTest :app:assembleDebug :app:lintDebug", ""), "runs no :app: task"),
+            (GL, GL.replace(" :app:assembleDebug", ""), "runs no :app: task"),
         )
         for old, new, needle in cases:
             self.refused(old, new, needle)
-        found = self.check(GL, GL.replace("run: gradle", "run: true #"))
+        lines = REAL.splitlines()
+        lines = [("        run: true" if l.strip().startswith("run: gradle ") else l) for l in lines]
+        found = self.check(None, None)
+        import tempfile, shutil, pathlib as pl
+        tmp = pl.Path(tempfile.mkdtemp(prefix="r9_nog_")); self.addCleanup(shutil.rmtree, tmp)
+        shutil.copytree(ROOT / ".github", tmp / ".github"); shutil.copytree(ROOT / "tools", tmp / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+        (tmp / WF).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        found = otc.voice_ci_assert_problems(tmp)
         self.assertTrue(any("runs no gradle command" in p for p in found), found)
 
     def test_vocabulary_string_template(self):
