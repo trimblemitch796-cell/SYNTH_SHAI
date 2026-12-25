@@ -302,13 +302,16 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(self.run_cli("--pr", str(ROOT), "--apk", "a", "--artifact", "b").returncode, 2)
 
 
-def _plain_file_bytes(path):
-    """Bytes of path if it is a plain file with no symlink on its path below ROOT; otherwise None."""
+def _plain_file_bytes(path, root=ROOT):
+    """Bytes of path if it is a plain file with no symlink on its path below root; otherwise None.
+
+    root is the repository root being checked (SHAI F1: an alternate root must get its own ancestor walk)."""
     import stat
     path = pathlib.Path(path)
+    root = pathlib.Path(root)
     try:
         probe = path
-        while probe != ROOT and ROOT in probe.parents:
+        while probe != root and root in probe.parents:
             if probe.is_symlink():
                 return None
             probe = probe.parent
@@ -329,7 +332,7 @@ def drift_problems(root):
     lands), only the pinned checks apply."""
     root = pathlib.Path(root)
     problems = []
-    pinned = _plain_file_bytes(root / SUPPORT)
+    pinned = _plain_file_bytes(root / SUPPORT, root)
     if pinned is None:
         problems.append("the pinned guard support %s is missing or not a plain file" % SUPPORT)
     elif hashlib.sha256(pinned).hexdigest() != PINNED_SHA256:
@@ -337,7 +340,7 @@ def drift_problems(root):
     voice_dir = root / "android-voice-research"
     present = voice_dir.exists() or voice_dir.is_symlink()
     if present:
-        voice = _plain_file_bytes(root / VOICE_CODEC)
+        voice = _plain_file_bytes(root / VOICE_CODEC, root)
         if voice is None:
             problems.append("android-voice-research exists but %s is missing or not a plain file" % VOICE_CODEC)
         elif pinned is not None and voice != pinned:
@@ -349,7 +352,7 @@ class GuardSupportDriftTest(unittest.TestCase):
     """Option C (Claude): the pinned support under tools/gradle/guard-support must stay PR #169's codec."""
 
     def test_pinned_copy_is_plain_and_matches_pr169(self):
-        data = _plain_file_bytes(ROOT / SUPPORT)
+        data = _plain_file_bytes(ROOT / SUPPORT, ROOT)
         self.assertIsNotNone(data, SUPPORT)
         self.assertEqual(hashlib.sha256(data).hexdigest(), PINNED_SHA256)
 
@@ -420,6 +423,112 @@ class GuardSupportDriftTest(unittest.TestCase):
         self.assertEqual(drift_problems(tmp), ([], False))
         (tmp / SUPPORT).write_bytes(real + b"x")
         self.assertTrue(drift_problems(tmp)[0])
+
+    # SHAI F2: a symlinked parent or ancestor must fail even when the bytes reached through it are identical.
+    PINNED_PARENT = "tools/gradle/guard-support"
+    VOICE_ANCESTORS = ("android-voice-research",
+                       "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai")
+
+    def build_root(self, root, voice):
+        real = (ROOT / SUPPORT).read_bytes()
+        (root / SUPPORT).parent.mkdir(parents=True, exist_ok=True)
+        (root / SUPPORT).write_bytes(real)
+        if voice:
+            (root / VOICE_CODEC).parent.mkdir(parents=True, exist_ok=True)
+            (root / VOICE_CODEC).write_bytes(real)
+        return real
+
+    def swap_dir_for_symlink(self, root, rel, store):
+        """Move root/rel to store and put a symlink to it in its place (identical bytes through the link)."""
+        target = root / rel
+        moved = store / (rel.replace("/", "_") + "_real")
+        target.rename(moved)
+        target.symlink_to(moved, target_is_directory=True)
+        return target, moved
+
+    def check_pinned_parent_symlink(self, root, voice):
+        store = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, store)
+        link, moved = self.swap_dir_for_symlink(root, self.PINNED_PARENT, store)
+        try:
+            self.assertEqual((root / SUPPORT).read_bytes(), (ROOT / SUPPORT).read_bytes())
+            self.assertTrue(drift_problems(root)[0], "symlinked parent of the pinned codec was accepted")
+        finally:
+            link.unlink()
+            moved.rename(link)
+
+    def check_voice_ancestor_symlink(self, root, rel):
+        store = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, store)
+        link, moved = self.swap_dir_for_symlink(root, rel, store)
+        try:
+            self.assertEqual((root / VOICE_CODEC).read_bytes(), (ROOT / SUPPORT).read_bytes())
+            self.assertTrue(drift_problems(root)[0], "symlinked ancestor %s of the voice codec was accepted" % rel)
+        finally:
+            link.unlink()
+            moved.rename(link)
+
+    def alt_root(self, voice):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.build_root(tmp, voice)
+        self.assertEqual(drift_problems(tmp), ([], voice))
+        return tmp
+
+    def test_alt_root_symlinked_parent_of_pinned_codec_fails(self):
+        self.check_pinned_parent_symlink(self.alt_root(False), False)
+        self.check_pinned_parent_symlink(self.alt_root(True), True)
+
+    def test_alt_root_symlinked_ancestor_of_voice_codec_fails(self):
+        for rel in self.VOICE_ANCESTORS:
+            with self.subTest(ancestor=rel):
+                self.check_voice_ancestor_symlink(self.alt_root(True), rel)
+
+    def test_alt_root_dangling_voice_folder_symlink_fails(self):
+        tmp = self.alt_root(False)
+        (tmp / "android-voice-research").symlink_to(tmp / "does-not-exist", target_is_directory=True)
+        problems, present = drift_problems(tmp)
+        self.assertTrue(present, "a dangling android-voice-research symlink must count as present")
+        self.assertTrue(problems)
+
+    def repo_root_voice_copy(self):
+        """At the repo root, add a temporary voice copy only if PR #169's folder is absent; returns cleanup."""
+        voice_dir = ROOT / "android-voice-research"
+        if voice_dir.exists() or voice_dir.is_symlink():
+            return lambda: None
+        (ROOT / VOICE_CODEC).parent.mkdir(parents=True)
+        (ROOT / VOICE_CODEC).write_bytes((ROOT / SUPPORT).read_bytes())
+
+        def cleanup():
+            shutil.rmtree(voice_dir)
+        self.addCleanup(cleanup)
+        return cleanup
+
+    def test_repo_root_symlinked_parent_of_pinned_codec_fails(self):
+        self.assertEqual(drift_problems(ROOT)[0], [])
+        self.check_pinned_parent_symlink(ROOT, False)
+        self.assertEqual(drift_problems(ROOT)[0], [])
+
+    def test_repo_root_symlinked_ancestor_of_voice_codec_fails(self):
+        self.repo_root_voice_copy()
+        self.assertEqual(drift_problems(ROOT), ([], True))
+        for rel in self.VOICE_ANCESTORS:
+            with self.subTest(ancestor=rel):
+                self.check_voice_ancestor_symlink(ROOT, rel)
+        self.assertEqual(drift_problems(ROOT), ([], True))
+
+    def test_repo_root_dangling_voice_folder_symlink_fails(self):
+        voice_dir = ROOT / "android-voice-research"
+        if voice_dir.exists() or voice_dir.is_symlink():
+            self.skipTest("android-voice-research is present (PR #169 landed); the dangling case is covered at an alternate root")
+        voice_dir.symlink_to(ROOT / "no-such-voice-folder", target_is_directory=True)
+        try:
+            problems, present = drift_problems(ROOT)
+            self.assertTrue(present, "a dangling android-voice-research symlink must count as present")
+            self.assertTrue(problems)
+        finally:
+            voice_dir.unlink()
+        self.assertEqual(drift_problems(ROOT), ([], False))
 
 
 if __name__ == "__main__":
