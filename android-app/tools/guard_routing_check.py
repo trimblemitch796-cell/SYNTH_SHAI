@@ -672,7 +672,7 @@ def _model_access_problems(root, voice):
     # Muskegon R6: match reflection identifiers case-insensitively, including plurals.
     # Honest voice sources use no ::class, KClass, or invoke.
     reflect = re.compile(
-        r"(?:declared|getmethods?|getfields?|getconstructors?|forname|loadclass|methodhandles?|findstatic|findvirtual|kclass|dexclassloader|pathclassloader|newinstance|^invoke$)",
+        r"(?:declared|getmethods?|getfields?|getconstructors?|forname|loadclass|methodhandles?|findstatic|findvirtual|kclass|dexclassloader|pathclassloader|newinstance|findclass|defineclass|^invoke$)",
         re.I,
     )
     for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() in (".kt", ".java")):
@@ -718,13 +718,34 @@ def _model_access_problems(root, voice):
             if not q.is_file():
                 continue
             head = q.read_bytes()[:8]
-            if q.suffix.lower() in (".dex", ".jar", ".apk") or head.startswith(b"dex\n") or head.startswith(b"PK\x03\x04"):
+            if q.suffix.lower() in (".dex", ".jar", ".apk") or head.startswith(b"dex\n") or head.startswith(b"PK\x03\x04") or head.startswith(b"\x7fELF"):
                 problems.append("%s is a dex, jar or apk under assets" % q.relative_to(root).as_posix())
     jni = voice / "app/src/main/jniLibs"
     if jni.exists():
         for q in sorted(jni.rglob("*")):
             if q.is_file():
                 problems.append("%s is under jniLibs, which has no reviewed CMake output" % q.relative_to(root).as_posix())
+    # SHAI F1: decodeToString must stay the Kotlin stdlib function.
+    for q in sorted(x for x in src.rglob("*") if x.is_file() and x.suffix.lower() in (".kt", ".java")):
+        rel = q.relative_to(root).as_posix()
+        try:
+            code = _lexer().code_only(q.read_text(encoding="utf-8"))
+        except Exception as exc:
+            problems.append("cannot lex %s: %s: %s" % (rel, type(exc).__name__, exc))
+            continue
+        if re.search(r"\bfun\s+(?:<[^>]+>\s*)?(?:[\w.]+\.)?decodeToString\s*\(", code):
+            problems.append("%s declares decodeToString" % rel)
+        if re.search(r"\bfun\s+(?:<[^>]+>\s*)?ByteArray\.", code):
+            problems.append("%s declares an extension on ByteArray" % rel)
+    # Hope: scan res/ for dex, zip and ELF magic. Pluto W9: extension alone still rejects.
+    res = voice / "app/src/main/res"
+    if res.is_dir():
+        for q in sorted(res.rglob("*")):
+            if not q.is_file():
+                continue
+            head = q.read_bytes()[:8]
+            if head.startswith(b"dex\n") or head.startswith(b"PK\x03\x04") or head.startswith(b"\x7fELF"):
+                problems.append("%s has dex, zip or ELF magic under res" % q.relative_to(root).as_posix())
     cpp = voice / "app/src/main/cpp"
     allowed = {"CMakeLists.txt", "LoadDiagnostics.h", "ModelFilePreflight.h", "chat.cpp"}
     if cpp.is_dir():
