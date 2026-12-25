@@ -168,3 +168,6 @@ jobs:
 
       - name: Check the guard files against the protected baseline
         run: python3 trusted/tools/gradle/verify_guard_baseline.py --pr pr --trusted trusted
+
+      - name: Check the voice reply routing with the trusted routing verifier
+        run: python3 trusted/tools/gradle/verify_guard_routing.py --pr pr --trusted trusted

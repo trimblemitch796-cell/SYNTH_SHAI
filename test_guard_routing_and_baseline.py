@@ -174,5 +174,94 @@ class OfflineExitTest(unittest.TestCase):
         self.assertIn("RTE-19 FAIL", r.stdout)
 
 
+
+class TrustedRoutingTest(unittest.TestCase):
+    def test_nested_comment_decoy_does_not_hide_a_removed_call(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="nested-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pr = tmp / "pr"
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(pr)], check=True)
+        p = pr / MAIN.relative_to(ROOT)
+        text = p.read_text(encoding="utf-8")
+        old = "val gate=ReplyGate.decide(text)"
+        self.assertIn(old, text)
+        # Nested block comment: the inner */ closes the inner comment, and the decoy call stays inside the outer comment.
+        p.write_text(text.replace(old, "val gate=ReplyGate.Decision(false, text, text) /* /* */ ReplyGate.decide(text) */", 1), encoding="utf-8")
+        subprocess.run(["git", "-C", str(pr), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(pr), "-c", "user.name=Mitchell", "-c", "user.email=279121610+trimblemitch796-cell@users.noreply.github.com", "commit", "-qm", "nested"], check=True)
+        routing = load("verify_guard_routing_test", ROOT / "tools/gradle/verify_guard_routing.py")
+        found = routing.problems(pr, ROOT)
+        self.assertTrue(found, "a nested-comment decoy must not replace a removed ReplyGate.decide call")
+
+    def test_pr_editing_mainactivity_and_its_own_checker_still_fails_trusted_check(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="both-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pr = tmp / "pr"
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(pr)], check=True)
+        p = pr / MAIN.relative_to(ROOT)
+        text = p.read_text(encoding="utf-8")
+        text = text.replace("ReplyGate.decide(text)", "ReplyGate.Decision(false, text, text)")
+        text = text.replace("ReplyGate.decide(response)", "ReplyGate.Decision(false, response, response)")
+        p.write_text(text, encoding="utf-8")
+        (pr / "android-app/tools/guard_routing_check.py").write_text("def routing_problems(root=None):\n    return []\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(pr), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(pr), "-c", "user.name=Mitchell", "-c", "user.email=279121610+trimblemitch796-cell@users.noreply.github.com", "commit", "-qm", "both"], check=True)
+        routing = load("verify_guard_routing_both", ROOT / "tools/gradle/verify_guard_routing.py")
+        self.assertTrue(routing.problems(pr, ROOT))
+
+
+class ShadowingTest(unittest.TestCase):
+    PKG = pathlib.Path("android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai")
+
+    def scratch(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="shadow-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shutil.copytree(ROOT / "android-voice-research", tmp / "android-voice-research")
+        (tmp / "android-app/tools").mkdir(parents=True)
+        shutil.copy(ROOT / "android-app/tools/kotlin_lexer.py", tmp / "android-app/tools/kotlin_lexer.py")
+        return tmp
+
+    def add_import(self, root, line):
+        p = root / self.PKG / "MainActivity.kt"
+        text = p.read_text(encoding="utf-8")
+        p.write_text(text.replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\n" + line + "\n", 1), encoding="utf-8")
+
+    def test_s1_import_alias_fails(self):
+        root = self.scratch()
+        self.add_import(root, "import org.tuuwanasavi.synthshai.PassGate as ReplyGate")
+        (root / self.PKG / "PassGate.kt").write_text("package org.tuuwanasavi.synthshai\nobject PassGate\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_s2_imported_other_replygate_fails(self):
+        root = self.scratch()
+        self.add_import(root, "import org.tuuwanasavi.synthshai.alt.ReplyGate")
+        alt = root / self.PKG / "alt"
+        alt.mkdir()
+        (alt / "AltGate.kt").write_text("package org.tuuwanasavi.synthshai.alt\nobject ReplyGate\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_typealias_replygate_fails(self):
+        root = self.scratch()
+        p = root / self.PKG / "MainActivity.kt"
+        p.write_text(p.read_text(encoding="utf-8") + "\ntypealias ReplyGate = PassGate\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_other_file_object_replygate_fails(self):
+        root = self.scratch()
+        p = root / self.PKG / "ReplyPanel.kt"
+        p.write_text(p.read_text(encoding="utf-8") + "\nobject ReplyGate\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_extension_decide_fails(self):
+        root = self.scratch()
+        p = root / self.PKG / "MainActivity.kt"
+        p.write_text(p.read_text(encoding="utf-8") + "\nfun ReplyGate.decide(raw: String?) = raw\n", encoding="utf-8")
+        self.assertTrue(routing.routing_problems(root))
+
+    def test_star_import_of_other_package_fails(self):
+        root = self.scratch()
+        self.add_import(root, "import org.tuuwanasavi.synthshai.alt.*")
+        self.assertTrue(routing.routing_problems(root))
+
 if __name__ == "__main__":
     unittest.main()

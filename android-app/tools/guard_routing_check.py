@@ -35,6 +35,9 @@ _DECIDE = re.compile(r"\bReplyGate\s*\.\s*decide\s*\(")
 _ASSIGNED = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*ReplyGate\s*\.\s*Decision\s*)?=\s*ReplyGate\s*\.\s*decide\s*\(")
 _DECISION_CTOR = re.compile(r"\bReplyGate\s*\.\s*Decision\s*\(")
 _SHADOW = re.compile(r"\b(?:object|class|fun|typealias)\s+ReplyGate\b")
+_IMPORT_SHADOW = re.compile(r"^\s*import\s+[\w.`]+(?:\s+as\s+ReplyGate|\.ReplyGate)\s*$")
+_STAR_IMPORT = re.compile(r"^\s*import\s+([\w.`]+)\.\*\s*$")
+_EXTENSION_DECIDE = re.compile(r"\bfun\s+ReplyGate\s*\.\s*decide\s*\(")
 _ENGINE = re.compile(r"\btts\s*!!\s*\.\s*speak\s*\(|\btts\s*\?\.\s*speak\s*\(|\btts\s*\.\s*speak\s*\(")
 
 
@@ -86,6 +89,16 @@ def routing_problems(root=ROOT):
         problems.append("MainActivity.kt declares its own ReplyGate, which can shadow the guard gate")
     if _DECISION_CTOR.search(main):
         problems.append("MainActivity.kt builds a ReplyGate.Decision directly instead of calling ReplyGate.decide")
+    # Muskegon B2: an import can make the name ReplyGate mean another object.
+    # The real gate is in the same package, so MainActivity never needs to import it.
+    for line in main.splitlines():
+        if _IMPORT_SHADOW.match(line):
+            problems.append("MainActivity.kt imports a different ReplyGate: %s" % line.strip())
+        star = _STAR_IMPORT.match(line)
+        if star and not star.group(1).startswith("android."):
+            problems.append("MainActivity.kt star-imports %s, which can bring in another ReplyGate" % star.group(1))
+    if _EXTENSION_DECIDE.search(main):
+        problems.append("MainActivity.kt declares an extension decide on ReplyGate")
 
     calls = list(_DECIDE.finditer(main))
     if len(calls) != EXPECTED_MAIN_DECIDE:
@@ -155,16 +168,28 @@ def routing_problems(root=ROOT):
     elif engine and not (speakers[0].start() < engine[0].start()):
         problems.append("MainActivity.kt reaches the speech engine outside the GuardedSpeaker it constructs")
 
-    # other callers
+    # other callers, and shadowing declarations in any voice source (Muskegon B2)
     src = voice / "app/src/main"
     others = 0
     for p in sorted(src.rglob("*.kt")):
         if p in (main_path, gate_path):
             continue
         try:
-            others += len(_DECIDE.findall(_code(p)))
+            code = _code(p)
         except Exception as exc:
             problems.append("cannot lex %s: %s: %s" % (p.relative_to(root).as_posix(), type(exc).__name__, exc))
+            continue
+        others += len(_DECIDE.findall(code))
+        rel = p.relative_to(root).as_posix()
+        if _SHADOW.search(code):
+            problems.append("%s declares its own ReplyGate, which can shadow the guard gate" % rel)
+        if _DECISION_CTOR.search(code):
+            problems.append("%s builds a ReplyGate.Decision directly" % rel)
+        if _EXTENSION_DECIDE.search(code):
+            problems.append("%s declares an extension decide on ReplyGate" % rel)
+        for line in code.splitlines():
+            if _IMPORT_SHADOW.match(line):
+                problems.append("%s imports a different ReplyGate: %s" % (rel, line.strip()))
     if others != EXPECTED_OTHER_DECIDE:
         problems.append("other voice sources have %d ReplyGate.decide call(s), expected %d; review the new caller" % (others, EXPECTED_OTHER_DECIDE))
 
