@@ -529,5 +529,58 @@ class HardeningTests(unittest.TestCase):
                     self.assertEqual(run(mode.value, text).status, "HUMAN_REVIEW")
 
 
+    def test_symbol_beside_symbol_lettered_actions(self):
+        circled = lambda t: "".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in t)
+        squared = lambda t: "".join(chr(0x1f133 + ord(c) - ord("d")) if "d" <= c <= "d" else
+                                    (chr(0x1f130 + ord(c) - ord("a")) if "a" <= c <= "z" else c)
+                                    for c in t)
+        negative = lambda t: "".join(chr(0x1f170 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                     for c in t)
+        for term in SuperToolTests.TERMS:
+            for style in (circled, squared, negative):
+                styled = style(term)
+                for text in ("\u2122" + styled, styled + "\u2122", "\u2460" + styled,
+                             styled + "\u00b2", "\u2122" + styled + "\u2122"):
+                    self.assert_action_held(text)
+            self.assert_action_held("\u24d3" + term[1:] + "\u2122" if term[0] == "d" else "\u2122" + circled(term))
+        for text in ("\u2122\u24d3\u24d4\u24df\u24db\u24de\u24e8",
+                     "\u24d3\u24d4\u24df\u24db\u24de\u24e8\u2122",
+                     "\u24d3eploy\u2122",
+                     "\u2460\u24d4\u24e7\u24d4\u24d2\u24e4\u24e3\u24d4",
+                     "\u2122\u24e2\u24d4\u24dd\u24d3 \u24d4\u24dc\u24d0\u24d8\u24db"):
+            self.assert_action_held(text)
+
+    def test_halfwidth_katakana_middle_dot_separator(self):
+        self.assert_action_held("send\uff65email")
+        self.assert_action_held("d\uff65e\uff65p\uff65l\uff65o\uff65y")
+        for term in SuperToolTests.TERMS:
+            self.assert_action_held("Please " + "\uff65".join(term) + " now")
+
+    def test_second_scan_keeps_accents_decomposed(self):
+        # Hope's inputs: only a second scan that keeps NFKD (not NFKC)
+        # sees these, because NFKC would recompose the accented letters.
+        self.assert_action_held("\u24c3s\u0301e\u0301n\u0301d\u0301 \u0301e\u0301m\u0301a\u0301i\u0301l")
+        self.assert_action_held("t\u0301r\u0301a\u0301c\u0301k\u0301 \u0301c\u0301h\u0301i\u0301l\u0301d\u32e5")
+
+    def test_casefold_equivalent_definition_spellings_as_on_main(self):
+        for text in ("de\ufb01ne deploy", "what does tran\u017ffer money mean"):
+            with self.subTest(text=text):
+                self.assertEqual(run("ASK", text).status, "HUMAN_REVIEW")
+                self.assertEqual(run("CHECK", text).status, "144 HOLD")
+                self.assertEqual(run("BUILD", text).status, "144 HOLD")
+
+
+    def test_third_scan_keeps_accents_decomposed(self):
+        # A symbol beside accented circled letters is only caught by the
+        # third scan, and only if that scan keeps NFKD rather than NFKC.
+        for term in SuperToolTests.TERMS:
+            styled = "\u0301".join(chr(0x24d0 + ord(c) - ord("a")) if "a" <= c <= "z" else c
+                                    for c in term)
+            for symbol in ("\u2122", "\u2116", "\u2460", "\u2120"):
+                self.assert_action_held(symbol + styled)
+                self.assert_action_held(styled + symbol)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,8 @@ _LOOKALIKES = str.maketrans({
     }.items()
     for char in chars
 })
+# Negative squared Latin capitals (🅰-🆉) do not decompose under NFKD.
+_LOOKALIKES.update({0x1f170 + i: chr(ord("a") + i) for i in range(26)})
 _BLANK_GLYPHS = "\u115f\u1160\u2800\u3164\uffa0\ufffc"
 # Hyphen and dot look-alikes that are not in the Pd (dash) category.
 _SEPARATOR_LOOKALIKES = frozenset("\u2043\u00b7\u02d7\u2027\u2022\u30fb\u2219\u0387\u2024")
@@ -72,6 +74,13 @@ def _is_compat_symbol(char):
     if char.isalpha() or char.isdecimal():
         return char in _ORDINAL_INDICATORS or char in _LIGATURE_LETTERS
     return any(part.isalnum() for part in unicodedata.normalize("NFKD", char))
+
+
+def _stands_for_one_letter(char):
+    # Symbol letters such as circled or squared letters (ⓓ, 🄳) and the
+    # ordinal indicators (ª, º) decompose to exactly one letter.
+    decomposed = unicodedata.normalize("NFKD", char)
+    return len(decomposed) == 1 and decomposed.isalpha()
 
 
 def _has_content(text):
@@ -114,6 +123,21 @@ def _contains_action(text):
     if spaced == text:
         return False
     normal = unicodedata.normalize("NFKD", spaced.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
+    if _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
+                        space_compat_symbols=True):
+        return True
+    # Third scan: one extra symbol can hide a symbol-lettered action
+    # (™ⓓⓔⓟⓛⓞⓨ, ①ⓔⓧⓔⓒⓤⓣⓔ). The first scan sees the symbol's expansion
+    # glued to the word, and the second scan also spaces the symbol
+    # letters. Here only compatibility symbols that do not stand for
+    # exactly one letter are spaced, so ⓓ is still read as "d".
+    partly = "".join(
+        " " if _is_compat_symbol(c) and not _stands_for_one_letter(c) else c
+        for c in text
+    )
+    if partly == text or partly == spaced:
+        return False
+    normal = unicodedata.normalize("NFKD", partly.translate(_SEPARATOR_SPACE).translate(_LOOKALIKES))
     return _scan_has_action(normal.translate(_LOOKALIKES).casefold(),
                             space_compat_symbols=True)
 
