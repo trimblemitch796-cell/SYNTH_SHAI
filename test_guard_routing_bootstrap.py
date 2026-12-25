@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
 VERIFIER = ROOT / "tools/gradle/verify_guard_routing.py"
@@ -348,6 +349,37 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         commit(self.pr)
         found = self.check()
         self.assertTrue(any("trailing lambda" in x for x in found), found)
+
+
+    def test_reviewed_sink_swap_needs_sink_argument_check(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("panel.reviewed(text)", t)
+        p.write_text(t.replace("panel.reviewed(text)", "panel.reviewed(allowed)", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("panel.reviewed" in x for x in found), found)
+
+    def test_takeif_on_speak_decide_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = "val gate=ReplyGate.decide(text);"
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "val gate=ReplyGate.decide(text).takeIf{true}!!;", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("chains a call or assertion" in x for x in found), found)
+
+    def test_missing_dexdump_fails_closed(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="nodex-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        apk = tmp / "app.apk"
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("classes.dex", b"dex\n035\0")
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"),
+                            "--apk", str(apk), "--dexdump", "/no/such/dexdump"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("GUARD-CALLS VERIFY OK", r.stdout)
 
     def test_debug_source_set_fails(self):
         d = self.pr / "android-voice-research/app/src/debug/java"

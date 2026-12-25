@@ -188,6 +188,14 @@ def _one_arg_decide_problems(text, rel, lexer):
         # Muskegon N1: a trailing lambda calls the internal two-argument decide.
         if j + 1 < len(toks) and toks[j][1] == ")" and toks[j + 1][1] == "{":
             problems.append("%s calls ReplyGate.decide with a trailing lambda" % rel)
+        # Jupiter: a scope function on the decide result can replace the Decision.
+        k = j + 1
+        while k < len(toks) and toks[k][1] == ")":
+            k += 1
+        if k < len(toks) and toks[k][1] in (".", "!!", "?."):
+            problems.append("%s chains a call or assertion onto a ReplyGate.decide result" % rel)
+        if k + 1 < len(toks) and toks[k][1] == "!" and toks[k + 1][1] == "!":
+            problems.append("%s chains a call or assertion onto a ReplyGate.decide result" % rel)
     return problems
 
 

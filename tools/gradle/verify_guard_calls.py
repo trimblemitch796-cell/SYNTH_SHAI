@@ -197,6 +197,26 @@ def same_lambda_problems(text):
     return []
 
 
+
+def guarded_ctor_problems(text):
+    """GuardedText may be constructed only inside ReplyGate."""
+    current = None
+    problems = []
+    for line in text.splitlines():
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if "ReplyGate$GuardedText;.<init>" not in line or "invoke-" not in line:
+            continue
+        if current is None:
+            continue
+        if current == "Lorg/tuuwanasavi/synthshai/ReplyGate;" or current.startswith("Lorg/tuuwanasavi/synthshai/ReplyGate$"):
+            continue
+        problems.append("GuardedText is constructed outside ReplyGate in %s" % current)
+    return problems
+
+
 GUARDED = "Lorg/tuuwanasavi/synthshai/ReplyGate$GuardedText;"
 SINK_TYPES = {
     ("Lorg/tuuwanasavi/synthshai/ReplyPanel;", "unreviewed"): "(" + GUARDED + ")V",
@@ -269,6 +289,7 @@ def main(argv=None):
         found.extend(generation_result_problems(text))
         found.extend(native_generate_problems(text))
         found.extend(same_lambda_problems(text))
+        found.extend(guarded_ctor_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
         return 1
