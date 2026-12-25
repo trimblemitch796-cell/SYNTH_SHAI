@@ -438,35 +438,25 @@ class GuardSupportDriftTest(unittest.TestCase):
             (root / VOICE_CODEC).write_bytes(real)
         return real
 
-    def swap_dir_for_symlink(self, root, rel, store):
-        """Move root/rel to store and put a symlink to it in its place (identical bytes through the link)."""
+    def replace_copied_dir_with_symlink(self, root, rel):
+        """In a temp root only: move root/rel beside itself and symlink it there (identical bytes through the link).
+
+        The move stays inside root, so it never crosses filesystems, and no real repository folder is touched."""
         target = root / rel
-        moved = store / (rel.replace("/", "_") + "_real")
+        moved = target.parent / (target.name + ".drift-real")
+        self.assertFalse(moved.exists() or moved.is_symlink())
         target.rename(moved)
         target.symlink_to(moved, target_is_directory=True)
-        return target, moved
 
-    def check_pinned_parent_symlink(self, root, voice):
-        store = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, store)
-        link, moved = self.swap_dir_for_symlink(root, self.PINNED_PARENT, store)
-        try:
-            self.assertEqual((root / SUPPORT).read_bytes(), (ROOT / SUPPORT).read_bytes())
-            self.assertTrue(drift_problems(root)[0], "symlinked parent of the pinned codec was accepted")
-        finally:
-            link.unlink()
-            moved.rename(link)
+    def check_pinned_parent_symlink(self, root):
+        self.replace_copied_dir_with_symlink(root, self.PINNED_PARENT)
+        self.assertEqual((root / SUPPORT).read_bytes(), (ROOT / SUPPORT).read_bytes())
+        self.assertTrue(drift_problems(root)[0], "symlinked parent of the pinned codec was accepted")
 
     def check_voice_ancestor_symlink(self, root, rel):
-        store = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, store)
-        link, moved = self.swap_dir_for_symlink(root, rel, store)
-        try:
-            self.assertEqual((root / VOICE_CODEC).read_bytes(), (ROOT / SUPPORT).read_bytes())
-            self.assertTrue(drift_problems(root)[0], "symlinked ancestor %s of the voice codec was accepted" % rel)
-        finally:
-            link.unlink()
-            moved.rename(link)
+        self.replace_copied_dir_with_symlink(root, rel)
+        self.assertEqual((root / VOICE_CODEC).read_bytes(), (ROOT / SUPPORT).read_bytes())
+        self.assertTrue(drift_problems(root)[0], "symlinked ancestor %s of the voice codec was accepted" % rel)
 
     def alt_root(self, voice):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -476,8 +466,8 @@ class GuardSupportDriftTest(unittest.TestCase):
         return tmp
 
     def test_alt_root_symlinked_parent_of_pinned_codec_fails(self):
-        self.check_pinned_parent_symlink(self.alt_root(False), False)
-        self.check_pinned_parent_symlink(self.alt_root(True), True)
+        self.check_pinned_parent_symlink(self.alt_root(False))
+        self.check_pinned_parent_symlink(self.alt_root(True))
 
     def test_alt_root_symlinked_ancestor_of_voice_codec_fails(self):
         for rel in self.VOICE_ANCESTORS:
@@ -491,44 +481,90 @@ class GuardSupportDriftTest(unittest.TestCase):
         self.assertTrue(present, "a dangling android-voice-research symlink must count as present")
         self.assertTrue(problems)
 
-    def repo_root_voice_copy(self):
-        """At the repo root, add a temporary voice copy only if PR #169's folder is absent; returns cleanup."""
-        voice_dir = ROOT / "android-voice-research"
-        if voice_dir.exists() or voice_dir.is_symlink():
-            return lambda: None
-        (ROOT / VOICE_CODEC).parent.mkdir(parents=True)
-        (ROOT / VOICE_CODEC).write_bytes((ROOT / SUPPORT).read_bytes())
+    def copied_repo_root(self, voice):
+        """A temp root holding copies of the real repository's guard-support (and voice folder, if present).
 
-        def cleanup():
-            shutil.rmtree(voice_dir)
-        self.addCleanup(cleanup)
-        return cleanup
+        Muskegon D1: the repo-root cases use the real pinned bytes and the real relative paths, but never
+        rename, create or write anything in the real tree. If the real voice folder is absent (before PR
+        #169 lands) and voice is wanted, the real pinned bytes are written at the real voice path in the copy."""
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        real_support = ROOT / self.PINNED_PARENT
+        self.assertTrue(real_support.is_dir())
+        shutil.copytree(real_support, tmp / self.PINNED_PARENT, symlinks=True)
+        self.assertEqual((tmp / SUPPORT).read_bytes(), (ROOT / SUPPORT).read_bytes())
+        real_voice = ROOT / "android-voice-research"
+        if real_voice.is_dir() and not real_voice.is_symlink():
+            shutil.copytree(real_voice, tmp / "android-voice-research", symlinks=True,
+                            ignore=shutil.ignore_patterns("build", ".gradle", ".cxx"))
+        elif voice and not (real_voice.exists() or real_voice.is_symlink()):
+            (tmp / VOICE_CODEC).parent.mkdir(parents=True)
+            shutil.copy2(ROOT / SUPPORT, tmp / VOICE_CODEC)
+        return tmp
+
+    def test_repo_root_copy_matches_repo_root_result(self):
+        tmp = self.copied_repo_root(voice=True)
+        self.assertEqual(drift_problems(tmp)[0], drift_problems(ROOT)[0])
+        self.assertEqual(drift_problems(tmp)[0], [])
 
     def test_repo_root_symlinked_parent_of_pinned_codec_fails(self):
-        self.assertEqual(drift_problems(ROOT)[0], [])
-        self.check_pinned_parent_symlink(ROOT, False)
-        self.assertEqual(drift_problems(ROOT)[0], [])
+        self.check_pinned_parent_symlink(self.copied_repo_root(voice=False))
+        self.check_pinned_parent_symlink(self.copied_repo_root(voice=True))
 
     def test_repo_root_symlinked_ancestor_of_voice_codec_fails(self):
-        self.repo_root_voice_copy()
-        self.assertEqual(drift_problems(ROOT), ([], True))
         for rel in self.VOICE_ANCESTORS:
             with self.subTest(ancestor=rel):
-                self.check_voice_ancestor_symlink(ROOT, rel)
-        self.assertEqual(drift_problems(ROOT), ([], True))
+                self.check_voice_ancestor_symlink(self.copied_repo_root(voice=True), rel)
 
     def test_repo_root_dangling_voice_folder_symlink_fails(self):
-        voice_dir = ROOT / "android-voice-research"
+        tmp = self.copied_repo_root(voice=False)
+        voice_dir = tmp / "android-voice-research"
         if voice_dir.exists() or voice_dir.is_symlink():
-            self.skipTest("android-voice-research is present (PR #169 landed); the dangling case is covered at an alternate root")
-        voice_dir.symlink_to(ROOT / "no-such-voice-folder", target_is_directory=True)
-        try:
-            problems, present = drift_problems(ROOT)
-            self.assertTrue(present, "a dangling android-voice-research symlink must count as present")
-            self.assertTrue(problems)
-        finally:
-            voice_dir.unlink()
-        self.assertEqual(drift_problems(ROOT), ([], False))
+            shutil.rmtree(voice_dir)
+        voice_dir.symlink_to(tmp / "no-such-voice-folder", target_is_directory=True)
+        problems, present = drift_problems(tmp)
+        self.assertTrue(present, "a dangling android-voice-research symlink must count as present")
+        self.assertTrue(problems)
+
+    def real_tree_snapshot(self):
+        status = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, text=True)
+        pinned = ROOT / SUPPORT
+        voice = ROOT / "android-voice-research"
+        return {
+            "status": status.stdout if status.returncode == 0 else None,
+            "pinned": pinned.read_bytes() if pinned.is_file() and not pinned.is_symlink() else None,
+            "pinned_parent_is_dir": (ROOT / self.PINNED_PARENT).is_dir() and not (ROOT / self.PINNED_PARENT).is_symlink(),
+            "voice_exists": voice.exists() or voice.is_symlink(),
+            "voice_codec": (ROOT / VOICE_CODEC).read_bytes() if (ROOT / VOICE_CODEC).is_file() else None,
+        }
+
+    def test_injected_symlink_failure_leaves_real_repo_intact(self):
+        """SHAI F3: if symlink_to fails after a folder was moved, the real repository must be untouched."""
+        from unittest import mock
+        before = self.real_tree_snapshot()
+        self.assertIsNotNone(before["pinned"])
+
+        def boom(*args, **kwargs):
+            raise OSError("injected symlink failure")
+
+        raised = 0
+        scenarios = [lambda: self.check_pinned_parent_symlink(self.copied_repo_root(voice=False)),
+                     lambda: self.check_pinned_parent_symlink(self.alt_root(True))]
+        scenarios += [(lambda rel=rel: self.check_voice_ancestor_symlink(self.copied_repo_root(voice=True), rel))
+                      for rel in self.VOICE_ANCESTORS]
+        scenarios.append(lambda: self.test_repo_root_dangling_voice_folder_symlink_fails())
+        for scenario in scenarios:
+            with mock.patch.object(pathlib.Path, "symlink_to", boom), mock.patch.object(os, "symlink", boom):
+                try:
+                    scenario()
+                except OSError:
+                    raised += 1
+                except Exception as exc:  # a subTest failure wraps nothing here; record unexpected errors
+                    self.fail("unexpected error during injected failure: %r" % (exc,))
+            self.assertEqual(self.real_tree_snapshot(), before)
+        self.assertGreater(raised, 0, "the injected failure never fired")
+        self.assertTrue((ROOT / SUPPORT).is_file())
 
 
 if __name__ == "__main__":
