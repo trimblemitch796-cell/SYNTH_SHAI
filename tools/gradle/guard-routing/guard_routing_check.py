@@ -36,6 +36,7 @@ _ASSIGNED = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*ReplyGate\s*\.\s*Decision\s*)
 _DECISION_CTOR = re.compile(r"\bReplyGate\s*\.\s*Decision\s*\(")
 _SHADOW = re.compile(r"\b(?:object|class|fun|typealias)\s+ReplyGate\b")
 _IMPORT_SHADOW = re.compile(r"^\s*import\s+[\w.`]+(?:\s+as\s+ReplyGate|\.ReplyGate)\s*$")
+_ALLOWED_STAR = frozenset({"android.os", "android.speech", "android.speech.tts", "android.widget"})
 _STAR_IMPORT = re.compile(r"^\s*import\s+([\w.`]+)\.\*\s*$")
 _EXTENSION_DECIDE = re.compile(r"\bfun\s+ReplyGate\s*\.\s*decide\s*\(")
 _ENGINE = re.compile(r"\btts\s*!!\s*\.\s*speak\s*\(|\btts\s*\?\.\s*speak\s*\(|\btts\s*\.\s*speak\s*\(")
@@ -67,11 +68,130 @@ def _block_end(code, start):
     return len(code)
 
 
+
+ALLOWED_MEMBERS = frozenset({"decide", "PLAYBACK_HOLD_NOTICE"})
+_FORBIDDEN_BEFORE = frozenset({"val", "var", "fun", "object", "class", "interface", "typealias", "as", ".", "::", "@"})
+_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|::|[()\[\]{}.,;:@<>?=+\-*/%!&|^~#]|\S")
+
+
+def _tokens(text, lexer):
+    """Token list from lexer segments. Comments are dropped. Backquoted identifiers keep their name.
+    Strings are kept as string tokens so Class.forName("...") can be seen."""
+    out = []
+    for kind, a, b in lexer.segments(text):
+        piece = text[a:b]
+        if kind == "comment":
+            continue
+        if kind == "ident":
+            out.append(("ident", piece[1:-1]))
+        elif kind == "string":
+            out.append(("string", piece))
+        elif kind == "char":
+            out.append(("char", piece))
+        else:
+            for m in _TOKEN.finditer(piece):
+                tok = m.group(0)
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok):
+                    out.append(("ident", tok))
+                else:
+                    out.append(("sym", tok))
+    return out
+
+
+def whitelist_problems(text, rel, lexer):
+    """Token whitelist for every voice source except ReplyGate.kt."""
+    problems = []
+    toks = _tokens(text, lexer)
+    for i, (kind, name) in enumerate(toks):
+        prev = toks[i - 1] if i else (None, None)
+        nxt = toks[i + 1] if i + 1 < len(toks) else (None, None)
+        nxt2 = toks[i + 2] if i + 2 < len(toks) else (None, None)
+        if kind == "string" and "ReplyGate" in name and prev[1] == "(" and i >= 2 and toks[i - 2][1] == "forName":
+            problems.append("%s reflects on ReplyGate through Class.forName" % rel)
+        if kind != "ident":
+            continue
+        if name == "Decision":
+            problems.append("%s names Decision outside ReplyGate.kt" % rel)
+        if name != "ReplyGate":
+            continue
+        if prev[1] in _FORBIDDEN_BEFORE:
+            problems.append("%s uses ReplyGate after %s, which can shadow the gate" % (rel, prev[1]))
+            continue
+        if nxt[1] == "::":
+            problems.append("%s uses a ReplyGate callable or class reference" % rel)
+            continue
+        if not (nxt[1] == "." and nxt2[0] == "ident" and nxt2[1] in ALLOWED_MEMBERS):
+            problems.append("%s uses ReplyGate other than ReplyGate.decide or ReplyGate.PLAYBACK_HOLD_NOTICE" % rel)
+            continue
+        after = toks[i + 3] if i + 3 < len(toks) else (None, None)
+        if after[1] in ("::",) or (after[1] == "." and i + 4 < len(toks) and toks[i + 4][1] in ("class", "javaClass")):
+            problems.append("%s reflects on a ReplyGate member" % rel)
+    # .javaClass on the gate is covered above. Also reject a bare ::class right after ReplyGate, already covered by ::.
+    return problems
+
+
+GRADLE_PINS = {
+    "android-voice-research/app/build.gradle.kts": "a4e0893d11e6a2901330612c4e646aea5d59ead0d45a310108d0105ebeb89d11",
+    "android-voice-research/build.gradle.kts": "c2a1c2908c5ce008b2b24d9761e3cd5c5c213a83505eecd97f82093282a3f37c",
+    "android-voice-research/settings.gradle.kts": "6f64028b7c6c9ea03d3e1ddecd2cfa4b01f9c7682c112d9482da5594a3fff123",
+    "android-voice-research/gradle.properties": "dcf5f697ac8a80e22832d368917886d748cb37525407a228335e1624b41ea189",
+    "android-voice-research/linux-cli/build.gradle.kts": "8509c1eb87d13d24c7a152025994f532108bd161e4de09241e01f82fee71887d",
+}
+_OUTPUTGUARD_DECL = re.compile(r"\b(?:object|class|interface|typealias|val|var|fun)\s+OutputGuard\b")
+
+
+def _one_arg_decide_problems(text, rel, lexer):
+    """Each ReplyGate.decide call in MainActivity must pass exactly one argument."""
+    problems = []
+    toks = _tokens(text, lexer)
+    for i, (kind, name) in enumerate(toks):
+        if kind != "ident" or name != "ReplyGate":
+            continue
+        if i + 3 >= len(toks) or toks[i + 1][1] != "." or toks[i + 2][1] != "decide" or toks[i + 3][1] != "(":
+            continue
+        depth = 0
+        commas = 0
+        args = 0
+        j = i + 4
+        while j < len(toks):
+            t = toks[j][1]
+            if t in "([{":
+                depth += 1
+            elif t in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif t == "," and depth == 0:
+                commas += 1
+            elif depth == 0:
+                args += 1
+            j += 1
+        if commas or args != 1:
+            problems.append("%s calls ReplyGate.decide with other than exactly one argument" % rel)
+    return problems
+
+
+def _module_problems(root, voice):
+    import hashlib
+    problems = []
+    for p in sorted(voice.rglob("*")):
+        if p.is_file() and p.suffix.lower() == ".java":
+            problems.append("%s is a Java source in the voice app" % p.relative_to(root).as_posix())
+    for rel, digest in GRADLE_PINS.items():
+        path = root / rel
+        if not path.is_file():
+            problems.append("%s is missing" % rel)
+            continue
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != digest:
+            problems.append("%s differs from the reviewed voice build file" % rel)
+    return problems
+
 def routing_problems(root=ROOT):
     root = pathlib.Path(root)
     voice = root / "android-voice-research"
     if not voice.is_dir():
-        return []   # no voice app on this branch: nothing to route
+        return ["android-voice-research is missing"]
     problems = []
     main_path, gate_path = voice / MAIN, voice / GATE
     for p in (main_path, gate_path):
@@ -80,8 +200,14 @@ def routing_problems(root=ROOT):
     if problems:
         return problems
     try:
-        main = _code(main_path)
-        gate = _code(gate_path)
+        lexer = _lexer()
+        main = lexer.code_only(main_path.read_text(encoding="utf-8"))
+        gate = lexer.code_only(gate_path.read_text(encoding="utf-8"))
+        problems.extend(whitelist_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
+        problems.extend(_one_arg_decide_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
+        problems.extend(_module_problems(root, voice))
+        if _OUTPUTGUARD_DECL.search(gate):
+            problems.append("ReplyGate.kt declares its own OutputGuard")
     except Exception as exc:
         return ["cannot lex the voice sources: %s: %s" % (type(exc).__name__, exc)]
 
@@ -95,7 +221,7 @@ def routing_problems(root=ROOT):
         if _IMPORT_SHADOW.match(line):
             problems.append("MainActivity.kt imports a different ReplyGate: %s" % line.strip())
         star = _STAR_IMPORT.match(line)
-        if star and not star.group(1).startswith("android."):
+        if star and star.group(1) not in _ALLOWED_STAR:
             problems.append("MainActivity.kt star-imports %s, which can bring in another ReplyGate" % star.group(1))
     if _EXTENSION_DECIDE.search(main):
         problems.append("MainActivity.kt declares an extension decide on ReplyGate")
@@ -171,7 +297,7 @@ def routing_problems(root=ROOT):
     # other callers, and shadowing declarations in any voice source (Muskegon B2)
     src = voice / "app/src/main"
     others = 0
-    for p in sorted(src.rglob("*.kt")):
+    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
         if p in (main_path, gate_path):
             continue
         try:
@@ -181,6 +307,7 @@ def routing_problems(root=ROOT):
             continue
         others += len(_DECIDE.findall(code))
         rel = p.relative_to(root).as_posix()
+        problems.extend(whitelist_problems(p.read_text(encoding="utf-8"), rel, _lexer()))
         if _SHADOW.search(code):
             problems.append("%s declares its own ReplyGate, which can shadow the guard gate" % rel)
         if _DECISION_CTOR.search(code):

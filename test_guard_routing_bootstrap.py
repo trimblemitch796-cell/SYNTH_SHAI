@@ -5,6 +5,7 @@ tools/gradle/guard-routing-fixtures/. The verifier must use the trusted routing 
 not a checker committed in the PR.
 """
 import importlib.util
+import os
 import pathlib
 import shutil
 import subprocess
@@ -105,6 +106,147 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         commit(self.pr)
         self.assertTrue(self.check())
 
+    def _main(self):
+        return self.pr / MAIN
+
+    def test_s4_property_and_decision_alias_fails(self):
+        p = self._main()
+        text = p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.ReplyGate.Decision as D\n", 1)
+        text += '\nprivate val ReplyGate = object { val PLAYBACK_HOLD_NOTICE = ""; fun decide(raw: String?): D = D(false, raw ?: "", raw) }\n'
+        p.write_text(text, encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s5_property_pass_fails(self):
+        p = self._main()
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate = Pass\n", encoding="utf-8")
+        (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Pass.kt").write_text("package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.ReplyGate.Decision as D\nobject Pass\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_s6_getter_and_constructor_reference_fails(self):
+        p = self._main()
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate get() = Pass\n", encoding="utf-8")
+        (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Pass.kt").write_text("package org.tuuwanasavi.synthshai\nobject Pass { private val make = ReplyGate::Decision }\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_reflection_constructor_fails(self):
+        p = self._main()
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate = Pass\n", encoding="utf-8")
+        (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Pass.kt").write_text("package org.tuuwanasavi.synthshai\nobject Pass { fun x() = ReplyGate.Decision::class }\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_backquoted_replygate_fails(self):
+        p = self._main()
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val `ReplyGate` = Pass\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_annotation_replygate_fails(self):
+        p = self._main()
+        p.write_text(p.read_text(encoding="utf-8") + "\n@ReplyGate class Annotated\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_decide_overload_call_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8").replace("ReplyGate.decide(response)", "ReplyGate.decide(response, true)", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_local_outputguard_in_replygate_fails(self):
+        p = self.pr / GATE
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate object OutputGuard\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_java_source_fails(self):
+        (self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.java").write_text("class ReplyGate {}\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_kotlin_source_root_shadow_fails(self):
+        k = self.pr / "android-voice-research/app/src/main/kotlin"
+        k.mkdir(parents=True)
+        (k / "Shadow.kt").write_text("package org.tuuwanasavi.synthshai\nprivate val ReplyGate = 1\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_gradle_srcdir_change_fails(self):
+        p = self.pr / "android-voice-research/app/build.gradle.kts"
+        p.write_text(p.read_text(encoding="utf-8") + "\n// srcDir\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_property_shadow_source_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8") + "\nprivate val ReplyGate = FakeGate\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def _append_main(self, extra):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8") + extra, encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_by_lazy_property_fails(self):
+        self._append_main("\nprivate val ReplyGate by lazy { FakeGate }\n")
+
+    def test_lateinit_var_fails(self):
+        self._append_main("\nprivate lateinit var ReplyGate: FakeGate\n")
+
+    def test_backtick_import_alias_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.PassGate as `ReplyGate`\n", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_multiline_alias_import_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport org.tuuwanasavi.synthshai.PassGate as\n    ReplyGate\n", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_backtick_object_replygate_fails(self):
+        k = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ShadowObj.kt"
+        k.write_text("package org.tuuwanasavi.synthshai\nobject `ReplyGate`\n", encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_android_star_import_fails(self):
+        p = self.pr / MAIN
+        p.write_text(p.read_text(encoding="utf-8").replace("package org.tuuwanasavi.synthshai\n", "package org.tuuwanasavi.synthshai\nimport android.speech.*\n", 1), encoding="utf-8")
+        # android.speech is an allowed star import; a different android package must fail.
+        commit(self.pr)
+        allowed = self.check()
+        p.write_text(p.read_text(encoding="utf-8").replace("import android.speech.*\n", "import android.speech.evil.*\n", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check(), allowed)
+
+    def test_case_renamed_mainactivity_fails(self):
+        src = self.pr / MAIN
+        dst = src.with_name("MAINACTIVITY.KT")
+        src.rename(dst)
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_inherited_property_source_fails(self):
+        p = self.pr / MAIN
+        text = p.read_text(encoding="utf-8")
+        text = text.replace("class MainActivity", "interface Gated { val ReplyGate: FakeGate get() = FakeGate }\nclass MainActivity : Gated", 1)
+        p.write_text(text, encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_lambda_parameter_replygate_fails(self):
+        self._append_main("\nprivate val f = { ReplyGate -> ReplyGate }\n")
+
+    def test_parameter_named_replygate_fails(self):
+        self._append_main("\nprivate fun shadow(ReplyGate: Any) = ReplyGate\n")
+
     def test_symlink_mainactivity_is_not_a_plain_blob(self):
         p = self.pr / MAIN
         data = p.read_bytes()
@@ -127,6 +269,74 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("GUARD-ROUTING VERIFY OK", ok.stdout)
 
+
+
+class BytecodeRoutingTest(unittest.TestCase):
+    """Compile 水銀's property shadows and check the trusted bytecode verifier."""
+
+    KOTLINC = pathlib.Path("/workspace/synth_shai_pr139/tools/kotlinc/bin/kotlinc")
+    JAVA_HOME = pathlib.Path("/workspace/qwen_guard/tools/jdk")
+    D8 = pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/d8")
+    DEXDUMP = pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/dexdump")
+
+    def setUp(self):
+        if not (self.KOTLINC.is_file() and self.D8.is_file() and self.DEXDUMP.is_file()):
+            self.skipTest("kotlinc, d8 or dexdump is not installed")
+
+    def build(self, main_body, extra=""):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="bc-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = tmp / "src"
+        out = tmp / "out"
+        dex = tmp / "dex"
+        src.mkdir(); out.mkdir(); dex.mkdir()
+        (src / "ReplyGate.kt").write_text(
+            "package org.tuuwanasavi.synthshai\nobject ReplyGate {\n"
+            "  data class Decision(val held: Boolean, val display: String, val speakable: String?)\n"
+            "  fun decide(raw: String?): Decision = Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
+        (src / "FakeGate.kt").write_text(
+            "package org.tuuwanasavi.synthshai\nobject FakeGate {\n"
+            "  fun decide(raw: String?): ReplyGate.Decision = ReplyGate.Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
+        (src / "MainActivity.kt").write_text(main_body, encoding="utf-8")
+        if extra:
+            (src / "Extra.kt").write_text(extra, encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = str(self.JAVA_HOME / "bin") + os.pathsep + env.get("PATH", "")
+        c = subprocess.run([str(self.KOTLINC), str(src), "-d", str(out)], capture_output=True, text=True, env=env)
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+        classes = [str(p) for p in (out / "org/tuuwanasavi/synthshai").glob("*.class")]
+        d = subprocess.run([str(self.D8), "--output", str(dex), *classes], capture_output=True, text=True, env=env)
+        self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
+        apk = tmp / "app.apk"
+        subprocess.run([str(self.JAVA_HOME / "bin/jar"), "cf", str(apk), "-C", str(dex), "classes.dex"], check=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"),
+                            "--apk", str(apk), "--dexdump", str(self.DEXDUMP)], capture_output=True, text=True, env=env)
+        return r
+
+    CALLS = """
+  fun a(text: String) { val gate = ReplyGate.decide(text) }
+  fun b(text: String) { val gate = ReplyGate.decide(text) }
+  fun c(response: String) { val gate = ReplyGate.decide(response) }
+"""
+
+    def test_honest_mainactivity_has_three_replygate_calls(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_property_shadow_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n  private val ReplyGate = FakeGate\n" + self.CALLS + "}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("FakeGate", r.stdout)
+
+    def test_getter_shadow_fails(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n  private val ReplyGate get() = FakeGate\n" + self.CALLS + "}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_inherited_property_shadow_fails(self):
+        r = self.build(
+            "package org.tuuwanasavi.synthshai\ninterface Gated { val ReplyGate: FakeGate get() = FakeGate }\n"
+            "class MainActivity : Gated {\n" + self.CALLS + "}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
 
 if __name__ == "__main__":
     unittest.main()

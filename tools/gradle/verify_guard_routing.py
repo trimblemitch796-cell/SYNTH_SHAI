@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 
-VOICE_MAIN = "android-voice-research/app/src/main"
+VOICE_MAIN = "android-voice-research"
 ROUTING_REL = "tools/gradle/guard-routing/guard_routing_check.py"
 LEXER_REL = "tools/gradle/guard-routing/kotlin_lexer.py"
 
@@ -72,8 +72,6 @@ def _pr_voice_files(pr):
         meta, path = entry.split(b"\t", 1)
         mode, kind, obj = meta.split()
         rel = path.decode("utf-8")
-        if not rel.endswith(".kt"):
-            continue
         if kind != b"blob" or mode not in (b"100644", b"100755"):
             return None, "%s in the PR commit is not a plain file" % rel
         blob = _git(pr, "cat-file", "blob", obj.decode())
