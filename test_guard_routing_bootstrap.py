@@ -59,7 +59,7 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         text = p.read_text(encoding="utf-8")
         self.assertEqual(text.count("ReplyGate.decide("), 3)
         text = text.replace("ReplyGate.decide(text)", "ReplyGate.Decision(false, text, text)")
-        text = text.replace("ReplyGate.decide(response)", "ReplyGate.Decision(false, response, response)")
+        text = text.replace("ReplyGate.decide(text)", "ReplyGate.Decision(false, response, response)")
         p.write_text(text, encoding="utf-8")
         commit(self.pr)
         self.assertTrue(self.check())
@@ -79,7 +79,7 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         p = self.pr / MAIN
         text = p.read_text(encoding="utf-8")
         text = text.replace("ReplyGate.decide(text)", "ReplyGate.Decision(false, text, text)")
-        text = text.replace("ReplyGate.decide(response)", "ReplyGate.Decision(false, response, response)")
+        text = text.replace("ReplyGate.decide(text)", "ReplyGate.Decision(false, response, response)")
         p.write_text(text, encoding="utf-8")
         checker = self.pr / "android-app/tools/guard_routing_check.py"
         checker.parent.mkdir(parents=True, exist_ok=True)
@@ -152,7 +152,7 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
 
     def test_decide_overload_call_fails(self):
         p = self.pr / MAIN
-        p.write_text(p.read_text(encoding="utf-8").replace("ReplyGate.decide(response)", "ReplyGate.decide(response, true)", 1), encoding="utf-8")
+        p.write_text(p.read_text(encoding="utf-8").replace("ReplyGate.decide(text)", "ReplyGate.decide(response, true)", 1), encoding="utf-8")
         commit(self.pr)
         self.assertTrue(self.check())
 
@@ -309,6 +309,46 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         commit(self.pr)
         self.assertTrue(self.check())
 
+
+    def test_x3_details_from_result_get_or_null_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "details=result.getOrNull().orEmpty()", 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_x3b_details_from_result_get_or_default_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, 'details=result.getOrDefault("")', 1), encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_x4_also_capture_of_decoded_output_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        t = t.replace("private var details=", "private var lastRaw=""\n private var details=", 1)
+        t = t.replace(".decodeToString()})}", ".decodeToString().also{lastRaw=it}})}", 1)
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        t = t.replace(old, "details=lastRaw", 1)
+        p.write_text(t, encoding="utf-8")
+        commit(self.pr)
+        self.assertTrue(self.check())
+
+    def test_n1_trailing_lambda_on_decide_fails(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = ".decodeToString()})}"
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, '.decodeToString()}){OutputGuard.Guarded(false,null,null,it?:"")}}', 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("trailing lambda" in x for x in found), found)
+
     def test_debug_source_set_fails(self):
         d = self.pr / "android-voice-research/app/src/debug/java"
         d.mkdir(parents=True)
@@ -386,6 +426,8 @@ class BytecodeRoutingTest(unittest.TestCase):
             "package org.tuuwanasavi.synthshai\nobject FakeGate {\n"
             "  fun decide(raw: String?): ReplyGate.Decision = ReplyGate.Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "MainActivity.kt").write_text(main_body, encoding="utf-8")
+        (src / "LocalEngine.kt").write_text(
+            "package org.tuuwanasavi.synthshai\nobject LocalEngine { fun generate(): ByteArray = byteArrayOf(1) }\n", encoding="utf-8")
         (src / "Sinks.kt").write_text(
             "package org.tuuwanasavi.synthshai\n"
             "class ReplyPanel {\n"
@@ -416,6 +458,7 @@ class BytecodeRoutingTest(unittest.TestCase):
   fun a(text: String) { val gate = ReplyGate.decide(text) }
   fun b(text: String) { val gate = ReplyGate.decide(text) }
   fun c(response: String) { val gate = ReplyGate.decide(response) }
+  fun generated(): String = LocalEngine.generate().decodeToString()
 """
 
     def test_honest_mainactivity_has_three_replygate_calls(self):

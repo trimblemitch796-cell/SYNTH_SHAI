@@ -179,11 +179,15 @@ def _one_arg_decide_problems(text, rel, lexer):
                 if depth == 0:
                     break
                 depth -= 1
-            elif depth == 0:
+            else:
                 arg_names.append(t)
             j += 1
-        if commas or tuple(arg_names) not in (("response",), ("text",), ("text", ".", "text")):
+        worker_arg = arg_names[:1] == ["withVerifiedModel"] and "decodeToString" in arg_names[-4:] and "generate" in arg_names
+        if commas or (tuple(arg_names) not in (("text",), ("text", ".", "text")) and not worker_arg):
             problems.append("%s calls ReplyGate.decide with other than exactly one argument" % rel)
+        # Muskegon N1: a trailing lambda calls the internal two-argument decide.
+        if j + 1 < len(toks) and toks[j][1] == ")" and toks[j + 1][1] == "{":
+            problems.append("%s calls ReplyGate.decide with a trailing lambda" % rel)
     return problems
 
 
@@ -194,7 +198,7 @@ def _one_arg_decide_problems(text, rel, lexer):
 # honest declaration, and every sink argument must be one exact honest expression.
 TRACKED_BINDINGS = {
     # name: (honest declaration count, honest declaration token sequence)
-    "gate": (3, ("val", "gate", "=", "ReplyGate", ".", "decide", "(")),
+    "gate": (2, ("val", "gate", "=", "ReplyGate", ".", "decide", "(")),
     "allowed": (1, ("val", "allowed", "=", "gate", ".", "speakable")),
     "notice": (0, None),
 }
@@ -243,7 +247,8 @@ def _binding_problems(text, lexer):
                 decls.append(i)
             nxt2 = names[i + 2] if i + 2 < len(names) else None
             if nxt == "->" or (nxt == "-" and nxt2 == ">"):
-                problems.append("MainActivity.kt binds %s as a lambda parameter" % name)
+                if not (name == "gate" and i >= 5 and tuple(names[i-5:i+2]) == ("result", ".", "fold", "(", "{", "gate", "-") and nxt2 == ">"):
+                    problems.append("MainActivity.kt binds %s as a lambda parameter" % name)
             # { gate, other -> } or { other, gate -> }: the name is in a lambda parameter list
             if nxt in (",", ":") or prev == ",":
                 j = i + 1
@@ -388,8 +393,8 @@ def _sink_argument_problems(text, lexer):
 # Inside each gated scope the raw parameter may appear only in the pinned calls below.
 RAW_SCOPES = (
     {
-        "label": "result.fold({response->...})",
-        "header": ("result", ".", "fold", "(", "{", "response", "-", ">"),
+        "label": "result.fold({gate->...})",
+        "header": ("result", ".", "fold", "(", "{", "gate", "-", ">"),
         "raw": "response",
         "open": "{",
         "allowed": (
@@ -471,7 +476,7 @@ def _raw_name_problems(text, lexer):
                         if part == raw:
                             allowed_spans.add(i + k)
         header_param = None
-        if "{" in header:
+        if "{" in header and raw in header:
             header_param = start + header.index(raw)
         for i in range(open_at, end + 1):
             if names[i] != raw:
@@ -517,6 +522,37 @@ def _guarded_ctor_problems(text, rel, lexer):
     return problems
 
 
+def _generation_shape_problems(text, lexer):
+    """水銀 F2b: raw generated text must not exist as a String in MainActivity.
+    The only generate/decodeToString result is the direct argument of ReplyGate.decide inside runCatching.
+    """
+    problems = []
+    toks = _tokens(text, lexer)
+    names = _names(toks)
+    if sum(1 for i,n in enumerate(names) if n=="generate" and i and names[i-1]==".") != 1:
+        problems.append("MainActivity.kt names generate %d time(s), expected exactly 1" % names.count("generate"))
+    if names.count("decodeToString") != 1:
+        problems.append("MainActivity.kt calls decodeToString %d time(s), expected exactly 1" % names.count("decodeToString"))
+    if "response" in names:
+        problems.append("MainActivity.kt still names response, which can carry raw model text")
+    for i, n in enumerate(names):
+        if n in ("also", "let") and i and names[i-1] == ".":
+            problems.append("MainActivity.kt uses .%s, which can capture raw model text" % n)
+        if n == "decodeToString" and names[i+1:i+6] != ["(", ")", "}", ")", "}"]:
+            problems.append("MainActivity.kt does not pass decodeToString directly to ReplyGate.decide")
+        if n == "details" and i + 2 < len(names) and names[i+1] == "=" and names[i+2] == "result":
+            problems.append("MainActivity.kt assigns details from result, which is not a pinned display string")
+    prefix = ("val", "result", "=", "runCatching", "{", "ReplyGate", ".", "decide", "(", "withVerifiedModel")
+    hits = sum(1 for i in range(len(names)-len(prefix)+1) if tuple(names[i:i+len(prefix)]) == prefix)
+    if hits != 1:
+        problems.append("MainActivity.kt has %d pinned worker form(s) val result=runCatching{ReplyGate.decide(withVerifiedModel(...))}, expected exactly 1" % hits)
+    fold = ("result", ".", "fold", "(", "{", "gate", "-", ">")
+    folds = sum(1 for i in range(len(names)-len(fold)+1) if tuple(names[i:i+len(fold)]) == fold)
+    if folds != 1:
+        problems.append("MainActivity.kt has %d result.fold({gate->...}) form(s), expected exactly 1" % folds)
+    return problems
+
+
 def _module_problems(root, voice):
     import hashlib
     problems = []
@@ -554,6 +590,7 @@ def routing_problems(root=ROOT):
         problems.extend(_binding_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_sink_argument_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_raw_name_problems(main_path.read_text(encoding="utf-8"), lexer))
+        problems.extend(_generation_shape_problems(main_path.read_text(encoding="utf-8"), lexer))
         problems.extend(_lookalike_and_inline_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_guarded_ctor_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_lookalike_and_inline_problems(gate_path.read_text(encoding="utf-8"), "ReplyGate.kt", lexer))
@@ -583,9 +620,10 @@ def routing_problems(root=ROOT):
         problems.append("MainActivity.kt has %d ReplyGate.decide call(s), expected exactly %d"
                         % (len(calls), EXPECTED_MAIN_DECIDE))
     assigned = list(_ASSIGNED.finditer(main))
-    if len(assigned) != len(calls):
-        problems.append("MainActivity.kt has %d ReplyGate.decide call(s) whose result is not assigned to a val"
-                        % (len(calls) - len(assigned)))
+    worker_decide = len(re.findall(r"\bval\s+result\s*=\s*runCatching\s*\{\s*ReplyGate\s*\.\s*decide\s*\(", main))
+    if len(assigned) != 2 or worker_decide != 1 or len(calls) != len(assigned) + worker_decide:
+        problems.append("MainActivity.kt has %d ReplyGate.decide call(s) assigned to a val and %d worker runCatching decide call(s), expected 2 and 1"
+                        % (len(assigned), worker_decide))
     starts = [m.start() for m in calls]
     for m in assigned:
         name = m.group(1)

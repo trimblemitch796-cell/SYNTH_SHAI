@@ -24,7 +24,7 @@ MAIN = "Lorg/tuuwanasavi/synthshai/MainActivity;"
 MAIN_PREFIX = "Lorg/tuuwanasavi/synthshai/MainActivity"
 REAL = "Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:"
 EXPECTED = 3
-INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.(\w+):)")
+INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.([\w$]+):([^\s]+))")
 CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
 
 
@@ -50,6 +50,7 @@ def problems_from_dump(text):
     current = None
     real = 0
     other = []
+    generates = 0
     seen_main = False
     for line in text.splitlines():
         m = CLASS.search(line)
@@ -65,23 +66,72 @@ def problems_from_dump(text):
         inv = INVOKE.search(line)
         if not inv:
             continue
-        target, method = inv.group(1), inv.group(2)
-        if method != "decide":
+        target, method, desc = inv.group(1), inv.group(2), inv.group(3)
+        if method == "decide" or method.startswith("decide$"):
+            if target.startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;.") and method == "decide" and desc.startswith("(Ljava/lang/String;)"):
+                real += 1
+            elif target.startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;."):
+                other.append(target)
+            elif method == "decide" or method.startswith("decide$"):
+                other.append(target)
             continue
-        if target.startswith(REAL):
-            real += 1
-        else:
-            other.append(target)
+        if method == "generate" and "LocalEngine;.generate" in target:
+            generates += 1
     problems = []
     if not seen_main:
         problems.append("MainActivity is not in the APK")
     if real != EXPECTED:
         problems.append("MainActivity has %d call(s) to ReplyGate.decide, expected exactly %d" % (real, EXPECTED))
     if other:
-        problems.append("MainActivity calls decide on another owner: %s" % ", ".join(sorted(set(other))))
+        problems.append("MainActivity calls decide on another owner or overload: %s" % ", ".join(sorted(set(other))))
+    if generates != 1:
+        problems.append("MainActivity has %d LocalEngine.generate call(s), expected exactly 1" % generates)
     return problems
 
 
+
+
+def generation_result_problems(text):
+    """The decoded model output must be returned straight to ReplyGate.decide.
+
+    In the MainActivity lambda that calls LocalEngine.generate, decodeToString must be
+    followed only by move-result-object and then return-object. A capture such as
+    .also { lastRaw = it } inserts a field write before the return.
+    """
+    current = None
+    lines = text.splitlines()
+    problems = []
+    decodes = 0
+    for i, line in enumerate(lines):
+        m = CLASS.search(line)
+        if m:
+            current = m.group(1)
+            continue
+        if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+            continue
+        if "decodeToString:" not in line or "invoke-" not in line:
+            continue
+        decodes += 1
+        seen_move = False
+        ok = False
+        for later in lines[i + 1:i + 8]:
+            if "Class descriptor" in later or later.strip().startswith("name"):
+                break
+            body = later.split("|", 1)[-1]
+            if "move-result-object" in body:
+                seen_move = True
+                continue
+            if "return-object" in body:
+                ok = seen_move
+                break
+            if body.strip() and not body.strip().startswith("catches") and ":" in body:
+                # any other instruction before the return is a capture or reuse
+                break
+        if not ok:
+            problems.append("decoded model output is not returned directly after decodeToString")
+    if decodes != 1:
+        problems.append("MainActivity has %d decodeToString call(s), expected exactly 1" % decodes)
+    return problems
 
 GUARDED = "Lorg/tuuwanasavi/synthshai/ReplyGate$GuardedText;"
 SINK_TYPES = {
@@ -152,6 +202,7 @@ def main(argv=None):
         text = dexdump_text(find_apk(target), dexdump)
         found = problems_from_dump(text)
         found.extend(sink_type_problems(text))
+        found.extend(generation_result_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
         return 1
