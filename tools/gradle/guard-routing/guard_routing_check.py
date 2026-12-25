@@ -674,12 +674,117 @@ def _fold_sink_problems(text, lexer):
     return problems
 
 
+VOICE_PATH_ALLOWLIST = {
+    "android-voice-research/.gitignore",
+    "android-voice-research/ANDROID_LOGIN_PREFLIGHT.md",
+    "android-voice-research/BUILD_MATRIX.md",
+    "android-voice-research/CONFIRMED_REPLY_08.md",
+    "android-voice-research/LOCAL_CHAT_REVIEW_034.md",
+    "android-voice-research/README.md",
+    "android-voice-research/REVIEWED_QWEN_09.md",
+    "android-voice-research/V023_INTEGRATED_UPDATE_20261107.md",
+    "android-voice-research/VOICE_OUTPUT_GUARD.md",
+    "android-voice-research/app/build.gradle.kts",
+    "android-voice-research/app/src/main/AndroidManifest.xml",
+    "android-voice-research/app/src/main/cpp/CMakeLists.txt",
+    "android-voice-research/app/src/main/cpp/LoadDiagnostics.h",
+    "android-voice-research/app/src/main/cpp/ModelFilePreflight.h",
+    "android-voice-research/app/src/main/cpp/chat.cpp",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/AndroidMicrophonePort.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ConfirmedFixedReply.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/GenerationExitInfo.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/MainActivity.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/MicrophoneProbe.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/OfflineReplies.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/RecognitionTiming.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyPanel.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReviewedTurn.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/UshaiVoiceGate.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VoiceLoop.kt",
+    "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/auth/AndroidPkcePreflight.kt",
+    "android-voice-research/app/src/main/res/raw/llama_license.txt",
+    "android-voice-research/app/src/main/res/values/strings.xml",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/ChatHistoryCodecTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/ConfirmedFixedReplyTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/Gate3DisplayFixesTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/GenerationExitInfoTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/MicrophoneProbeTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/OfflineRepliesTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/PlaybackHoldNoticeTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/RecognitionTimingTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/ReplyGateTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/ReplyPanelTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/ReviewedTurnTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/UshaiVoiceGateTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/VerifiedModelStoreTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/VoiceLoopTest.kt",
+    "android-voice-research/app/src/test/java/org/tuuwanasavi/synthshai/auth/AndroidPkcePreflightTest.kt",
+    "android-voice-research/app/src/test/resources/ushai-oracle.tsv",
+    "android-voice-research/build.gradle.kts",
+    "android-voice-research/gradle.properties",
+    "android-voice-research/linux-cli/build.gradle.kts",
+    "android-voice-research/linux-cli/src/main/kotlin/org/tuuwanasavi/synthshai/LinuxOfflineChat.kt",
+    "android-voice-research/linux-cli/src/test/kotlin/org/tuuwanasavi/synthshai/LinuxOfflineCliTest.kt",
+    "android-voice-research/native-tests/LOAD_DIAGNOSTICS.md",
+    "android-voice-research/native-tests/load_diagnostics_test.cpp",
+    "android-voice-research/native-tests/model_file_preflight_test.cpp",
+    "android-voice-research/settings.gradle.kts",
+    "android-voice-research/tools/emulator_local_chat_smoke.py",
+    "android-voice-research/tools/emulator_quiz_smoke.py",
+}
+
+
+def _build_config_problems(root, voice):
+    """水銀 F-G1: Gradle 8.9 prefers settings.gradle / build.gradle over the pinned .kts files,
+    and buildSrc/ runs automatically. Reject every build-script or Gradle-config file under
+    android-voice-research/ that is not one of GRADLE_PINS, plus prebuilt native libraries.
+
+    Allowed, and hash-pinned below: the five GRADLE_PINS.
+    Rejected: any other *.gradle or *.gradle.kts, anything under buildSrc/ or gradle/,
+    init scripts, local.properties, any extra gradle.properties, *.so, *.a, and jniLibs/.
+    """
+    problems = []
+    pins = set(GRADLE_PINS)
+    for p in sorted(voice.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        parts = p.relative_to(voice).parts
+        if (p.is_file() or p.is_symlink()) and rel not in VOICE_PATH_ALLOWLIST:
+            problems.append("%s is not in the voice path allowlist" % rel)
+        name = p.name.lower()
+        if "buildsrc" in [x.lower() for x in parts]:
+            problems.append("%s is under buildSrc, which Gradle runs automatically" % rel)
+            continue
+        if parts and parts[0].lower() == "gradle":
+            problems.append("%s is under gradle/, which is not a pinned wrapper" % rel)
+            continue
+        if "jnilibs" in [x.lower() for x in parts]:
+            problems.append("%s is under jniLibs, which can package a prebuilt native library" % rel)
+            continue
+        if not p.is_file() and not p.is_symlink():
+            continue
+        if name.endswith(".gradle") or name.endswith(".gradle.kts"):
+            if rel not in pins:
+                problems.append("%s is a build script that is not pinned" % rel)
+            continue
+        if name == "local.properties" or (name == "gradle.properties" and rel not in pins):
+            problems.append("%s is a Gradle properties file that is not pinned" % rel)
+            continue
+        if name.endswith(".so") or name.endswith(".a"):
+            problems.append("%s is a prebuilt native library" % rel)
+    return problems
+
+
 def _module_problems(root, voice):
     import hashlib
     problems = []
     for p in sorted(voice.rglob("*")):
         if p.is_file() and p.suffix.lower() == ".java":
             problems.append("%s is a Java source in the voice app" % p.relative_to(root).as_posix())
+    problems.extend(_build_config_problems(root, voice))
     for rel, digest in GRADLE_PINS.items():
         path = root / rel
         if not path.is_file():

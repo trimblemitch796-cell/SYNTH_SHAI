@@ -96,6 +96,40 @@ def _pr_voice_files(pr):
     return files, None
 
 
+
+ANDROID_APP_BUILD_ALLOWED = {
+    "android-app/app/build.gradle.kts",
+    "android-app/build.gradle.kts",
+    "android-app/gradle.properties",
+    "android-app/linux-cli/build.gradle.kts",
+    "android-app/settings.gradle.kts",
+}
+
+
+def _android_app_build_problems(pr):
+    """Same Gradle-precedence gap on the android-app side (Suigin F-G1)."""
+    listed = _git(pr, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "android-app")
+    if listed.returncode:
+        return ["cannot list android-app in the PR commit"]
+    problems = []
+    for raw in listed.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8")
+        parts = rel.split("/")
+        name = parts[-1].lower()
+        low = [x.lower() for x in parts]
+        if "buildsrc" in low or "jnilibs" in low or (len(parts) > 1 and parts[1].lower() == "gradle"):
+            problems.append("%s is a Gradle or native-library path that is not allowed" % rel)
+            continue
+        if name.endswith(".gradle") or name.endswith(".gradle.kts") or name in ("gradle.properties", "local.properties"):
+            if rel not in ANDROID_APP_BUILD_ALLOWED:
+                problems.append("%s is an android-app build file that is not allowed" % rel)
+        if name.endswith(".so") or name.endswith(".a"):
+            problems.append("%s is a prebuilt native library" % rel)
+    return problems
+
+
 def problems(pr, trusted):
     routing, err = _load_routing(trusted)
     if err:
@@ -113,7 +147,9 @@ def problems(pr, trusted):
             found = routing.routing_problems(root)
         except Exception as exc:
             return ["trusted routing check could not run: %s: %s" % (type(exc).__name__, exc)]
-    return list(found)
+    found = list(found)
+    found.extend(_android_app_build_problems(pr))
+    return found
 
 
 def main(argv=None):

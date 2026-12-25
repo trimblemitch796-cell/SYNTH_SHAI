@@ -801,6 +801,118 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         found = self.check()
         self.assertTrue(any("decode the generate result immediately" in x for x in found), found)
 
+
+    def _add_committed(self, rel, data):
+        path = self.pr / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        else:
+            path.write_bytes(data)
+        commit(self.pr)
+
+    def test_groovy_settings_gradle_fails(self):
+        self._add_committed("android-voice-research/settings.gradle", "rootProject.name = 'x'\n")
+        found = self.check()
+        self.assertTrue(any("not pinned" in x for x in found), found)
+
+    def test_groovy_app_build_gradle_fails(self):
+        self._add_committed("android-voice-research/app/build.gradle", "plugins { id 'com.android.application' }\n")
+        found = self.check()
+        self.assertTrue(any("not pinned" in x for x in found), found)
+
+    def test_buildsrc_fails(self):
+        self._add_committed("android-voice-research/buildSrc/build.gradle.kts", "plugins { }\n")
+        found = self.check()
+        self.assertTrue(any("buildSrc" in x for x in found), found)
+
+    def test_prebuilt_so_fails(self):
+        self._add_committed("android-voice-research/app/prebuilt/libshai_local.so", b"\x7fELF")
+        found = self.check()
+        self.assertTrue(any("jniLibs" in x or "prebuilt" in x for x in found), found)
+
+    def test_android_app_groovy_settings_fails(self):
+        self._add_committed("android-app/settings.gradle", "rootProject.name = 'x'\n")
+        found = self.check()
+        self.assertTrue(any("android-app" in x for x in found), found)
+
+
+    def test_evil_settings_and_cpp_evil_fails(self):
+        self._add_committed("android-voice-research/settings.gradle", "gradle.beforeProject { }\n")
+        self._add_committed("android-voice-research/app/src/main/cpp-evil/CMakeLists.txt", "add_library(shai_local SHARED chat.cpp)\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_stray_android_mk_fails(self):
+        self._add_committed("android-voice-research/app/src/main/jni/Android.mk", "include $(BUILD_SHARED_LIBRARY)\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_app_build_gradle_fails(self):
+        self._add_committed('android-voice-research/app/build.gradle', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_settings_gradle_fails(self):
+        self._add_committed('android-voice-research/settings.gradle', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_buildsrc_fails(self):
+        self._add_committed('android-voice-research/buildSrc/build.gradle.kts', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_gradle_init_fails(self):
+        self._add_committed('android-voice-research/gradle/init.gradle', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_app_extra_gradle_fails(self):
+        self._add_committed('android-voice-research/app/extra.gradle', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_evil_libs_so_fails(self):
+        self._add_committed('android-voice-research/app/evil-libs/arm64-v8a/libshai_local.so', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_app_libs_so_fails(self):
+        self._add_committed('android-voice-research/app/libs/x.so', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_muskegon_versions_toml_fails(self):
+        self._add_committed('android-voice-research/gradle/libs.versions.toml', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_unknown_voice_root_file_fails(self):
+        self._add_committed('android-voice-research/unknown.txt', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_unknown_app_file_fails(self):
+        self._add_committed('android-voice-research/app/unknown.txt', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_cmake_fails(self):
+        self._add_committed('android-voice-research/app/src/main/cpp-evil/CMakeLists.txt', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_jar_fails(self):
+        self._add_committed('android-voice-research/app/libs/x.jar', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
+    def test_extra_aar_fails(self):
+        self._add_committed('android-voice-research/app/libs/x.aar', "x\n")
+        found = self.check()
+        self.assertTrue(any("allowlist" in x for x in found), found)
+
     def test_unexpected_cpp_file_fails(self):
         cpp = self.pr / "android-voice-research/app/src/main/cpp"
         cpp.mkdir(parents=True, exist_ok=True)
@@ -1222,6 +1334,23 @@ class BytecodeRoutingTest(unittest.TestCase):
     def test_bytecode_try_decide_rethrow_fails(self):
         r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { try { return ReplyGate.decide(LocalEngine.generate().decodeToString()) } catch (e: Exception) { throw e } }\n"))
         self.assertNotEqual(r.returncode, 0, r.stdout)
+
+
+    def test_extra_apk_so_fails(self):
+        import zipfile
+        src = pathlib.Path("/tmp/b-v16/android-voice-research/app/build/outputs/apk/debug/app-debug.apk")
+        if not src.is_file():
+            self.skipTest("honest voice APK is not present")
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="so-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dst = tmp / "app-debug.apk"
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("lib/arm64-v8a/libevil.so", b"\x7fELF")
+        r = subprocess.run([sys.executable, str(ROOT / "tools/gradle/verify_guard_calls.py"), "--apk", str(dst)], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("unexpected native entry", r.stdout)
 
     def test_bytecode_assigned_bytes_fails(self):
         r = self.build(self.leak_main("  fun generated(): ReplyGate.Decision { val raw = LocalEngine.generate(); return ReplyGate.decide(raw.decodeToString()) }\n"))

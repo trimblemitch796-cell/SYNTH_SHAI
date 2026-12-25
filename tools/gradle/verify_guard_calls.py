@@ -73,7 +73,6 @@ def dexdump_text(apk, dexdump):
 
 
 INSN = re.compile(r"^\s*[0-9a-f]+:\s+(?:(?:[0-9a-f]{4}\s+)*[0-9a-f]{4}\s+)?\|\s*[0-9a-f]+:\s+(\S+)(?:\s+(.*))?$")
-BARE_INSN = re.compile(r"^\s*(invoke-\S+|move-result-object|return-object)\b(.*)$")
 ACCESS = re.compile(r"^\s*access\s+:\s+0x[0-9a-f]+\s+\(([^)]*)\)\s*$")
 NAME = re.compile(r"^\s*name\s+:\s+'([^']+)'\s*$")
 
@@ -784,6 +783,74 @@ def find_apk(artifact):
     return apk
 
 
+
+def native_lib_problems(apk):
+    """Reject any native library in the APK other than lib/<abi>/libshai_local.so.
+
+    This does not prove libshai_local.so was built from the pinned C++.
+    """
+    problems = []
+    with zipfile.ZipFile(apk) as z:
+        libs = [n for n in z.namelist() if n.endswith(".so") or n.startswith("lib/")]
+    for n in libs:
+        parts = n.split("/")
+        if len(parts) == 3 and parts[0] == "lib" and parts[2] == "libshai_local.so":
+            continue
+        problems.append("APK contains unexpected native entry %s" % n)
+    return problems
+
+
+
+def native_jni_export_problems(apk):
+    """Fallback for native integrity: libshai_local.so may define only one Java_ export.
+
+    This does not prove the library was built from the pinned C++.
+    """
+    import struct
+    problems = []
+    with zipfile.ZipFile(apk) as z:
+        names = [n for n in z.namelist() if n.endswith("/libshai_local.so")]
+        blobs = [(n, z.read(n)) for n in names]
+    for name, data in blobs:
+        if data[:4] != b"\x7fELF" or data[4] != 2:
+            problems.append("%s is not a 64-bit ELF library" % name)
+            continue
+        e_shoff = struct.unpack_from("<Q", data, 40)[0]
+        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+        secs = []
+        for i in range(e_shnum):
+            off = e_shoff + i * e_shentsize
+            secs.append(struct.unpack_from("<IIQQQQIIQQ", data, off))
+        def sec_name(n):
+            base = secs[e_shstrndx][4]
+            end = data.index(b"\0", base + n)
+            return data[base + n:end]
+        dynsym = dynstr = None
+        for s in secs:
+            nm = sec_name(s[0])
+            if nm == b".dynsym":
+                dynsym = s
+            elif nm == b".dynstr":
+                dynstr = s
+        if dynsym is None or dynstr is None:
+            problems.append("%s has no dynamic symbol table" % name)
+            continue
+        found = []
+        count = dynsym[5] // 24
+        for i in range(count):
+            off = dynsym[4] + i * 24
+            st_name, st_info, st_other, st_shndx = struct.unpack_from("<IBBH", data, off)
+            if st_shndx == 0:
+                continue
+            end = data.index(b"\0", dynstr[4] + st_name)
+            sym = data[dynstr[4] + st_name:end].decode("ascii", "replace")
+            if sym.startswith("Java_"):
+                found.append(sym)
+        if found != ["Java_org_tuuwanasavi_synthshai_LocalEngine_generate"]:
+            problems.append("%s exports Java_ symbols %s, expected only LocalEngine.generate" % (name, found))
+    return problems
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--apk", type=pathlib.Path)
@@ -811,6 +878,8 @@ def main(argv=None):
         found.extend(native_generate_problems(text))
         found.extend(same_lambda_problems(text))
         found.extend(guarded_ctor_problems(text))
+        found.extend(native_lib_problems(find_apk(target)))
+        found.extend(native_jni_export_problems(find_apk(target)))
         found.extend(reflection_problems(text))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print("GUARD-CALLS VERIFY FAIL: %s" % exc)
