@@ -1019,6 +1019,76 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertTrue("loadClass" in r.stdout or "extends a ClassLoader" in r.stdout, r.stdout)
 
 
+
+    def test_claude_leakraw_const_strings_fail(self):
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun c(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun leakRaw(): String {\n"
+            "    val raw = LocalEngine.generate().decodeToString()\n"
+            "    val x = \"invoke- ReplyGate;.decide:\"\n"
+            "    val y = \"return-object\"\n"
+            "    return raw + x + y\n"
+            "  }\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+
+    def test_same_lambda_const_string_cannot_spoof_decide(self):
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun c(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun generated(): String {\n"
+            "    val raw = LocalEngine.generate().decodeToString()\n"
+            "    val spoof = \"invoke-virtual {v0}, Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)V\"\n"
+            "    return raw + spoof\n"
+            "  }\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("not in the same MainActivity lambda", r.stdout)
+
+    def test_same_lambda_const_string_cannot_spoof_generate(self):
+        main = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class MainActivity {\n"
+            "  fun a(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun b(text: String) { val gate = ReplyGate.decide(text) }\n"
+            "  fun generated(): ReplyGate.Decision {\n"
+            "    val raw = \"x\".encodeToByteArray()\n"
+            "    val decoded = raw.decodeToString()\n"
+            "    val spoof = \"invoke-virtual {v1}, Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:()[B\"\n"
+            "    return ReplyGate.decide(decoded + spoof)\n"
+            "  }\n"
+            "  fun elsewhere(): ByteArray = LocalEngine.generate()\n"
+            "  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }\n"
+            "}\n"
+        )
+        r = self.build(main)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("not in the same MainActivity lambda", r.stdout)
+
+    def test_const_string_guardedtext_ctor_does_not_false_positive(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "object Note {\n"
+            "  fun show(): String = \"invoke-direct {v0}, Lorg/tuuwanasavi/synthshai/ReplyGate\\$GuardedText;.<init>:(Ljava/lang/String;)V\"\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_bytecode_compiled_alternate_decoder_fails(self):
         extra = (
             "package org.tuuwanasavi.synthshai\n"

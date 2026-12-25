@@ -71,6 +71,29 @@ def dexdump_text(apk, dexdump):
 
 
 
+
+INSN = re.compile(r"^\s*[0-9a-f]+:\s+(?:(?:[0-9a-f]{4}\s+)*[0-9a-f]{4}\s+)?\|\s*[0-9a-f]+:\s+(\S+)(?:\s+(.*))?$")
+BARE_INSN = re.compile(r"^\s*(invoke-\S+|move-result-object|return-object)\b(.*)$")
+ACCESS = re.compile(r"^\s*access\s+:\s+0x[0-9a-f]+\s+\(([^)]*)\)\s*$")
+NAME = re.compile(r"^\s*name\s+:\s+'([^']+)'\s*$")
+
+
+def instruction(line):
+    """Opcode and operands of one dexdump instruction, or (None, None).
+
+    Only the mnemonic after the '|offset:' prefix counts. Operand text, including a
+    const-string, is never searched for an opcode or a call name (Claude F1 on v14).
+    Bare synthetic lines that start with the opcode are accepted for unit fixtures.
+    """
+    m = INSN.match(line)
+    if m:
+        return m.group(1), m.group(2) or ""
+    m = BARE_INSN.match(line)
+    if m:
+        return m.group(1), m.group(2) or ""
+    return None, None
+
+
 def dex_lines(text):
     """Split dexdump output only on \n.
 
@@ -242,6 +265,71 @@ def reflection_problems(text):
     return problems
 
 
+
+def _regs(operands):
+    m = re.search(r"\{([^}]*)\}", operands)
+    if not m:
+        return []
+    body = m.group(1).strip()
+    if ".." in body:
+        a, b = [x.strip() for x in body.split("..", 1)]
+        if a[:1] in "vp" and b[:1] in "vp" and a[0] == b[0]:
+            return ["%s%d" % (a[0], n) for n in range(int(a[1:]), int(b[1:]) + 1)]
+        return []
+    return [x.strip() for x in body.split(",") if x.strip()]
+
+
+def _dest(operands):
+    m = re.match(r"\s*([vp]\d+)\b", operands or "")
+    return m.group(1) if m else None
+
+
+def decoded_result_flows_to_decide(lines, i):
+    """decodeToString result register must be the argument of ReplyGate.decide, whose result is returned.
+
+    Expected opcodes, in order:
+      move-result-object vX
+      invoke-* {..., vX, ...}, ReplyGate.decide
+      move-result-object vY
+      return-object vY
+    const-string operand text is not an opcode and cannot stand in for these.
+    """
+    seq = []
+    for later in lines[i + 1:i + 12]:
+        if CLASS.search(later) or NAME.search(later):
+            break
+        op, operands = instruction(later)
+        if op is None:
+            if later.strip().startswith("catches") or not later.strip():
+                continue
+            break
+        seq.append((op, operands, later))
+        if op == "return-object" or len(seq) >= 4:
+            break
+    if len(seq) < 4:
+        return False
+    op0, args0, _ = seq[0]
+    op1, args1, line1 = seq[1]
+    op2, args2, _ = seq[2]
+    op3, args3, _ = seq[3]
+    if op0 != "move-result-object":
+        return False
+    decoded = _dest(args0)
+    inv = INVOKE.search(line1)
+    if not op1.startswith("invoke-") or not inv:
+        return False
+    if not inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)"):
+        return False
+    if decoded is None or decoded not in _regs(args1):
+        return False
+    if op2 != "move-result-object":
+        return False
+    decided = _dest(args2)
+    if op3 != "return-object" or decided is None or _dest(args3) != decided:
+        return False
+    return True
+
+
 def generation_result_problems(text):
     """The decoded model output must be returned straight to ReplyGate.decide.
 
@@ -260,30 +348,15 @@ def generation_result_problems(text):
             continue
         if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
             continue
-        if "decodeToString:" not in line or "invoke-" not in line:
+        op, _operands = instruction(line)
+        inv = INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not inv or inv.group(2) != "decodeToString":
             continue
         decodes += 1
         inv = INVOKE.search(line)
         if not inv or inv.group(1) != "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
             problems.append("decodeToString is not Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;")
-        seen_move = False
-        saw_decide = False
-        ok = False
-        for later in lines[i + 1:i + 10]:
-            if "Class descriptor" in later or later.strip().startswith("name"):
-                break
-            body = later.split("|", 1)[-1]
-            if "move-result-object" in body:
-                seen_move = True
-                continue
-            if "ReplyGate;.decide:" in body and "invoke-" in body:
-                saw_decide = seen_move
-                continue
-            if "return-object" in body:
-                ok = seen_move and saw_decide
-                break
-            if body.strip() and not body.strip().startswith("catches") and ":" in body:
-                break
+        ok = decoded_result_flows_to_decide(lines, i)
         if not ok:
             problems.append("decoded model output is not passed directly to ReplyGate.decide")
     if decodes != 1:
@@ -307,9 +380,10 @@ def native_generate_problems(text):
         if nm:
             pending = nm.group(1)
             continue
-        if pending == "generate" and current == "Lorg/tuuwanasavi/synthshai/LocalEngine;" and "access" in line:
+        acc = ACCESS.search(line)
+        if pending == "generate" and current == "Lorg/tuuwanasavi/synthshai/LocalEngine;" and acc:
             found = True
-            native = "NATIVE" in line
+            native = "NATIVE" in acc.group(1).split()
             pending = None
     if not found:
         return ["LocalEngine.generate is missing from the APK"]
@@ -335,16 +409,17 @@ def same_lambda_problems(text):
             continue
         if current is None or not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
             continue
-        if "invoke-" not in line:
+        op, _operands = instruction(line)
+        inv = INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not inv:
             continue
         key = (current, method)
         slot = hits.setdefault(key, set())
-        if "LocalEngine;.generate:" in line:
+        if inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/LocalEngine;.generate:"):
             slot.add("generate")
-        inv = INVOKE.search(line)
-        if inv and inv.group(1) == "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
+        if inv.group(1) == "Lkotlin/text/StringsKt;.decodeToString:([B)Ljava/lang/String;":
             slot.add("decode")
-        if "ReplyGate;.decide:" in line:
+        if inv.group(1).startswith("Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:(Ljava/lang/String;)"):
             slot.add("decide")
     together = [k for k, v in hits.items() if {"generate", "decode", "decide"} <= v]
     if len(together) != 1:
@@ -362,7 +437,9 @@ def guarded_ctor_problems(text):
         if m:
             current = m.group(1)
             continue
-        if "ReplyGate$GuardedText;.<init>" not in line or "invoke-" not in line:
+        op, _operands = instruction(line)
+        ctor = DALVIK_INVOKE.search(line)
+        if not op or not op.startswith("invoke-") or not ctor or "ReplyGate$GuardedText;.<init>" not in ctor.group(1):
             continue
         if current is None:
             continue
