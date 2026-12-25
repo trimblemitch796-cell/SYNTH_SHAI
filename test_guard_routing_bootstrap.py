@@ -956,6 +956,18 @@ class BytecodeRoutingTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("Lkotlin/reflect/", r.stdout)
 
+
+    def test_bytecode_compiled_r32_classloader_subclass_fails(self):
+        extra = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class R32 : ClassLoader() {\n"
+            "  fun show(name: String): Class<*> = loadClass(name)\n"
+            "}\n"
+        )
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertTrue("loadClass" in r.stdout or "extends a ClassLoader" in r.stdout, r.stdout)
+
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1080,6 +1092,14 @@ class ReflectionOwnerParsingTest(unittest.TestCase):
 
     def test_kotlin_reflect_call_is_flagged(self):
         self.assertTrue(self.flagged("invoke-virtual {v0}, Lkotlin/reflect/KFunction;.call:([Ljava/lang/Object;)Ljava/lang/Object;"))
+
+
+    def test_subclass_loadclass_invoke_is_flagged(self):
+        self.assertTrue(self.flagged("invoke-virtual {v0, v1}, Lorg/tuuwanasavi/synthshai/R32;.loadClass:(Ljava/lang/String;)Ljava/lang/Class;"))
+
+    def test_app_class_extending_classloader_is_flagged(self):
+        text = "Class descriptor  : 'Lorg/tuuwanasavi/synthshai/R32;'\n  Superclass        : 'Ljava/lang/ClassLoader;'\n"
+        self.assertTrue(any("extends a ClassLoader" in x for x in self.calls.reflection_problems(text)))
 
     def test_class_getsimplename_is_allowed(self):
         self.assertEqual(self.flagged("invoke-virtual {v0}, Ljava/lang/Class;.getSimpleName:()Ljava/lang/String;"), [])

@@ -26,6 +26,7 @@ REAL = "Lorg/tuuwanasavi/synthshai/ReplyGate;.decide:"
 EXPECTED = 3
 DALVIK_INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.<init>:[^\s]+)")
 INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(\[*L[^;]+;\.([\w$]+):([^\s]+))")
+SUPER = re.compile(r"Superclass\s+:\s+'([^']+)'")
 CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
 
 
@@ -185,6 +186,10 @@ def reflection_problems(text):
     current = None
     problems = []
     for line in text.splitlines():
+        s = SUPER.search(line)
+        if s and current is not None and current.startswith("Lorg/tuuwanasavi/") and s.group(1).endswith("ClassLoader;"):
+            problems.append("%s extends a ClassLoader: %s" % (current, s.group(1)))
+            continue
         m = CLASS.search(line)
         if m:
             current = m.group(1)
@@ -208,7 +213,7 @@ def reflection_problems(text):
         while owner.startswith("["):
             owner = owner[1:]
         method = rest.split(":", 1)[0]
-        loader = owner.endswith("ClassLoader;") and method in ("loadClass", "<init>")
+        loader = (owner.endswith("ClassLoader;") and method == "<init>") or method in ("loadClass", "findClass", "defineClass")
         class_lookup = owner == "Ljava/lang/Class;" and method in CLASS_REFLECT_METHODS
         if (
             owner.startswith("Ljava/lang/reflect/")
