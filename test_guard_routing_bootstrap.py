@@ -381,6 +381,134 @@ class TrustedRoutingBootstrapTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("GUARD-CALLS VERIFY OK", r.stdout)
 
+
+    def test_fake_dexdump_argument_is_ignored(self):
+        apk = pathlib.Path("/tmp/pr190-v6b/android-voice-research/app/build/outputs/apk/debug/app-debug.apk")
+        if not apk.is_file():
+            apk = pathlib.Path("/tmp/v6c/app.apk")
+        if not apk.is_file():
+            self.skipTest("honest voice apk is not available")
+        fake = pathlib.Path(tempfile.mkdtemp(prefix="fakedump-")) / "dexdump"
+        self.addCleanup(shutil.rmtree, fake.parent, True)
+        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "tools/gradle/verify_guard_calls.py"),
+                            "--apk", str(apk), "--dexdump", str(fake)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("GUARD-CALLS VERIFY OK", r.stdout)
+
+    def test_dexdump_hash_mismatch_fails_closed(self):
+        apk = pathlib.Path("/tmp/pr190-v6b/android-voice-research/app/build/outputs/apk/debug/app-debug.apk")
+        if not apk.is_file():
+            apk = pathlib.Path("/tmp/v6c/app.apk")
+        if not apk.is_file():
+            self.skipTest("honest voice apk is not available")
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="pin-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        copied = tmp / "verify_guard_calls.py"
+        text = (ROOT / "tools/gradle/verify_guard_calls.py").read_text(encoding="utf-8")
+        self.assertIn("DEXDUMP_SHA256", text)
+        copied.write_text(text.replace("ef273cb9e5a01ccbba046ea7c80d73203f0c908d2779b4c58e21091753c86049", "0" * 64, 1), encoding="utf-8")
+        r = subprocess.run([sys.executable, "-B", str(copied), "--apk", str(apk)], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pinned SHA-256", r.stdout)
+
+
+    def _main_text(self):
+        return (self.pr / MAIN).read_text(encoding="utf-8")
+
+    def test_binding_check_reports_rebound_gate(self):
+        p = self.pr / MAIN
+        t = self._main_text()
+        p.write_text(t.replace("panel.synthetic(gate.display)", "val gate=gate.copy(display=gate.display);panel.synthetic(gate.display)", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("declares gate" in x or "copies gate" in x for x in found), found)
+
+    def test_raw_name_check_reports_response(self):
+        p = self.pr / MAIN
+        t = self._main_text() + "\nprivate val response = \"raw\"\n"
+        p.write_text(t, encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("still names response" in x for x in found), found)
+
+    def test_guarded_ctor_check_reports_construction(self):
+        p = self.pr / MAIN
+        p.write_text(self._main_text() + "\nprivate val forged = ReplyGate.GuardedText(\"raw\")\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("constructs GuardedText" in x for x in found), found)
+
+    def test_also_rejection_reports_also(self):
+        p = self.pr / MAIN
+        t = self._main_text().replace(".decodeToString())}}", ".decodeToString().also{it})}}", 1)
+        p.write_text(t, encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses .also" in x for x in found), found)
+
+    def test_let_rejection_reports_let(self):
+        p = self.pr / MAIN
+        t = self._main_text().replace(".decodeToString())}}", ".decodeToString().let{it})}}", 1)
+        p.write_text(t, encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses .let" in x for x in found), found)
+
+    def test_decode_directness_reports_capture(self):
+        p = self.pr / MAIN
+        t = self._main_text().replace(".decodeToString())}}", ".decodeToString().also{it})}}", 1)
+        p.write_text(t, encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("does not pass decodeToString directly" in x for x in found), found)
+
+    def test_t8_peek_file_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/Peek.kt"
+        peek.write_text("package org.tuuwanasavi.synthshai\ninternal object Peek { fun show() { val raw = withVerifiedModel(null, null, null) { path -> LocalEngine.generate(path, null, null) } } }\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("outside LocalEngine.kt" in x for x in found), found)
+
+    def test_panel_string_overload_fails(self):
+        p = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyPanel.kt"
+        p.write_text(p.read_text(encoding="utf-8") + "\n fun approved(text:String){}\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("declares approved" in x for x in found), found)
+
+
+    def test_x7_debugpeek_details_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/DebugPeek.kt"
+        peek.write_text("package org.tuuwanasavi.synthshai\ninternal object DebugPeek { fun peek(): String = withVerifiedModel(null, null, null) { path -> LocalEngine.generate(path, null, null).decodeToString() } }\n", encoding="utf-8")
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="Synthetic model probe only. No recognised speech is used; output is not safety-verified."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "details=DebugPeek.peek()", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("outside LocalEngine.kt" in x or "assigns details" in x for x in found), found)
+
+    def test_x7b_debugpeek_toast_fails(self):
+        peek = self.pr / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/DebugPeek.kt"
+        peek.write_text("package org.tuuwanasavi.synthshai\ninternal object DebugPeek { fun show() { val raw = withVerifiedModel(null, null, null) { path -> LocalEngine.generate(path, null, null).decodeToString() } }\n", encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("outside LocalEngine.kt" in x for x in found), found)
+
+
+    def test_raw_name_scope_reports_response_use(self):
+        p = self.pr / MAIN
+        t = p.read_text(encoding="utf-8")
+        old = 'details="The on-device output guard held this reply. The raw text was dropped, not shown, not stored for review and not spoken."'
+        self.assertIn(old, t)
+        p.write_text(t.replace(old, "details=response", 1), encoding="utf-8")
+        commit(self.pr)
+        found = self.check()
+        self.assertTrue(any("uses raw response outside" in x for x in found), found)
+
     def test_debug_source_set_fails(self):
         d = self.pr / "android-voice-research/app/src/debug/java"
         d.mkdir(parents=True)
@@ -442,7 +570,7 @@ class BytecodeRoutingTest(unittest.TestCase):
         if not (self.KOTLINC.is_file() and self.D8.is_file() and self.DEXDUMP.is_file()):
             self.skipTest("kotlinc, d8 or dexdump is not installed")
 
-    def build(self, main_body, extra=""):
+    def build(self, main_body, extra="", sinks=None):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="bc-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         src = tmp / "src"
@@ -453,14 +581,16 @@ class BytecodeRoutingTest(unittest.TestCase):
             "package org.tuuwanasavi.synthshai\nobject ReplyGate {\n"
             "  class GuardedText internal constructor(val text: String)\n"
             "  data class Decision(val held: Boolean, val display: String, val speakable: String?)\n"
-            "  fun decide(raw: String?): Decision = Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
+            "  fun decide(raw: String?): Decision = Decision(false, raw ?: \"\", raw)\n  fun decide(raw: String?, guard: (String?) -> String?): Decision = Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "FakeGate.kt").write_text(
             "package org.tuuwanasavi.synthshai\nobject FakeGate {\n"
             "  fun decide(raw: String?): ReplyGate.Decision = ReplyGate.Decision(false, raw ?: \"\", raw)\n}\n", encoding="utf-8")
         (src / "MainActivity.kt").write_text(main_body, encoding="utf-8")
+        (src / "LocalEngineKt.kt").write_text(
+            "package org.tuuwanasavi.synthshai\nobject LocalEngineKt { fun withVerifiedModel() {} }\n", encoding="utf-8")
         (src / "LocalEngine.kt").write_text(
             "package org.tuuwanasavi.synthshai\nobject LocalEngine { external fun generate(): ByteArray }\n", encoding="utf-8")
-        (src / "Sinks.kt").write_text(
+        sink_text = sinks or (
             "package org.tuuwanasavi.synthshai\n"
             "class ReplyPanel {\n"
             "  fun unreviewed(text: ReplyGate.GuardedText) {}\n"
@@ -469,8 +599,8 @@ class BytecodeRoutingTest(unittest.TestCase):
             "  fun heldNotice(notice: ReplyGate.GuardedText) {}\n"
             "  fun reviewed(text: ReplyGate.GuardedText) {}\n"
             "}\n"
-            "class ReviewedTurn { fun generated(t: Long, text: ReplyGate.GuardedText): Boolean = true }\n",
-            encoding="utf-8")
+            "class ReviewedTurn { fun generated(t: Long, text: ReplyGate.GuardedText): Boolean = true }\n")
+        (src / "Sinks.kt").write_text(sink_text, encoding="utf-8")
         if extra:
             (src / "Extra.kt").write_text(extra, encoding="utf-8")
         env = os.environ.copy()
@@ -490,7 +620,51 @@ class BytecodeRoutingTest(unittest.TestCase):
   fun a(text: String) { val gate = ReplyGate.decide(text) }
   fun b(text: String) { val gate = ReplyGate.decide(text) }
   fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().decodeToString())
+  fun pinnedModel() { LocalEngineKt.withVerifiedModel() }
 """
+
+
+    def test_bytecode_sink_type_reports_string_overload(self):
+        sinks = (
+            "package org.tuuwanasavi.synthshai\n"
+            "class ReplyPanel {\n"
+            "  fun unreviewed(text: ReplyGate.GuardedText) {}\n"
+            "  fun synthetic(text: ReplyGate.GuardedText) {}\n"
+            "  fun approved(text: ReplyGate.GuardedText) {}\n"
+            "  fun approved(text: String) {}\n"
+            "  fun heldNotice(notice: ReplyGate.GuardedText) {}\n"
+            "  fun reviewed(text: ReplyGate.GuardedText) {}\n"
+            "}\n"
+            "class ReviewedTurn { fun generated(t: Long, text: ReplyGate.GuardedText): Boolean = true }\n")
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", sinks=sinks)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("does not take only ReplyGate.GuardedText", r.stdout)
+
+    def test_bytecode_generation_result_reports_capture(self):
+        calls = self.CALLS.replace(
+            "fun generated(): ReplyGate.Decision = ReplyGate.decide(LocalEngine.generate().decodeToString())",
+            "fun generated(): ReplyGate.Decision { val raw = LocalEngine.generate().decodeToString(); return ReplyGate.decide(raw) }")
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + calls + "}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("decoded model output is not passed directly to ReplyGate.decide", r.stdout)
+
+    def test_bytecode_decide_count_reports_wrong_count(self):
+        calls = self.CALLS + "\n  fun d(text: String) { val gate = ReplyGate.decide(text) }\n"
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + calls + "}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("expected exactly 3", r.stdout)
+
+    def test_bytecode_generate_outside_mainactivity_fails(self):
+        extra = "package org.tuuwanasavi.synthshai\nobject Peek { fun show(): String = LocalEngine.generate().decodeToString() }\n"
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n", extra=extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("LocalEngine.generate call(s), expected exactly 1", r.stdout)
+
+    def test_bytecode_decide_overload_reports_descriptor(self):
+        r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS +
+                       "\n  fun extra(text: String) { ReplyGate.decide(text) { it } }\n}\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertTrue("decide" in r.stdout, r.stdout)
 
     def test_honest_mainactivity_has_three_replygate_calls(self):
         r = self.build("package org.tuuwanasavi.synthshai\nclass MainActivity {\n" + self.CALLS + "}\n")

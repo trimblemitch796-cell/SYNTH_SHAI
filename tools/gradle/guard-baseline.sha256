@@ -13,3 +13,4 @@ dde84bd80bdcd015b29837d3328001bfe6a5d67f4b1bf69b0f0f45500f811154  android-app/ap
 2508041e214526354df257c287adf976d6d3c14816b4a94522b797ec00ff63cc  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt
 b8698af357e5faca3e7dde953796d2ce0ddb6a2a535d19e15cc5252162b8e1ef  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt
 094dadf73ebb092712433ea12c351d1ed86b89be02dddd107a516372379c4b4a  android-voice-research/app/src/main/cpp/chat.cpp
+80bc6b4eb548bda7c550607b2c85e8b351406d8ff9f588be9c9a56c938f685e5  android-voice-research/app/src/main/cpp/CMakeLists.txt

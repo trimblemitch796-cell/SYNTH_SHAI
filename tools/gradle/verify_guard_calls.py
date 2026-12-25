@@ -28,6 +28,29 @@ INVOKE = re.compile(r"invoke-\w+(?:/range)?\s+\{[^}]*\},\s+(L[^;]+;\.([\w$]+):([
 CLASS = re.compile(r"Class descriptor\s+:\s+'([^']+)'")
 
 
+
+DEXDUMP_SHA256 = "ef273cb9e5a01ccbba046ea7c80d73203f0c908d2779b4c58e21091753c86049"
+
+def trusted_dexdump():
+    import hashlib
+    candidates = []
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(key)
+        if root:
+            candidates.append(pathlib.Path(root) / "build-tools/35.0.0/dexdump")
+    candidates.append(pathlib.Path("/workspace/qwen_guard/tools/sdk/build-tools/35.0.0/dexdump"))
+    seen = set()
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        if path.is_symlink() or not path.is_file():
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest == DEXDUMP_SHA256:
+            return str(path), None
+    return None, "no trusted dexdump matched the pinned SHA-256"
+
 def dexdump_text(apk, dexdump):
     chunks = []
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(apk) as z:
@@ -51,6 +74,8 @@ def problems_from_dump(text):
     real = 0
     other = []
     generates = 0
+    other_generate = []
+    verified = []
     seen_main = False
     for line in text.splitlines():
         m = CLASS.search(line)
@@ -61,9 +86,15 @@ def problems_from_dump(text):
             continue
         if current is None:
             continue
+        inv = INVOKE.search(line)
+        if inv and inv.group(2) == "withVerifiedModel" and "LocalEngineKt;.withVerifiedModel" in inv.group(1):
+            verified.append(current)
+        if inv and inv.group(2) == "generate" and "LocalEngine;.generate" in inv.group(1):
+            generates += 1
+            if not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
+                other_generate.append(current)
         if not (current == MAIN or current.startswith(MAIN_PREFIX + "$")):
             continue
-        inv = INVOKE.search(line)
         if not inv:
             continue
         target, method, desc = inv.group(1), inv.group(2), inv.group(3)
@@ -75,8 +106,6 @@ def problems_from_dump(text):
             elif method == "decide" or method.startswith("decide$"):
                 other.append(target)
             continue
-        if method == "generate" and "LocalEngine;.generate" in target:
-            generates += 1
     problems = []
     if not seen_main:
         problems.append("MainActivity is not in the APK")
@@ -85,7 +114,11 @@ def problems_from_dump(text):
     if other:
         problems.append("MainActivity calls decide on another owner or overload: %s" % ", ".join(sorted(set(other))))
     if generates != 1:
-        problems.append("MainActivity has %d LocalEngine.generate call(s), expected exactly 1" % generates)
+        problems.append("the APK has %d LocalEngine.generate call(s), expected exactly 1" % generates)
+    if other_generate:
+        problems.append("LocalEngine.generate is called outside MainActivity: %s" % ", ".join(sorted(set(other_generate))))
+    if len(verified) != 1 or any(not (c == MAIN or c.startswith(MAIN_PREFIX + "$")) for c in verified):
+        problems.append("withVerifiedModel invokes: %d, expected exactly 1 inside MainActivity" % len(verified))
     return problems
 
 
@@ -280,8 +313,12 @@ def main(argv=None):
     if target is None:
         print("GUARD-CALLS VERIFY FAIL: pass --apk or --artifact")
         return 2
-    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/workspace/qwen_guard/tools/sdk"
-    dexdump = a.dexdump or str(pathlib.Path(sdk) / "build-tools/35.0.0/dexdump")
+    # Pluto: do not trust --dexdump or a PR-controlled path. Use a dexdump whose
+    # SHA-256 matches the pin in this trusted checker.
+    dexdump, err = trusted_dexdump()
+    if err:
+        print("GUARD-CALLS VERIFY FAIL: %s" % err)
+        return 1
     try:
         text = dexdump_text(find_apk(target), dexdump)
         found = problems_from_dump(text)

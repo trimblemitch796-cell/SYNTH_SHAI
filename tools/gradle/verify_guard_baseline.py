@@ -37,6 +37,7 @@ REQUIRED = (
     "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt",
     "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt",
     "android-voice-research/app/src/main/cpp/chat.cpp",
+    "android-voice-research/app/src/main/cpp/CMakeLists.txt",
 )
 
 

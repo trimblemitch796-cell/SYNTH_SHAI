@@ -622,6 +622,69 @@ def _module_problems(root, voice):
             problems.append("%s differs from the reviewed voice build file" % rel)
     return problems
 
+
+def _panel_overload_problems(root):
+    """Reject a raw String overload of a ReplyPanel display sink."""
+    path = pathlib.Path(root) / "android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyPanel.kt"
+    if not path.is_file():
+        return ["ReplyPanel.kt is missing"]
+    text = path.read_text(encoding="utf-8")
+    problems = []
+    for name in ("unreviewed", "synthetic", "approved", "heldNotice", "reviewed"):
+        decls = re.findall(r"\bfun\s+%s\s*\(([^)]*)\)" % name, text)
+        if len(decls) != 1:
+            problems.append("ReplyPanel.kt declares %s %d time(s), expected exactly 1" % (name, len(decls)))
+        for decl in decls:
+            if "GuardedText" not in decl or re.search(r":\s*String\b", decl):
+                problems.append("ReplyPanel.kt %s does not take only ReplyGate.GuardedText" % name)
+    return problems
+
+
+def _model_access_problems(root, voice):
+    """水銀 F2d: outside LocalEngine.kt, LocalEngine and withVerifiedModel appear only
+    at the pinned MainActivity worker call. No other external fun, loadLibrary, or reflection.
+    """
+    problems = []
+    src = voice / "app/src/main"
+    main_rel = "MainActivity.kt"
+    for p in sorted(q for q in src.rglob("*") if q.is_file() and q.suffix.lower() == ".kt"):
+        if p.name == "LocalEngine.kt":
+            continue
+        text = p.read_text(encoding="utf-8")
+        rel = p.relative_to(root).as_posix()
+        if re.search(r"\bexternal\s+fun\b", text):
+            problems.append("%s declares an external fun" % rel)
+        if "System.loadLibrary" in text or re.search(r"\bloadLibrary\s*\(", text):
+            problems.append("%s calls System.loadLibrary" % rel)
+        if "Class.forName" in text or "LocalEngine::" in text:
+            problems.append("%s uses reflection on LocalEngine" % rel)
+        if p.name == main_rel:
+            if len(re.findall(r"\bLocalEngine\b", text)) != 1:
+                problems.append("MainActivity.kt names LocalEngine %d time(s), expected exactly 1" % len(re.findall(r"\bLocalEngine\b", text)))
+            if len(re.findall(r"\bwithVerifiedModel\b", text)) != 1:
+                problems.append("MainActivity.kt names withVerifiedModel %d time(s), expected exactly 1" % len(re.findall(r"\bwithVerifiedModel\b", text)))
+    cpp = voice / "app/src/main/cpp"
+    allowed = {"CMakeLists.txt", "LoadDiagnostics.h", "ModelFilePreflight.h", "chat.cpp"}
+    if cpp.is_dir():
+        for p in sorted(cpp.rglob("*")):
+            if p.is_file() and p.name not in allowed:
+                problems.append("%s is an unexpected native source" % p.relative_to(root).as_posix())
+    return problems
+
+
+def _all_details_problems(text, lexer):
+    """Every details assignment in MainActivity is a string literal or the microphone message parameter."""
+    problems = []
+    names = _names(_tokens(text, lexer))
+    def is_string(tok):
+        return isinstance(tok, str) and len(tok) >= 2 and tok[0] in ('"', "'")
+    for i, n in enumerate(names):
+        if n == "details" and i + 1 < len(names) and names[i + 1] == "=":
+            rhs = names[i + 2] if i + 2 < len(names) else ""
+            if not is_string(rhs) and rhs != "message":
+                problems.append("MainActivity.kt assigns details from something other than a string literal")
+    return problems
+
 def routing_problems(root=ROOT):
     root = pathlib.Path(root)
     voice = root / "android-voice-research"
@@ -649,6 +712,9 @@ def routing_problems(root=ROOT):
         problems.extend(_guarded_ctor_problems(main_path.read_text(encoding="utf-8"), "MainActivity.kt", lexer))
         problems.extend(_lookalike_and_inline_problems(gate_path.read_text(encoding="utf-8"), "ReplyGate.kt", lexer))
         problems.extend(_module_problems(root, voice))
+        problems.extend(_panel_overload_problems(root))
+        problems.extend(_model_access_problems(root, voice))
+        problems.extend(_all_details_problems(main_path.read_text(encoding="utf-8"), lexer))
         if _OUTPUTGUARD_DECL.search(gate):
             problems.append("ReplyGate.kt declares its own OutputGuard")
     except Exception as exc:
@@ -764,6 +830,9 @@ def routing_problems(root=ROOT):
         problems.extend(_guarded_ctor_problems(p.read_text(encoding="utf-8"), rel, _lexer()))
         if _SHADOW.search(code):
             problems.append("%s declares its own ReplyGate, which can shadow the guard gate" % rel)
+        # Muskegon R4: another voice file must not call the model or the verified-model helper.
+        if p.name != "LocalEngine.kt" and re.search(r"\b(?:LocalEngine|withVerifiedModel)\b", code):
+            problems.append("%s names LocalEngine or withVerifiedModel outside LocalEngine.kt" % rel)
         if _DECISION_CTOR.search(code):
             problems.append("%s builds a ReplyGate.Decision directly" % rel)
         if _EXTENSION_DECIDE.search(code):
