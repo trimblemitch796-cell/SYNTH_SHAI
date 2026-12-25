@@ -9,6 +9,9 @@ on:
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt'
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/VietnameseRules.kt'
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/SynthCodeRegistry.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt'
       - 'tools/gradle/**'
       - '.github/workflows/android-voice-confirm.yml'
   pull_request:
@@ -17,6 +20,9 @@ on:
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt'
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/VietnameseRules.kt'
       - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/SynthCodeRegistry.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt'
+      - 'android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt'
       - 'tools/gradle/**'
       - '.github/workflows/android-voice-confirm.yml'
 
