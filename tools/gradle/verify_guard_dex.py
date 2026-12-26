@@ -284,6 +284,21 @@ def artifact_problems(folder, source_sha=None):
         return ["the artifact's SHA256SUMS.txt does not match app-debug.apk"]
     if source_sha is not None and (folder / "BUILD_INFO.txt").read_bytes() != (BUILD_INFO % source_sha).encode():
         return ["the artifact's BUILD_INFO.txt is not the text the package step writes for %s" % source_sha]
+    return apk_signature_problems(folder / "app-debug.apk")
+
+
+def apk_signature_problems(apk):
+    """Jupiter v17 (1): require the uploaded APK signature to verify.
+    The debug signing key is public, so this catches a patch that was not signed again.
+    It does not catch a patch that is signed again with the debug key.
+    """
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    tool = pathlib.Path(sdk or "/nonexistent") / "build-tools/35.0.0/apksigner"
+    if not tool.is_file():
+        return ["cannot verify the APK signature: apksigner 35.0.0 was not found"]
+    run = subprocess.run([str(tool), "verify", str(apk)], capture_output=True, text=True)
+    if run.returncode != 0:
+        return ["APK signature does not verify"]
     return []
 
 

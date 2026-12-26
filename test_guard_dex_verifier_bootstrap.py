@@ -156,8 +156,9 @@ class ArtifactTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.folder = self.tmp / "apk"
         self.folder.mkdir()
-        (self.folder / "app-debug.apk").write_bytes(b"apk bytes")
-        digest = hashlib.sha256(b"apk bytes").hexdigest()
+        data = (ROOT / "test_fixtures_signed_mini.apk").read_bytes()
+        (self.folder / "app-debug.apk").write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
         (self.folder / "SHA256SUMS.txt").write_text("%s  app-debug.apk\n" % digest)
         (self.folder / "BUILD_INFO.txt").write_text(vgd.BUILD_INFO % self.SHA)
 

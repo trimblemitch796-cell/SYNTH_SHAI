@@ -1,0 +1,19 @@
+# Protected baseline of the SYNTH_SHAI output-guard files (G2, SHAI finding on PR #190).
+# Format: <sha256>  <path>. The verifier reads THIS file from the trusted base checkout, never from the PR.
+# A change to any listed file fails CI until this manifest is updated on the base branch by its own reviewed change.
+f3aeae0cd00caf1ab3ae9b49beef3bd04497c9a5b7804173c071563cea0990cf  android-app/app/src/main/java/org/tuuwanasavi/synthshai/OutputGuard.kt
+b315e4f8bc359affaf3a3423f5380c4df4f629ced0aadeb9dc04db432165439c  android-app/app/src/main/java/org/tuuwanasavi/synthshai/VietnameseRules.kt
+5eb7caf8bc3b06c4225c7dad17109372c880b3ed64e875c213d04b381a224dd2  android-app/app/src/main/java/org/tuuwanasavi/synthshai/SynthCodeRegistry.kt
+50963dfed8eb0d84e37d2059009a3e1484725e240ec8ea4e2b3621b394d30c34  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ReplyGate.kt
+1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
+1aa861d8075a8221d2d895baecdc231a9abed5ed1172f0eacfcf9a272bb52809  tools/gradle/guard-support/ChatHistoryCodec.kt
+dde84bd80bdcd015b29837d3328001bfe6a5d67f4b1bf69b0f0f45500f811154  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatHistoryCodec.kt
+60300f2fb01e354f895583958efd54cfdbe489dab86de7e3b7f8a061680a5c47  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ReplySpeech.kt
+8314baf31482a5b0c2a8b4f77ddf0dae948c0901025bf63b53257358d6a7030b  android-app/app/src/main/java/org/tuuwanasavi/synthshai/ChatTrust.kt
+2508041e214526354df257c287adf976d6d3c14816b4a94522b797ec00ff63cc  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/LocalEngine.kt
+b8698af357e5faca3e7dde953796d2ce0ddb6a2a535d19e15cc5252162b8e1ef  android-voice-research/app/src/main/java/org/tuuwanasavi/synthshai/VerifiedModelStore.kt
+094dadf73ebb092712433ea12c351d1ed86b89be02dddd107a516372379c4b4a  android-voice-research/app/src/main/cpp/chat.cpp
+80bc6b4eb548bda7c550607b2c85e8b351406d8ff9f588be9c9a56c938f685e5  android-voice-research/app/src/main/cpp/CMakeLists.txt
+db7220e49aef86e59e30403c4a44489e6f89416bb3bd4ff12f6d964f06ee707d  android-voice-research/app/src/main/cpp/LoadDiagnostics.h
+baba23471d49db497e24369ae6280a23aea75e0abbc4efeaa926e5dc856f5272  android-voice-research/app/src/main/cpp/ModelFilePreflight.h
+bba8013b5e9f0d1cdebfa809d829b6fd864c0c1285d23f28ca2a4f212dadaa6d  tools/gradle/shared-guard-assert.init.gradle

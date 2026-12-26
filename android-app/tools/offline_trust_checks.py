@@ -7,6 +7,7 @@ A row with known_gap == "yes" is an honest gap: it must FAIL today. If someone c
 test_android_output_routes.py tells them to update the matrix.
 """
 import pathlib
+import sys
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -144,5 +145,10 @@ def rows():
 
 
 if __name__ == "__main__":
+    failed = False
     for r in rows():
         print(r["id"], r["result"], r["known_gap"], r["actual"][:120])
+        # A known gap is documented as FAIL today. Any other FAIL is a real failure (Jupiter: this used to exit 0).
+        if r["result"] == "FAIL" and r["known_gap"] != "yes":
+            failed = True
+    sys.exit(1 if failed else 0)
