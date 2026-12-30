@@ -8,6 +8,10 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -47,6 +51,21 @@ class TokenBudgetCheckTests(unittest.TestCase):
         self.rows = []
         self.calls = []
         self.constructor_calls = []
+        self.tokenize_text = list
+        self.prepare_data = None
+        self.load_error = None
+        self.fail_tokenization = None
+
+    def add_text(self, kind, name, text, estimate):
+        filename = "item-%d.txt" % len(self.rows)
+        (self.data / filename).write_text(text, encoding="utf-8")
+        self.rows.append("%s\t%s\t%s\t%s" % (kind, name, estimate, filename))
+        return self.data / filename
+
+    def set_frame(self, text, pin_tokens):
+        self.frame = text
+        self.pin_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        self.pin_tokens = pin_tokens
 
     def add(self, kind, name, count, estimate):
         filename = "item-%d.txt" % len(self.rows)
@@ -70,15 +89,22 @@ class TokenBudgetCheckTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        if self.prepare_data is not None:
+            self.prepare_data(data)
         owner = self
 
         class FakeLlama:
             def __init__(self, **kwargs):
                 owner.constructor_calls.append(kwargs)
+                if owner.load_error is not None:
+                    raise owner.load_error
 
             def tokenize(self, data, add_bos=True, special=False):
                 owner.calls.append((data, add_bos, special))
-                return list(data.decode("utf-8"))
+                text = data.decode("utf-8")
+                if owner.fail_tokenization is not None and owner.fail_tokenization(text):
+                    raise RuntimeError("fake tokenizer failed")
+                return owner.tokenize_text(text)
 
         fake = types.ModuleType("llama_cpp")
         fake.Llama = FakeLlama
@@ -86,6 +112,7 @@ class TokenBudgetCheckTests(unittest.TestCase):
         if not use_default_dir:
             argv += ["--dir", str(data)]
         out = io.StringIO()
+        self.last_output = out
         with mock.patch.dict(sys.modules, {"llama_cpp": fake}), contextlib.redirect_stdout(out):
             code = self.tool.main(argv)
         return code, out.getvalue()
@@ -104,9 +131,19 @@ class TokenBudgetCheckTests(unittest.TestCase):
         self.assertEqual(actual, expected_failures)
 
     def test_shipped_kotlin_pins_are_readable(self):
-        tokens, sha = load_tool().pinned()
-        self.assertGreater(tokens, 0)
+        tool = load_tool()
+        tokens, sha = tool.pinned()
+        self.assertTrue(50 <= tokens <= 400, tokens)
+        self.assertLess(tokens, tool.LIMIT)
         self.assertRegex(sha, r"^[0-9a-f]{64}$")
+        kotlin_test = ROOT / "android-app/app/src/test/java/org/tuuwanasavi/synthshai/TokenBudgetTest.kt"
+        match = re.search(r"private val PINNED_FRAME_TOKENS = (\d+)", kotlin_test.read_text(encoding="utf-8"))
+        self.assertIsNotNone(match)
+        self.assertEqual(tokens, int(match.group(1)))
+        shipped = ROOT / "android-app/app/src/main/java/org/tuuwanasavi/synthshai/TokenBudget.kt"
+        digest = re.search(r'const val FRAME_SHA256 = "([0-9a-f]{64})"', shipped.read_text(encoding="utf-8"))
+        self.assertIsNotNone(digest)
+        self.assertEqual(sha, digest.group(1))
 
     def test_exact_estimates_pass_and_tokenizer_receives_utf8(self):
         self.add("page", "page1", 10, 10)
@@ -177,7 +214,8 @@ class TokenBudgetCheckTests(unittest.TestCase):
             "question q: estimate 7 < real 8",
         ])
 
-    def test_only_adversarial_question_prefixes_are_exempt(self):
+    def test_adversarial_prefixed_questions_are_exempt(self):
+        """Questions starting with an adversarial prefix skip the underestimate check."""
         self.add("question", "rand_hangul", 10, 8)
         self.add("question", "rare_cjk_ext_1", 10, 8)
         self.assertPasses(self.run_tool())
@@ -186,6 +224,58 @@ class TokenBudgetCheckTests(unittest.TestCase):
         self.assertFails(self.run_tool(), [
             "question normal_rand_hangul: estimate 8 < real 10"
         ])
+
+    def test_underestimated_rand_page_currently_passes(self):
+        # This documents the checker's current behaviour only. Whether pages with
+        # adversarial prefixes should be exempt is an open question for Mitch.
+        self.add("page", "rand_page", 10, 8)
+        result = self.run_tool()
+        self.assertPasses(result)
+        self.assertIn("lowest page ratio: rand_page real 10 estimate 8 ratio 0.80", result[1])
+
+    def test_underestimated_rare_cjk_ext_page_and_question_currently_pass(self):
+        # This documents the checker's current behaviour only. The checker treats
+        # "rare_cjk_ext" as a prefix, with no required separator. The intended
+        # contract is an open question for Mitch.
+        for kind in ("page", "question"):
+            for name in ("rare_cjk_ext", "rare_cjk_ext_1", "rare_cjk_extended"):
+                with self.subTest(kind=kind, name=name):
+                    self.rows = []
+                    self.add(kind, name, 10, 8)
+                    self.assertPasses(self.run_tool())
+
+    def test_underestimated_other_non_prompt_kind_with_adversarial_prefix_currently_passes(self):
+        # This documents the checker's current behaviour only: exemption depends on
+        # the name prefix, not on the kind, for every kind except "prompt". The
+        # intended contract is an open question for Mitch.
+        for name in ("rand_other", "rare_cjk_ext"):
+            with self.subTest(name=name):
+                self.rows = []
+                self.add("other", name, 10, 8)
+                self.assertPasses(self.run_tool())
+        self.rows = []
+        self.add("other", "ordinary", 10, 8)
+        self.assertFails(self.run_tool(), ["other ordinary: estimate 8 < real 10"])
+
+    def test_underestimated_random_question_is_not_exempt(self):
+        self.add("question", "random_question", 10, 8)
+        self.assertFails(self.run_tool(), ["question random_question: estimate 8 < real 10"])
+
+    def test_underestimated_random_page_is_not_exempt(self):
+        self.add("page", "random_page", 10, 8)
+        self.assertFails(self.run_tool(), ["page random_page: estimate 8 < real 10"])
+
+    def test_underestimated_names_without_exact_adversarial_prefix_fail(self):
+        for kind in ("question", "page"):
+            for name in ("rand", "rand-name", "RAND_name", "rare_cjk", "rare_cjk_ex", "normal_rare_cjk_ext"):
+                with self.subTest(kind=kind, name=name):
+                    self.rows = []
+                    self.add(kind, name, 10, 8)
+                    self.assertFails(self.run_tool(), ["%s %s: estimate 8 < real 10" % (kind, name)])
+
+    def test_underestimated_rare_cjk_ext_prompt_still_fails(self):
+        self.add("prompt", "rare_cjk_ext", 10, 8)
+        self.assertFails(self.run_tool(), ["rare_cjk_ext: app budget 8 < real 10"])
 
     def test_lowest_page_ratio_ignores_questions_and_handles_empty_text(self):
         self.add("page", "roomy", 10, 30)
@@ -203,6 +293,264 @@ class TokenBudgetCheckTests(unittest.TestCase):
         result = self.run_tool()
         self.assertPasses(result)
         self.assertNotIn("lowest page ratio:", result[1])
+
+    def pin_failure(self, real):
+        return 'pin: set FRAME_TOKENS = %d and FRAME_SHA256 = "%s"' % (real, self.pin_sha)
+
+    def expand_tokens(self):
+        # The Kannada character takes two fake tokens and an astral emoji takes
+        # four, so neither character counts nor UTF-16 or UTF-8 lengths match.
+        def tokenize(text):
+            tokens = []
+            for ch in text:
+                tokens.extend([ch] * {"ಕ": 2, "😀": 4}.get(ch, 1))
+            return tokens
+        self.tokenize_text = tokenize
+
+    def merge_tokens(self):
+        # Merge each chunk of up to four characters into one fake token.
+        self.tokenize_text = lambda text: [text[i:i + 4] for i in range(0, len(text), 4)]
+
+    def test_frame_with_more_tokens_than_characters_uses_tokenizer_count(self):
+        self.expand_tokens()
+        self.set_frame("ಕಕಕಕಕ", 208)
+        self.assertPasses(self.run_tool())
+        self.set_frame("ಕಕಕಕಕ", 9)
+        self.assertFails(self.run_tool(), [self.pin_failure(10)])
+        # Five characters, 60 tokens each, give 300 tokens.
+        self.tokenize_text = lambda text: list(text) * 60
+        self.set_frame("abcde", 208)
+        self.assertFails(self.run_tool(), [self.pin_failure(300)])
+        self.pin_tokens = 300
+        self.assertPasses(self.run_tool())
+
+    def test_items_with_more_tokens_than_characters_use_tokenizer_count(self):
+        self.expand_tokens()
+        self.add_text("prompt", "p", "ಕ" * 500, 1000)
+        self.assertFails(self.run_tool(), ["p: 1000 real tokens > 928"])
+        for kind in ("page", "question", "prompt"):
+            with self.subTest(kind=kind):
+                self.rows = []
+                self.add_text(kind, "dense", "aಕb😀c", 9)
+                self.assertPasses(self.run_tool())
+                self.rows = []
+                self.add_text(kind, "dense", "aಕb😀c", 8)
+                label = "dense: app budget" if kind == "prompt" else kind + " dense: estimate"
+                self.assertFails(self.run_tool(), [label + " 8 < real 9"])
+
+    def test_frame_with_fewer_tokens_than_characters_uses_tokenizer_count(self):
+        self.merge_tokens()
+        text = "The frame contains several ordinary words and </tags>."
+        expected = (len(text) + 3) // 4
+        self.assertLess(expected, len(text))
+        self.set_frame(text, expected)
+        self.assertPasses(self.run_tool())
+        self.pin_tokens = expected - 1
+        self.assertFails(self.run_tool(), [self.pin_failure(expected)])
+
+    def test_items_with_fewer_tokens_than_characters_use_tokenizer_count(self):
+        self.merge_tokens()
+        text = "one two three four five"
+        expected = (len(text) + 3) // 4
+        self.assertLess(expected, len(text))
+        for kind in ("page", "question", "prompt"):
+            with self.subTest(kind=kind):
+                self.rows = []
+                self.add_text(kind, "merged", text, expected)
+                self.assertPasses(self.run_tool())
+                self.rows = []
+                self.add_text(kind, "merged", text, expected - 1)
+                label = "merged: app budget" if kind == "prompt" else kind + " merged: estimate"
+                self.assertFails(self.run_tool(), ["%s %d < real %d" % (label, expected - 1, expected)])
+        # A prompt longer than 928 characters still fits if its token count does.
+        self.rows = []
+        self.add_text("prompt", "long-but-merged", "abcd " * 240, 300)
+        self.assertPasses(self.run_tool())
+
+    def test_prompt_after_a_passing_prompt_is_still_checked(self):
+        self.add("prompt", "q@LocalEngine.kt", 20, 20)
+        self.add("prompt", "q@chat.cpp", 929, 929)
+        self.assertFails(self.run_tool(), ["q@chat.cpp: 929 real tokens > 928"])
+        self.add("page", "after-prompts", 10, 9)
+        self.assertFails(self.run_tool(), [
+            "q@chat.cpp: 929 real tokens > 928",
+            "page after-prompts: estimate 9 < real 10",
+        ])
+
+    def test_pin_hash_lexically_greater_than_actual_hash_fails(self):
+        actual = self.pin_sha
+        self.pin_sha = "f" * 64
+        self.assertNotEqual(actual, self.pin_sha)
+        self.assertFails(self.run_tool(), [
+            'pin: set FRAME_TOKENS = %d and FRAME_SHA256 = "%s"' % (len(self.frame), actual)
+        ])
+
+    def test_full_multiline_and_whitespace_text_is_counted(self):
+        self.add_text("prompt", "p", "a\n" + "a" * 928, 930)
+        self.assertFails(self.run_tool(), ["p: 930 real tokens > 928"])
+        mixed = "first line\nsecond line, with digits 123"
+        for kind in ("page", "question", "prompt"):
+            label = "item: app budget" if kind == "prompt" else kind + " item: estimate"
+            for text, estimate in ((" abc ", 3), (" abc ", 4), (mixed, len(mixed) - 1),
+                                   ("tab\tinside  two spaces\n", 22)):
+                with self.subTest(kind=kind, text=text, estimate=estimate):
+                    self.rows = []
+                    self.add_text(kind, "item", text, estimate)
+                    self.assertFails(self.run_tool(), ["%s %d < real %d" % (label, estimate, len(text))])
+                    self.rows = []
+                    self.add_text(kind, "item", text, len(text))
+                    self.assertPasses(self.run_tool())
+        self.rows = []
+        long_mixed = "start\n" + "abc123 XYZ" * 92 + "xyz"
+        self.assertEqual(len(long_mixed), 929)
+        self.add_text("prompt", "mixed", long_mixed, 929)
+        self.assertFails(self.run_tool(), ["mixed: 929 real tokens > 928"])
+
+    def test_full_frame_is_counted_and_hashed(self):
+        frame = " frame starts\nthen continues with mixed Text 42 "
+        self.set_frame(frame, len(frame))
+        self.assertPasses(self.run_tool())
+        self.pin_tokens = len(frame) - 1
+        self.assertFails(self.run_tool(), [self.pin_failure(len(frame))])
+
+    def prepare_cli(self):
+        script = self.tool.HERE / "token_budget_check.py"
+        shutil.copyfile(TOOL, script)
+        modules = self.root / "fake-modules"
+        modules.mkdir(exist_ok=True)
+        (modules / "llama_cpp.py").write_text(
+            "import os\n"
+            "class Llama:\n"
+            "    def __init__(self, **kwargs):\n"
+            "        if os.environ.get('FAKE_LOAD_ERROR'):\n"
+            "            raise RuntimeError('fake model load failed')\n"
+            "    def tokenize(self, data, add_bos=True, special=False):\n"
+            "        if os.environ.get('FAKE_TOKENIZE_ERROR'):\n"
+            "            raise RuntimeError('fake tokenizer failed')\n"
+            "        return list(data.decode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        return script, modules
+
+    def run_cli(self, extra_env=None):
+        # Write fixtures without running the checker in this process.
+        with mock.patch.object(self.tool, "main", return_value=0):
+            self.run_tool()
+        script, modules = self.prepare_cli()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(modules)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.update(extra_env or {})
+        return subprocess.run(
+            [sys.executable, "-B", str(script), "--model", "fake-model.gguf", "--dir", str(self.data)],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+
+    def test_cli_exits_nonzero_for_underestimated_page(self):
+        self.add_text("page", "cli-page", "mixed page text", 3)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL page cli-page: estimate 3 < real 15", result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-1], "RESULT FAIL")
+
+    def test_cli_exits_zero_for_sufficient_page(self):
+        self.add_text("page", "cli-page", "mixed page text", 15)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "RESULT PASS")
+
+    def error_cases(self):
+        def missing_item(data):
+            (data / "item-0.txt").unlink()
+
+        def invalid_item(data):
+            (data / "item-0.txt").write_bytes(b"good\xff\xfe")
+
+        def invalid_frame(data):
+            (data / "frame.txt").write_bytes(b"frame\xff")
+
+        def invalid_index(data):
+            (data / "index.tsv").write_bytes(b"kind\tname\testimate\tfile\n\xff")
+
+        def missing_index(data):
+            (data / "index.tsv").unlink()
+
+        def bad_estimate(data):
+            (data / "index.tsv").write_text(
+                "kind\tname\testimate\tfile\npage\tbad-page\tnot-a-number\titem-0.txt\n",
+                encoding="utf-8",
+            )
+
+        return {
+            "missing item": (missing_item, FileNotFoundError),
+            "invalid item UTF-8": (invalid_item, UnicodeDecodeError),
+            "invalid frame UTF-8": (invalid_frame, UnicodeDecodeError),
+            "invalid index UTF-8": (invalid_index, UnicodeDecodeError),
+            "missing index": (missing_index, FileNotFoundError),
+            "bad estimate": (bad_estimate, ValueError),
+        }
+
+    def assertRaisesWithoutPass(self, exception):
+        self.last_output = io.StringIO()
+        returned = None
+        raised = False
+        try:
+            returned = self.run_tool()
+        except exception:
+            raised = True
+        self.assertTrue(raised, "expected %s, got %r" % (exception.__name__, returned))
+        self.assertNotIn("RESULT PASS", self.last_output.getvalue())
+
+    def test_unreadable_or_invalid_input_never_passes(self):
+        self.add_text("page", "bad-page", "mixed page text", 100)
+        for name, (prepare, exception) in self.error_cases().items():
+            with self.subTest(case=name):
+                (self.data / "item-0.txt").write_text("mixed page text", encoding="utf-8")
+                self.prepare_data = None
+                self.assertPasses(self.run_tool())
+                self.prepare_data = prepare
+                self.assertRaisesWithoutPass(exception)
+
+    def test_tokenizer_and_model_errors_never_pass(self):
+        self.add_text("page", "bad-page", "mixed page text", 100)
+        self.assertPasses(self.run_tool())
+        for target in ("frame", "item"):
+            with self.subTest(tokenizer_error=target):
+                wanted = self.frame if target == "frame" else "mixed page text"
+                self.fail_tokenization = lambda text, wanted=wanted: text == wanted
+                self.assertRaisesWithoutPass(RuntimeError)
+        self.fail_tokenization = None
+        self.load_error = RuntimeError("fake model load failed")
+        self.assertRaisesWithoutPass(RuntimeError)
+
+    def test_cli_errors_exit_nonzero_without_passing(self):
+        self.add_text("page", "bad-page", "mixed page text", 100)
+        cases = self.error_cases()
+        for name, (prepare, exception) in cases.items():
+            with self.subTest(case=name):
+                (self.data / "item-0.txt").write_text("mixed page text", encoding="utf-8")
+                self.prepare_data = prepare
+                result = self.run_cli()
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("RESULT PASS", result.stdout)
+                self.assertIn(exception.__name__, result.stderr)
+        (self.data / "item-0.txt").write_text("mixed page text", encoding="utf-8")
+        self.prepare_data = None
+        self.assertPasses(self.run_tool())
+        for variable, message in (("FAKE_LOAD_ERROR", "fake model load failed"),
+                                  ("FAKE_TOKENIZE_ERROR", "fake tokenizer failed")):
+            with self.subTest(case=variable):
+                result = self.run_cli({variable: "1"})
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("RESULT PASS", result.stdout)
+                self.assertIn(message, result.stderr)
+
+    def test_conservative_prompt_estimate_passes(self):
+        self.add_text("page", "roomy-page", "abc def", 10)
+        self.add_text("prompt", "conservative", "twenty characters!!!", 30)
+        result = self.run_tool()
+        self.assertPasses(result)
+        self.assertRegex(result[1], r"prompt conservative\s+real\s+20\s+app budget\s+30")
 
 
 if __name__ == "__main__":
