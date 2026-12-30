@@ -63,6 +63,22 @@ baseline = load("baseline_mutation_pins", "tools/gradle/verify_guard_baseline.py
 # infix: the expected Java_ export plus hook_Java_x, where Java_ is not at the start.
 # nodynsym: the honest library with its .dynsym section renamed .xynsym.
 # trunc: the honest library cut to 1280 bytes, inside its section headers.
+# The following malformed fixtures are copies of the NDK-built libraries, patched by hand.
+# In both honest and extra, .dynsym starts at file offset 512 (24-byte entries 0, 1 and 2
+# at offsets 512, 536 and 560) and .dynstr starts at file offset 620.
+# index0: honest, with the 17-byte name ordinary_function (.dynstr offset 53) overwritten by
+# Java_evil_hook and zero padding. Entry 2 was copied into entry 0 (normally the null symbol)
+# as a defined GLOBAL FUNC (st_info 0x12) with st_shndx 6, and entry 2's st_name was set to 0,
+# the empty name. Entry 0 is therefore a defined Java_ export seen only by a scan from index 0.
+# index0_expected: honest, with entry 1 (the expected Java_ export) copied into entry 0, and
+# entry 1 zeroed. The expected export is only at index 0.
+# hidden: extra, with entry 2's st_other byte (file offset 565) set from 0 to 2 (STV_HIDDEN).
+# duplicate: honest, with entry 2's st_name (file offset 560) set from 53 to 1, so entries 1
+# and 2 both name the expected Java_ export.
+# capital: honest, with the g of LocalEngine_generate (.dynstr, file offset 664) changed to G.
+# Its only Java_ export is therefore LocalEngine_Generate, which differs only in case.
+# object: extra, with entry 2's st_info byte (file offset 564) set from 0x12 (GLOBAL FUNC)
+# to 0x11 (GLOBAL OBJECT). The extra Java_ export is therefore an STT_OBJECT symbol.
 ELF_FIXTURES = {
     "honest": (
         "eNqtVM1u00AQ3sQtCm0PEemholVrCQ4pFMdxkiYpF0AtrVAOtCfExWy8G9tg70brTSAIiT4Cj9EHQOLa"
@@ -253,6 +269,90 @@ ELF_FIXTURES = {
         "mZm5vTujKfp6zfElw5/q/mp56fn7qyvqz7SMTk9zPBPxOBo8U/9+9AxCwlLvkfp/Rf4nFm7awxcVDv"
         "L/r9AiqCu1o="
     ),
+    "index0": (
+        "eNqlVMtu00AUHcdtFdouItJFRavWEixSKI7jJE1SNoBaWqEsaFeIjZl4Jrap7YnsSaAIiX4Cn9EPQGLb"
+        "D2DBCrFkg/gABBskyrieae2BFKpeaXx0j++Z17Hv683ug4KiABEqeAfOMgDucvw0keXaoMieM2AaTLF8"
+        "IlMn45GSxyLnFa4bF3NqHkHpTDeZfV/OYylfntMle61wXeV6Hg/EOWfzusJ/6gSK8+1+oWjiAuuJO3/E"
+        "dW8LaS7jIsijuMMdppsCF48mG1fZCRfLf/qT8HMSD86pF+NaQkyf7KyU5MWvrW9l+40OHsIRtEjkWHQ4"
+        "fA5DGMORZ8X7IXVjF3pWl9jQ3wwdL8SWg0McQYpTDR55vuUSspeutaDemefePGU+GQxdhhsZ35WXu0B5"
+        "taQszC6fcEl9pXS23zk2VpN7LOXPlsRndfnmkWp91MDBboIJtyT5+/P4mGR9O7177tMMT+c5TnL0+ftp"
+        "nm9x/P4rnW+7MMaorhfu4Whd63Y3tFpbN/Q6uBeiiHhIq9TMRsvotDqr2q2BQ9izR3zKwKdJEvgJ14Mx"
+        "RhoJtahpmu1ay17RbB+GjjbCUewxPp1Uq7iUDuL1ahWms+sOIY6PYzKMbKzbJKhSQnyb+RVWfX8U3B5E"
+        "5Bm2qYbahlGHjeYaqjVgHeFe22g2bARh0+z0+72+YaJOz1wzVwDQ0X4Y7wdAd8Kh7sLYTRkaAR27Vj+C"
+        "AbZclMmATvELelIFA88GeoT9iFgDiJAXOiDZVoBDVhC7bBYKe+CyoXAPC5KvArdP+2VaW5T8vsLGD/aN"
+        "CJnwVeANkP/v5W+wzOcuSN+NwK2/7DcbC5wT+nF9BEh9RMSKpP9QyOOGVC/vv57pubk+rUr9ecz6Ha4V"
+        "7f+0f6r5/qlK64t573NOvD/k+kNOPJ49//52OGdIvNC/H3P/Ap9k1s4G5QdF//DvN24jue8="
+    ),
+    "index0_expected": (
+        "eNqlVM1u00AQXtttFdoeItJDRavWEhxSKI7jJE1SLoBaWqEcaE+Ii9l4N7bB3o3sTSAIiT4Cj9EHQOLa"
+        "B+DACXHkgngABBckyrrZbW2XUBAjrT/N7Hz7M996Xm137qmKAqRp4C048wC4LfDjVDrWAgX+nQOzYIb7"
+        "U6m8PB4pWSyIuCJ4k2xByyIonvGm0/OlLBaz6Rlectay4JWvZvFA3nM+y1P/kidR3m//M0NT/7CfrPkD"
+        "wXujjv08LoMsyhrucd4M+HdL9r3MbyjrV7ggvyHyl0vn9ZTjShKYPTlZMfELX5pfS85rA9yHQ2jTyLXZ"
+        "YPAMEhjDoW/HI8K82IO+3aEODLaJ6xNsu5jgCDIMaIR8AqOR3RsQh/mU8D2WtFuLQpvHXCeTo8dxK6W7"
+        "8mIfKC9XlKX51ZNYkl8unp13gY/1pI7F83f+pK1eP9LsDzo42E8wia3k9P1xfEzTup3WXug0J9xFgdMC"
+        "AzE/K/wdgd9+jtfbVScUvuOTpzja1DudLb3aMkyjBu4QFFEf6eWqVW+a7WZ7Xb/Rdyn/dmnAOAQsccIg"
+        "iXVhjJFOiR41LKtVbTpruhNA4upDHMW8rGJRvewx1o83KxU4Xt1wKXUDHNNB5GDDoWGFURo4XC9SCYJh"
+        "eLMf0SfYYTpqmWYN1hsbqFqHNYS7LbNRdxCEDavd63V7poXaXWvDWgPAQCMSj0JguGRgeDD2xhEWAQN7"
+        "di+CIbY9lPKAwfBzdpIFQ98BRoSDiNp9iPjjcEFyrBATnhB7fBUGu+B/TREaqjldJe6e9stxbiGn9yU+"
+        "vvM3ImlSV4nXQPa/z7/Bklhbzb0biTu/OW/alkRM8if1EZDrI9LWcvz3aha3cvn589dSPTfTp7Vcf56w"
+        "f1twZfs/7Z9atn9quf3lundFTM4fCv6hCDyc/3P99kTMzMUl/92E+kt8lNo7bUxcFF2g3y9OGbss"
+    ),
+    "hidden": (
+        "eNqtVTFv00AUPtttFdoOFe1QEdRagqGF4jhO0iSFAVCLIpSBdmQxF9/FNth3kX0JFCHRHwG/BcZKLB2Y"
+        "EGJmQaxICISERDk3d41tCKVSn+R8ec/vu3v3vsvL8632HVVRgDQNvAIjD4CbAn9MpGMNUOCfM2AaTHF/"
+        "IpWXx30liwURVwRvnFW1LIK5EW8y/X4+i3PZ9AwvqbUleK1LWdwT6a9nszz1P3kS5fl2PjE0cYr9ZM/v"
+        "Cd57dejn8SLIouzhNudNgbOzpJ7z/OSyr/JctSSuToEb83/qKZ8LSV28Xp13MfELn+tf37xbeAnuwgG0"
+        "aeTarN9/DAmM4cC3413CvNiDvt2mDgy2iOsTbLuY4AgyfBoOfsIimNRQ1K4vCu0ecB1Njh7HzdS9UJ7u"
+        "AOXZklKcXT6KJfkrc6PzLPBnLelzKibto7Z8ZV+zP+hgbyfBJLaU0//n4SFN63qsjdBxRriLAicFBuL9"
+        "tPC7Ar/9Gq7XUscI1vbJIxxt6O32pl5uGKZRAbcIiqiP9JWyVa2bzXpzTb/acyn/7NCAcQhY4oRBEuvA"
+        "GCOdEj2qWVajXHdWdSeAxNUHOIp9Hh8uqq94jPXijVIJDlc3XErdAMe0HznYcGhYYpQGDteGlIJgEF7r"
+        "RfQhdpiOGqZZgdXaOipXYQXhTsOsVR0EYc1qdrudrmmhZsdat1YBMNAuiXdDYLikb3gw9oYRFgEDe3Y3"
+        "giG2PZTygMG4+EdZMPQdYEQ4iKjdgwj5xAVJWSEmPCH2+CoMds7k9zEzknP0RWDreJ4Ocws5vc/x5zu/"
+        "I5ImdZV4GWTnQv4Ozou11dy9kdj9S71pK4qY5I+bMyA3Z6St5vhf1Cxu5vLz9VdSMzkzx7Xc/B6zf1Nw"
+        "5d/D8XzVsvNVy+0v170tYvL9geAfiEBj9t/92xYxMxeX/Ldj+i/xfmrvtL0QB0Un6PcbzizMng=="
+    ),
+    "duplicate": (
+        "eNqtVM1u00AQ3sRtFdoeItpDRavWEhxSKI7jJE1SLoBaWqEcaE+Ii9l4N7aLvRvZm0AQEn0EHqMPgMS1"
+        "D8CBE+LIBfEACC5IlHWz29irhh+pI9lf5vN8u7Mzm3m9036Qz+WANA28A2MPgLsCP02luSYo8PccmAUz"
+        "3J9Kxal4kstiQfA5oZtki1oWQXGsm05/X8hiMRue0SW5loSudD2LR/Kc81ld/h91EuX5Dr4wNPUf+8ma"
+        "PxK6t/mRr+IKyKKs4T7XzYDLsySfq/zksq4FhV+5gJfPtYSYPcusmPiFr41vC84bAzyEA2jTyLVZv/8c"
+        "EhjDgW/HQ8K82IO+3aYODHaI6xNsu5jgCDIMaIR8AqOh3e0Th/mU8D2WtTtLojdPeZ9Mjh7H7VTfcy8P"
+        "QO7Vam55fu2MS+JLxXG+i/zZSOqY4qR91tZunmj2Rx0cHSSYcKtKf3+entJ0385rL/o0J9wlgdMCA/F9"
+        "Vvi7Ar//Gq23l5/QkLZPnuFoS2+3t/VK0zCNKrhHUER9pJcqVq1hthqtDf1Wz6X83aEB4xCwxAmDhOvA"
+        "GCOdEj2qW1az0nDWdSeAxNUHOIp5WcWiesljrBdvlctwtLrhUuoGOKb9yMGGQ8MyozRweL9IOQgG4e1e"
+        "RA+xw3TUNM0qrNU3UaUGqwh3mma95iAI61ar2+10TQu1OtamtQ6AgYYkHobAcEnf8GDsjRgWAQN7djeC"
+        "IbY9lPKAwfALdhYFQ98BRoSDiNo9iPjlcEGSVogJD4g9vgqDnUu5/3Pjdo5/CNw7n5ej2ILS7yv8+cHv"
+        "iJTJvkq8AbL/e/UOLoi188q9kbh7Qb5pWxac1E+aI0CZI9LWFf2HfBa3lXg1/2pq5mbmtKbM5wn7t4RW"
+        "jv/z+all56em7C/XvS84+f1Y6I8F8Xj+z/XbF5yp8FL/fkL9JT5J7Z02Jg6K/tK/3y4quvg="
+    ),
+    "capital": (
+        "eNqtVM1u00AQ3sQtCm0PEemholVrCQ4pFMdxkiYpF0AtrVAOtCfExWy8G9tg70brTSAIiT4Cj9EHQOLa"
+        "B+DACXHkgngABBckyrrZbWxD+JE6kv1lPs+3OzuzmZc7nbv5XA4o08AbMPEAuCXxw0ySa4GCeM+DOXBB"
+        "+DOJuCwe59JYkHxO6qbZopZGUJzoZpPfS2kspsNTujjXstSVr6TxUJ1zIa3L/6NOoTrfwSeOZv5jP1Xz"
+        "+1L3Oj/2s7gC0qhquC90F8D5WZzPJXFyVVd1robkV0q/9lM9l2Ni7jSzYuwXPje/lJxXBrgHh9CmzLX5"
+        "YPAUEhjBoW9HI8K9yIO+3aEODHaI6xNs72KCGeQYUIZ8AtnI7g2Iw31KxB7L2s0l2ZtHok+mQE/gdqLv"
+        "uecHIPdiNbe8sHbKxfHl4iTfRfFsxHVMcMo+amvXjjX7vQ4OD2KMudVMf7+fnNBk385qL/s0L90libMS"
+        "A/l9Tvq7Er/+GK+3l5/SkI5PnmC2pXc623q1ZZhGDdwmiFEf6eWqVW+a7WZ7Q7/ed6l4d2nABQQ8dsIg"
+        "5rowwkinRGcNy2pVm8667gSQuPoQs0iUVS6qlz3O+9FWpQLHqxsupW6AIzpgDjYcGlY4pYEj+kUqQTAM"
+        "b/QZfYwdrqOWadZgvbGJqnVYQ7jbMht1B0HYsNq9XrdnWqjdtTatdQAMNCLRKASGSwaGByNvzHAGDOzZ"
+        "PQZDbHso4QGD42f8NAqGvgMMhgNG7T5E4nK4IE4rxEQERJ5YhcPuudz/+Uk7Jz8k7p3Ny3FsIdPvi+L5"
+        "Ju6Ikqm+KrwK0v/77B0sybXzmXujcPc3+SZtWXJKP22OgMwcUbae0b/Lp3E7E5/Nv5aYuak5rWXm85T9"
+        "21Krxv/Z/NTS81PL7K/WvSM59f1I6o8k8WDhz/Xbl5yZ4ZX+7ZT6K3yY2DtpXB4U/aV/PwGnSrsM"
+    ),
+    "object": (
+        "eNqtVUFv0zAUdppuKlsPhe0wMbRFgsMGI03Tdm0HB0AbqlAPbEcuwY3dJJDYVeIWhpDYj4DfAsdJXHbg"
+        "hBBnLogrEgIhITGc1V6TQIFJe5Lz9b28z37257w+2+rczikKkKaCl2DsAXBD4Pd8MtYEBf6cBTNgmvv5"
+        "RF4W95U0FkRcEbxJVlPTCEpj3lTy/VwaS+n0FC+utS147Ytp3BPpr4ppXu4/eRLl/nY+MpQ/wXryzO8K"
+        "3rvcyM/iBZBGeYbbnDcNTs/ies7xnctzlfuq83GWx6/P/a6nHOfjuni9Gj/F2C98anx5/Xb+BbgDh9Ci"
+        "oWOxweARJDCCQ8+KdglzIxd6Vofa0N8ijkew5WCCQ8jwSTj4MQthXMOiem1BaHef62hwdDluJu6F8mQH"
+        "KE+XlMXi8lEszl8pjfczz8dafM6JmLQP6vLlfdV6r4G9nRjj2FJG/x+HhzSp67E2QsdZ4S4InBLoi/cz"
+        "wu8J/PpzNF87N0Gwjkce4nBD63Q2tUpTN/QquElQSD2krVTMWsNoNVpr2pW+Q/mzS33GwWexE/hxrAsj"
+        "jDRKtLBums1Kw17VbB8SRxviMPJ4fDSptuIy1o82ymU4ml13KHV8HNFBaGPdpkGZUerbXBtS9v1hcLUf"
+        "0gfYZhpqGkYV1urrqFKDVYS7TaNesxGEdbPV63V7holaXXPdXAVAR7sk2g2A7pCB7sLIHUVYCHTsWr0Q"
+        "BthyUcIDOuPiH2XBwLOBHmI/pFYfIuQRB8RlBZjwhMjlszDYPZXvY3Ys5/iHwPZxPx3lFjJ6n+HjG78j"
+        "kiZ1lXgJpPtC9g7OiblzmXsjsfeHepO2KGKSP6nPgEyfkbaa4X/OpXEzk5+tv5royak+rmb694T1W4Ir"
+        "/x6O+6ua7q9qZn057y0Rk+8PBP9ABJrFv5/ftogZmbjkv5lw/hLvJdZO2nOxUfQP/X4BvaLMmw=="
+    ),
 }
 
 
@@ -349,9 +449,57 @@ class JniExportPins(unittest.TestCase):
             entries={NATIVE_ENTRY: "honest", X86_64_ENTRY: "x64extra"}, entry=X86_64_ENTRY,
         )
 
+    def test_bad_x86_64_library_before_clean_arm64_fails(self):
+        # SHAI F1: the verifier reads libraries in zip order; check every one, not only the last.
+        entries = {X86_64_ENTRY: "x64extra", NATIVE_ENTRY: "honest"}
+        apk = self.apk("multi_abi_reversed", entries)
+        forward = self.apk("multi_abi_forward", {NATIVE_ENTRY: "honest", X86_64_ENTRY: "x64extra"})
+        with zipfile.ZipFile(apk) as z:
+            self.assertEqual(z.namelist(), ["classes.dex", X86_64_ENTRY, NATIVE_ENTRY])
+        with zipfile.ZipFile(forward) as z:
+            self.assertEqual(z.namelist(), ["classes.dex", NATIVE_ENTRY, X86_64_ENTRY])
+        expected = ["%s exports Java_ symbols %s, expected only LocalEngine.generate" % (X86_64_ENTRY, [EXPECTED, EXTRA])]
+        self.assert_problems(apk, expected)
+
+    def test_bad_library_between_two_clean_libraries_fails(self):
+        # Hope: a bad library in the middle is rejected; checking only the first and last is not enough.
+        # The verifier reads every lib/<abi>/libshai_local.so, so the third entry uses another ABI path.
+        third = "lib/riscv64/libshai_local.so"
+        apk = self.apk("three_libraries", {NATIVE_ENTRY: "honest", X86_64_ENTRY: "x64extra", third: "honest"})
+        with zipfile.ZipFile(apk) as z:
+            self.assertEqual(z.namelist(), ["classes.dex", NATIVE_ENTRY, X86_64_ENTRY, third])
+        expected = ["%s exports Java_ symbols %s, expected only LocalEngine.generate" % (X86_64_ENTRY, [EXPECTED, EXTRA])]
+        self.assert_problems(apk, expected)
+
     def test_x86_64_only_bad_library_fails(self):
         # J18: x86_64 is a supported shaiAbi, so an x86_64-only APK is checked too.
         self.assert_rejected("x64extra", [EXPECTED, EXTRA], entries={X86_64_ENTRY: "x64extra"}, entry=X86_64_ENTRY)
+
+    def test_defined_jni_export_at_dynsym_index_zero_fails(self):
+        # SHAI F2 / J7: every dynamic symbol is read, including index 0, even in a malformed library.
+        self.assert_rejected("index0", ["Java_evil_hook", EXPECTED])
+
+    def test_expected_jni_export_only_at_dynsym_index_zero_passes(self):
+        # J7: the expected export at index 0 still counts.
+        apk = self.apk("index0_expected")
+        self.assertEqual(calls.native_jni_export_problems(apk), [])
+        self.assertEqual(self.run_main(apk), (0, "GUARD-CALLS VERIFY OK\n"))
+
+    def test_hidden_extra_jni_export_fails(self):
+        # J11: a defined Java_ symbol counts whatever its visibility.
+        self.assert_rejected("hidden", [EXPECTED, EXTRA])
+
+    def test_duplicate_expected_jni_export_fails(self):
+        # J17: duplicate symbols are not deduplicated; exactly one expected export is allowed.
+        self.assert_rejected("duplicate", [EXPECTED, EXPECTED])
+
+    def test_expected_jni_export_with_different_case_fails(self):
+        # The expected name is compared case-sensitively.
+        self.assert_rejected("capital", [EXPECTED.replace("LocalEngine_generate", "LocalEngine_Generate")])
+
+    def test_extra_jni_object_symbol_fails(self):
+        # A defined Java_ symbol counts whatever its type, not only STT_FUNC.
+        self.assert_rejected("object", [EXPECTED, EXTRA])
 
     def test_32_bit_library_fails(self):
         # J14: a library that is not 64-bit ELF is rejected, not skipped.
