@@ -79,6 +79,10 @@ baseline = load("baseline_mutation_pins", "tools/gradle/verify_guard_baseline.py
 # Its only Java_ export is therefore LocalEngine_Generate, which differs only in case.
 # object: extra, with entry 2's st_info byte (file offset 564) set from 0x12 (GLOBAL FUNC)
 # to 0x11 (GLOBAL OBJECT). The extra Java_ export is therefore an STT_OBJECT symbol.
+# local: extra, with entry 2's st_info byte (file offset 564) set from 0x12 to 0x02 (LOCAL FUNC).
+# notype: extra, with entry 2's st_info byte (file offset 564) set from 0x12 to 0x10 (GLOBAL NOTYPE).
+# protected: extra, with entry 2's st_other byte (file offset 565) set from 0 to 3 (STV_PROTECTED).
+# internal: extra, with entry 2's st_other byte (file offset 565) set from 0 to 1 (STV_INTERNAL).
 ELF_FIXTURES = {
     "honest": (
         "eNqtVM1u00AQ3sQtCm0PEemholVrCQ4pFMdxkiYpF0AtrVAOtCfExWy8G9tg70brTSAIiT4Cj9EHQOLa"
@@ -353,6 +357,62 @@ ELF_FIXTURES = {
         "kiZ1lXgJpPtC9g7OiblzmXsjsfeHepO2KGKSP6nPgEyfkbaa4X/OpXEzk5+tv5royak+rmb694T1W4Ir"
         "/x6O+6ua7q9qZn057y0Rk+8PBP9ABJrFv5/ftogZmbjkv5lw/hLvJdZO2nOxUfQP/X4BvaLMmw=="
     ),
+    "local": (
+        "eNqtVc9v0zAUdpptKtsOE9thYmiLBIeNH2matms7OADaUIV6YDtyCW7sJoHErhK3MITE/gj4W+A4icsO"
+        "nBDizAVxRUIgJCSGs9prYigwaU9Kv76X99nP73Nfn221bxc0DUjTwUsw8gC4IfD7RDbWAEX+OQOmwRT3"
+        "JzJ5Ku5reSyKuCZ446yq5xHMjXiT2ffzeZzLp+d4aa0twWtdyOOeSH81m+cV/pMnUZ5v5yNDEyfYT/b8"
+        "ruC9Kwx9Fc+DPMoebnPeFDg9S+s5y08u+yrPVTvqyRS4Pv+7nvI5l9bF6zV4F1O/+Kn+5fXbhRfgDhxA"
+        "h8aew/r9R5DABA4CJ9klzE98GDht6sJwi3gBwY6HCY4hwyfh4McshmkNS/q1RaHdfa6jxdHnuJm5F9qT"
+        "HaA9XdaWZleOYmn+6tzoPAv8uZL2OROT9kFfubSvO+8NsLeTYhpbVvT/cXhIs7oeayN0nBHuosBJgaF4"
+        "Py38rsCvP4frtQpjBGsH5CGON4x2e9MoN0zLrICbBMU0QMZq2a7WrWa9ecW43PMo/+zQkHEIWepEYRrr"
+        "wAQjgxIjrtl2o1x31ww3hMQzBjhOAh4fLmqs+oz1ko1SCQ5XNz1KvRAntB+72HRpVGKUhi7XhpTCcBBd"
+        "7cX0AXaZgRqWVYHV2joqV2EF4U7DqlVdBGHNbna7na5lo2bHXrfXADDRLkl2I2B6pG/6MPGHERYDE/tO"
+        "N4YRdnyU8YDJuPhHWTAKXGDGOIyp04MIBcQDaVkRJjwh8fkqDHZO5fcxM5Jz9EVg63ieDnOLit5n+PON"
+        "3xFJk7pKvAjyc0G9g/Ni7YJybyR2/1Bv1pZETPLHzRmgzBlpawr/cyGPm0q+Wn8lM5Nzc1xX5veY/ZuC"
+        "K/8ejuernp+vurK/XPeWiMn3B4J/IAKN2b/3b1vELCUu+W/G9F/ivczeWXsuDor+od8vaubMjA=="
+    ),
+    "notype": (
+        "eNqtVc9v0zAUdpptKtsOE9thYmiLBIeNH2matms7OADaUIV6YDtyCW7sJoHErhK3MITE/gj4W+A4icsO"
+        "nBDizAVxRUIgJCSGs9prYigwaU9Kv76X99nP73Nfn221bxc0DUjTwUsw8gC4IfD7RDbWAEX+OQOmwRT3"
+        "JzJ5Ku5reSyKuCZ446yq5xHMjXiT2ffzeZzLp+d4aa0twWtdyOOeSH81m+cV/pMnUZ5v5yNDEyfYT/b8"
+        "ruC9Kwx9Fc+DPMoebnPeFDg9S+s5y08u+yrPVTtqzRS4Pv+7nvI5l9bF6zV4auoXP9W/vH678ALcgQPo"
+        "0NhzWL//CBKYwEHgJLuE+YkPA6dNXRhuES8g2PEwwTFk+CQc/JjFMK1hSb+2KLS7z3W0OPocNzP3Qnuy"
+        "A7Sny9rS7MpRLM1fnRudZ4E/V9I+Z2LSPugrl/Z1570B9nZSTGPLiv4/Dg9pVtdjbYSOM8JdFDgpMBTv"
+        "p4XfFfj153C9VmGMYO2APMTxhtFubxrlhmmZFXCToJgGyFgt29W61aw3rxiXex7lnx0aMg4hS50oTGMd"
+        "mGBkUGLENdtulOvumuGGkHjGAMdJwOPDRY1Vn7FeslEqweHqpkepF+KE9mMXmy6NSozS0OXakFIYDqKr"
+        "vZg+wC4zUMOyKrBaW0flKqwg3GlYtaqLIKzZzW6307Vs1OzY6/YaACbaJcluBEyP9E0fJv4wwmJgYt/p"
+        "xjDCjo8yHjAZF/8oC0aBC8wYhzF1ehChgHggLSvChCckPl+Fwc6p/D5mRnKOvghsHc/TYW5R0fsMf77x"
+        "OyJpUleJF0F+Lqh3cF6sXVDujcTuH+rN2pKISf64OQOUOSNtTeF/LuRxU8lX669kZnJujuvK/B6zf1Nw"
+        "5d/D8XzV8/NVV/aX694SMfn+QPAPRKAx+/f+bYuYpcQl/82Y/ku8l9k7a8/FQdE/9PsFuB7Mmg=="
+    ),
+    "protected": (
+        "eNqtVc9v0zAUdpptKtsOE9thYmiLBIeNH2matms7OADaUIV6YDtyCW7sJoHErhK3MITE/gj4W+A4icsO"
+        "nBDizAVxRUIgJCSGs9prYigwaU9Kv76X99nP73Nfn221bxc0DUjTwUsw8gC4IfD7RDbWAEX+OQOmwRT3"
+        "JzJ5Ku5reSyKuCZ446yq5xHMjXiT2ffzeZzLp+d4aa0twWtdyOOeSH81m+cV/pMnUZ5v5yNDEyfYT/b8"
+        "ruC9Kwx9Fc+DPMoebnPeFDg9S+s5y08u+yrPVUvj+hS4Pv+7nvI5l9bF6zV4F1O/+Kn+5fXbhRfgDhxA"
+        "h8aew/r9R5DABA4CJ9klzE98GDht6sJwi3gBwY6HCY4hwyfh4McshmkNS/q1RaHdfa6jxdHnuJm5F9qT"
+        "HaA9XdaWZleOYmn+6tzoPAv8uZL2OROT9kFfubSvO+8NsLeTYhpbVvT/cXhIs7oeayN0nBHuosBJgaF4"
+        "Py38rsCvP4frtQpjBGsH5CGON4x2e9MoN0zLrICbBMU0QMZq2a7WrWa9ecW43PMo/+zQkHEIWepEYRrr"
+        "wAQjgxIjrtl2o1x31ww3hMQzBjhOAh4fLmqs+oz1ko1SCQ5XNz1KvRAntB+72HRpVGKUhi7XhpTCcBBd"
+        "7cX0AXaZgRqWVYHV2joqV2EF4U7DqlVdBGHNbna7na5lo2bHXrfXADDRLkl2I2B6pG/6MPGHERYDE/tO"
+        "N4YRdnyU8YDJuPhHWTAKXGDGOIyp04MIBcQDaVkRJjwh8fkqDHZO5fcxM5Jz9EVg63ieDnOLit5n+PON"
+        "3xFJk7pKvAjyc0G9g/Ni7YJybyR2/1Bv1pZETPLHzRmgzBlpawr/cyGPm0q+Wn8lM5Nzc1xX5veY/ZuC"
+        "K/8ejuernp+vurK/XPeWiMn3B4J/IAKN2b/3b1vELCUu+W/G9F/ivczeWXsuDor+od8v06/Mnw=="
+    ),
+    "internal": (
+        "eNqtVc9v0zAUdpptKtsOE9thYmiLBIeNH2matms7OADaUIV6YDtyCW7sJoHErhK3MITE/gj4W+A4icsO"
+        "nBDizAVxRUIgJCSGs9prYigwaU9Kv76X99nP73Nfn221bxc0DUjTwUsw8gC4IfD7RDbWAEX+OQOmwRT3"
+        "JzJ5Ku5reSyKuCZ446yq5xHMjXiT2ffzeZzLp+d4aa0twWtdyOOeSH81m+cV/pMnUZ5v5yNDEyfYT/b8"
+        "ruC9Kwx9Fc+DPMoebnPeFDg9S+s5y08u+yrPVUvj2hS4Pv+7nvI5l9bF6zV4F1O/+Kn+5fXbhRfgDhxA"
+        "h8aew/r9R5DABA4CJ9klzE98GDht6sJwi3gBwY6HCY4hwyfh4McshmkNS/q1RaHdfa6jxdHnuJm5F9qT"
+        "HaA9XdaWZleOYmn+6tzoPAv8uZL2OROT9kFfubSvO+8NsLeTYhpbVvT/cXhIs7oeayN0nBHuosBJgaF4"
+        "Py38rsCvP4frtQpjBGsH5CGON4x2e9MoN0zLrICbBMU0QMZq2a7WrWa9ecW43PMo/+zQkHEIWepEYRrr"
+        "wAQjgxIjrtl2o1x31ww3hMQzBjhOAh4fLmqs+oz1ko1SCQ5XNz1KvRAntB+72HRpVGKUhi7XhpTCcBBd"
+        "7cX0AXaZgRqWVYHV2joqV2EF4U7DqlVdBGHNbna7na5lo2bHXrfXADDRLkl2I2B6pG/6MPGHERYDE/tO"
+        "N4YRdnyU8YDJuPhHWTAKXGDGOIyp04MIBcQDaVkRJjwh8fkqDHZO5fcxM5Jz9EVg63ieDnOLit5n+PON"
+        "3xFJk7pKvAjyc0G9g/Ni7YJybyR2/1Bv1pZETPLHzRmgzBlpawr/cyGPm0q+Wn8lM5Nzc1xX5veY/ZuC"
+        "K/8ejuernp+vurK/XPeWiMn3B4J/IAKN2b/3b1vELCUu+W/G9F/ivczeWXsuDor+od8vyKnMnQ=="
+    ),
 }
 
 
@@ -461,15 +521,24 @@ class JniExportPins(unittest.TestCase):
         expected = ["%s exports Java_ symbols %s, expected only LocalEngine.generate" % (X86_64_ENTRY, [EXPECTED, EXTRA])]
         self.assert_problems(apk, expected)
 
-    def test_bad_library_between_two_clean_libraries_fails(self):
-        # Hope: a bad library in the middle is rejected; checking only the first and last is not enough.
-        # The verifier reads every lib/<abi>/libshai_local.so, so the third entry uses another ABI path.
+    def test_bad_library_at_any_position_among_three_libraries_fails(self):
+        # A bad library is rejected whether it is first, in the middle or last in zip order.
+        # The verifier reads every lib/<abi>/libshai_local.so, including riscv64, and does not
+        # check the library's machine, so the existing clean and bad fixtures serve as data here.
         third = "lib/riscv64/libshai_local.so"
-        apk = self.apk("three_libraries", {NATIVE_ENTRY: "honest", X86_64_ENTRY: "x64extra", third: "honest"})
-        with zipfile.ZipFile(apk) as z:
-            self.assertEqual(z.namelist(), ["classes.dex", NATIVE_ENTRY, X86_64_ENTRY, third])
-        expected = ["%s exports Java_ symbols %s, expected only LocalEngine.generate" % (X86_64_ENTRY, [EXPECTED, EXTRA])]
-        self.assert_problems(apk, expected)
+        order = [NATIVE_ENTRY, X86_64_ENTRY, third]
+        cases = (
+            ("first", ["extra", "honest", "honest"], NATIVE_ENTRY),
+            ("middle", ["honest", "x64extra", "honest"], X86_64_ENTRY),
+            ("last", ["honest", "honest", "x64extra"], third),
+        )
+        for position, libs, bad in cases:
+            with self.subTest(position=position):
+                apk = self.apk("three_libraries", dict(zip(order, libs)))
+                with zipfile.ZipFile(apk) as z:
+                    self.assertEqual(z.namelist(), ["classes.dex"] + order)
+                expected = ["%s exports Java_ symbols %s, expected only LocalEngine.generate" % (bad, [EXPECTED, EXTRA])]
+                self.assert_problems(apk, expected)
 
     def test_x86_64_only_bad_library_fails(self):
         # J18: x86_64 is a supported shaiAbi, so an x86_64-only APK is checked too.
@@ -486,8 +555,14 @@ class JniExportPins(unittest.TestCase):
         self.assertEqual(self.run_main(apk), (0, "GUARD-CALLS VERIFY OK\n"))
 
     def test_hidden_extra_jni_export_fails(self):
-        # J11: a defined Java_ symbol counts whatever its visibility.
+        # J11: a hidden (STV_HIDDEN) defined Java_ symbol still counts.
         self.assert_rejected("hidden", [EXPECTED, EXTRA])
+
+    def test_extra_jni_symbol_with_other_binding_type_or_visibility_fails(self):
+        # A defined Java_ symbol counts for LOCAL binding, STT_NOTYPE, and PROTECTED and INTERNAL visibility.
+        for fixture in ("local", "notype", "protected", "internal"):
+            with self.subTest(fixture=fixture):
+                self.assert_rejected(fixture, [EXPECTED, EXTRA])
 
     def test_duplicate_expected_jni_export_fails(self):
         # J17: duplicate symbols are not deduplicated; exactly one expected export is allowed.
@@ -498,7 +573,7 @@ class JniExportPins(unittest.TestCase):
         self.assert_rejected("capital", [EXPECTED.replace("LocalEngine_generate", "LocalEngine_Generate")])
 
     def test_extra_jni_object_symbol_fails(self):
-        # A defined Java_ symbol counts whatever its type, not only STT_FUNC.
+        # An STT_OBJECT defined Java_ symbol also counts.
         self.assert_rejected("object", [EXPECTED, EXTRA])
 
     def test_32_bit_library_fails(self):
