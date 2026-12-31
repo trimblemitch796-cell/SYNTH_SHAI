@@ -22,6 +22,15 @@ python -m pip install -r requirements.txt
 python -m unittest discover -v
 ```
 
+The artifact-verifier tests in `test_guard_dex_verifier_bootstrap.py`, `test_voice_gate3_r11.py` and `test_voice_gate3_r12.py` check APK signatures with `apksigner`. They need `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) set to an Android SDK that has `build-tools/35.0.0/apksigner`, plus a JDK on `PATH`. `ANDROID_HOME` is checked first, so if it points to an SDK without build-tools 35.0.0, a correct `ANDROID_SDK_ROOT` is ignored. On CI, the `ubuntu-latest` runner image provides the SDK and JDK. Without the SDK build tools, 9 of those tests fail with "cannot verify the APK signature: apksigner 35.0.0 was not found". That message means apksigner was not found where `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) points: either build-tools 35.0.0 is not installed, or the variable points to the wrong place. Check the SDK installation and the variables. If apksigner is found but no JDK is on `PATH`, the same 9 tests fail with "APK signature does not verify". That message can also mean a real signing fault, so first check that `java -version` works. If it fails, install a JDK and rerun. If Java works and you still see "APK signature does not verify", treat it as a real failure. Fix any environment problem and run the suite again. Investigate any failure that remains; do not skip or weaken those tests:
+
+```sh
+export ANDROID_HOME=/path/to/android-sdk   # must contain build-tools/35.0.0/apksigner
+export JAVA_HOME=/path/to/jdk
+export PATH="$JAVA_HOME/bin:$PATH"
+python -m unittest discover -v
+```
+
 Document any tests you could not execute. Do not claim that CI passing proves real-world safety.
 
 ## Issue reports
