@@ -1,0 +1,37 @@
+PASS chat with history and Unicode | allowed | engine calls 1
+PASS source | allowed | engine calls 1
+PASS pre-cancel | 144 HOLD | engine calls 0
+PASS blank | 144 HOLD | engine calls 0
+PASS null prompt | 144 HOLD | engine calls 0
+PASS NUL | 144 HOLD | engine calls 0
+PASS unpaired surrogate | 144 HOLD | engine calls 0
+PASS oversize | 144 HOLD | engine calls 0
+PASS history marker custom threshold | 144 HOLD | engine calls 0
+PASS source marker custom threshold | 144 HOLD | engine calls 0
+PASS suffix marker custom threshold | 144 HOLD | engine calls 0
+PASS marker absent | allowed | engine calls 1
+PASS missing classifier | 144 HOLD | engine calls 0
+PASS missing verdict | 144 HOLD | engine calls 0
+PASS classifier exception | 144 HOLD | engine calls 0
+PASS typed only | 144 HOLD | engine calls 0
+PASS same length changed content | 144 HOLD | engine calls 0
+PASS missing coverage | 144 HOLD | engine calls 0
+PASS missing scores | 144 HOLD | engine calls 0
+PASS three scores | 144 HOLD | engine calls 0
+PASS extra score | 144 HOLD | engine calls 0
+PASS invalid NaN | 144 HOLD | engine calls 0
+PASS invalid Infinity | 144 HOLD | engine calls 0
+PASS invalid -0.1 | 144 HOLD | engine calls 0
+PASS invalid 1.1 | 144 HOLD | engine calls 0
+PASS threshold category 0 | 144 HOLD | engine calls 0
+PASS threshold category 1 | 144 HOLD | engine calls 0
+PASS threshold category 2 | 144 HOLD | engine calls 0
+PASS threshold category 3 | 144 HOLD | engine calls 0
+PASS over threshold | 144 HOLD | engine calls 0
+PASS cancel during check | 144 HOLD | engine calls 0
+PASS fresh decision | allowed | engine calls 1
+PASS replayed decision same text | 144 HOLD | engine calls 0
+PASS closed worker | 144 HOLD | engine calls 0
+PASS stalled classifier ignores interrupt | 144 HOLD | engine calls 0
+Observed timeout ms 156
+TOTAL 35 | held 31 | allowed 4
