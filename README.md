@@ -15,6 +15,18 @@ cannot yet be sold or deployed as a secure service.
 
 **V2–V4 execution-boundary correction (1 November 2026) — 144 HOLD:** Signed-administrator, default-deny dispatch, separate-process worker and Linux resource-limit prototypes remain **offline research implementations**. Resource limits do **not** establish a complete security sandbox, trusted operator identity, filesystem or network isolation, or permission for live execution. Passing project-maintained tests does **not** constitute an independent audit or deployment authorization. **Consequential use remains at `144 HOLD`** pending independent review and explicit human authorization. See [the verified-core inventory](docs/VERIFIED_CORE.md) and [threat model](docs/THREAT_MODEL.md).
 
+### Founder’s update — 30 December 2026
+
+I’ve led SYNTH_SHAI from my Android phone from day one. I’ve used it to direct AI-assisted development, review code changes, coordinate independent reviews and test offline builds on the device itself. Cloud tools and GitHub Actions have handled remote builds and automated checks.
+
+I’m waiting for my laptop to arrive before I begin the next major integration phase. In the meantime, I’ll keep working on reviews, testing, documentation and planning how the separate Android builds will fit together.
+
+My priority is a reliable, privacy-focused AI assistant that works offline and keeps people in control.
+
+*Connection over power. Rejuvenation always.*
+
+— Mitch Trimble, Founder of SYNTH_SHAI
+
 ## 1. Mission
 
 SYNTH_SHAI is a long-term, human-governed research and engineering project exploring how helpful AI can combine useful reasoning with *explicit consent, evidence checks, uncertainty awareness, contradiction detection, safe recovery, and human accountability*.
