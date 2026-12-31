@@ -152,5 +152,120 @@ class ImeSettleWaitTest(unittest.TestCase):
                 self.assert_bounded_when_keyboard_never_reports_shown(reply)
 
 
+class TimedClock(RecordingClock):
+    """RecordingClock plus every monotonic() reading, so the 5 s IME deadline can be checked on the fake clock."""
+
+    def monotonic(self):
+        value = super().monotonic()
+        self.log.append(("mono", value))
+        return value
+
+
+class ImeSettleTimingPinTest(unittest.TestCase):
+    setUp, tearDown = base.FakeRunTest.setUp, base.FakeRunTest.tearDown
+
+    def run_never_shown(self):
+        app = LateKeyboardFakeLessonApp(late_polls=None, late_reply="mInputShown=false")
+        clock = TimedClock(app.log)
+        smoke.adb = app.adb
+        smoke.hierarchy = app.render
+        smoke.read_prefs = lambda **_: app.prefs()
+        smoke.history = lambda **_: base.LOOKUP
+        smoke.time = clock
+        with contextlib.redirect_stdout(io.StringIO()):
+            smoke.lesson001_steps(base.LOOKUP)
+            smoke.lesson001_pending_edit_steps(base.LOOKUP)
+        wins = edit_windows(app.log)
+        edits = [w for w in wins if any(e[0] == "alt-end" for e in w)]
+        self.assertEqual(len(edits), 2)
+        return edits
+
+    def test_ime_poll_interval_is_exactly_0_1_seconds(self):
+        for win in self.run_never_shown():
+            alt = next(i for i, e in enumerate(win) if e[0] == "alt-end")
+            polls = [i for i, e in enumerate(win[:alt]) if e == ("dumpsys",)]
+            self.assertGreater(len(polls), 2)
+            for start, end in zip(polls, polls[1:]):
+                sleeps = [e[1] for e in win[start + 1:end] if e[0] == "sleep"]
+                self.assertEqual(sleeps, [0.1], "each wait between keyboard polls is exactly 0.1 s")
+
+    def test_ime_deadline_is_exactly_5_seconds_on_the_fake_clock(self):
+        for win in self.run_never_shown():
+            alt = next(i for i, e in enumerate(win) if e[0] == "alt-end")
+            before = win[:alt]
+            first_poll = next(i for i, e in enumerate(before) if e == ("dumpsys",))
+            starts = [e[1] for e in before[:first_poll] if e[0] == "mono"]
+            self.assertEqual(len(starts), 1, "the deadline is the monotonic reading just before the first keyboard poll")
+            start = starts[0]
+            checks = [e[1] for e in before[first_poll:] if e[0] == "mono"]
+            self.assertGreaterEqual(len(checks), 2)
+            self.assertLess(checks[-2], start + 5, "the wait is still going before 5 s have passed on the fake clock")
+            self.assertGreaterEqual(checks[-1], start + 5, "the wait stops once 5 s have passed on the fake clock")
+            self.assertLess(checks[-1], start + 5.2, "the stop is the first check at or after the 5 s deadline")
+
+
+class UnroundedTimedClock(TimedClock):
+    """TimedClock, but sleep durations are logged exactly as passed, without rounding to 3 decimals."""
+
+    def sleep(self, s):
+        self.log.append(("sleep", s))
+        base._Clock.sleep(self, s)
+
+
+class ImeSettlePrecisionPinTest(unittest.TestCase):
+    """Pins the IME poll sleep exactly, and pins the 5 s deadline as tightly as this fake clock allows.
+
+    The fake clock advances 0.01 s on every monotonic() call. With a 0.1 s poll, the check just before the
+    wait stops is 4.96 s after the deadline reading, and the check that stops it is 5.07 s after it.
+    Any deadline D with 4.96 < D <= 5.07 therefore stops on that same check and cannot be told apart here.
+    That includes 5.01 and 5.05. Deadlines at or below 4.96 s, or above 5.07 s, stop on a different check
+    and fail these assertions. The poll interval itself is compared exactly, with no rounding.
+    """
+
+    setUp, tearDown = base.FakeRunTest.setUp, base.FakeRunTest.tearDown
+
+    def run_never_shown(self):
+        app = LateKeyboardFakeLessonApp(late_polls=None, late_reply="mInputShown=false")
+        clock = UnroundedTimedClock(app.log)
+        smoke.adb = app.adb
+        smoke.hierarchy = app.render
+        smoke.read_prefs = lambda **_: app.prefs()
+        smoke.history = lambda **_: base.LOOKUP
+        smoke.time = clock
+        with contextlib.redirect_stdout(io.StringIO()):
+            smoke.lesson001_steps(base.LOOKUP)
+            smoke.lesson001_pending_edit_steps(base.LOOKUP)
+        wins = edit_windows(app.log)
+        edits = [w for w in wins if any(e[0] == "alt-end" for e in w)]
+        self.assertEqual(len(edits), 2)
+        return edits
+
+    def test_ime_poll_sleep_is_exactly_0_1_seconds_unrounded(self):
+        for win in self.run_never_shown():
+            alt = next(i for i, e in enumerate(win) if e[0] == "alt-end")
+            polls = [i for i, e in enumerate(win[:alt]) if e == ("dumpsys",)]
+            self.assertGreater(len(polls), 2)
+            for start, end in zip(polls, polls[1:]):
+                sleeps = [e[1] for e in win[start + 1:end] if e[0] == "sleep"]
+                self.assertEqual(sleeps, [0.1], "each keyboard poll sleep is exactly 0.1 s, recorded without rounding")
+
+    def test_ime_deadline_stops_on_the_fake_clock_check_that_brackets_5_seconds(self):
+        for win in self.run_never_shown():
+            alt = next(i for i, e in enumerate(win) if e[0] == "alt-end")
+            before = win[:alt]
+            first_poll = next(i for i, e in enumerate(before) if e == ("dumpsys",))
+            starts = [e[1] for e in before[:first_poll] if e[0] == "mono"]
+            self.assertEqual(len(starts), 1)
+            start = starts[0]
+            checks = [e[1] for e in before[first_poll:] if e[0] == "mono"]
+            self.assertGreaterEqual(len(checks), 2)
+            self.assertAlmostEqual(checks[-2] - start, 4.96, places=6,
+                                   msg="the last check that keeps waiting is 4.96 s after the deadline reading")
+            self.assertAlmostEqual(checks[-1] - start, 5.07, places=6,
+                                   msg="the check that stops the wait is 5.07 s after the deadline reading")
+            self.assertLess(checks[-2] - start, 5)
+            self.assertGreaterEqual(checks[-1] - start, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

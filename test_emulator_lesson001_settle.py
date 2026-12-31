@@ -162,5 +162,199 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(screen.taps, [])
 
 
+class _RecordingClock(submitted._Clock):
+    """The fake clock, plus every sleep duration in call order. No real time passes."""
+
+    def __init__(self):
+        super().__init__()
+        self.sleeps = []
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        super().sleep(s)
+
+
+def enabled_only(enabled):
+    """The real capture with only the Save control's own enabled flag changed; clickable and bounds stay as captured."""
+    root = shifted(0)
+    smoke.control(smoke.dialog_root(root), smoke.LESSON_SAVE_BUTTON).set("enabled", "true" if enabled else "false")
+    return root
+
+
+class _FailingScreen(_Screen):
+    """Serves the first dump, then fails every later UI read the way hierarchy() fails: AssertionError."""
+
+    def hierarchy(self):
+        if self.reads >= 1:
+            self.reads += 1
+            raise AssertionError("UI hierarchy unavailable: injected dump failure")
+        return super().hierarchy()
+
+
+class SettleMutationPinTest(unittest.TestCase):
+    """Pins settle behaviour that the original settle tests left free: the exact extra-read limit, the 0.3 s pause,
+    enabled alone, settling before the explanation box is judged, and a failed UI read during the wait."""
+
+    def setUp(self):
+        self.saved = {k: getattr(smoke, k) for k in ("adb", "hierarchy", "time")}
+        self.clock = _RecordingClock()
+        smoke.time = self.clock
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(smoke, k, v)
+
+    def screen(self, dumps, screen=None):
+        screen = _Screen(dumps) if screen is None else screen
+        smoke.hierarchy, smoke.adb = screen.hierarchy, screen.adb
+        return screen
+
+    def quietly(self, call, *args, **kwargs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return call(*args, **kwargs)
+
+    def test_never_settling_layout_stops_after_exactly_six_more_dumps(self):
+        screen = self.screen([shifted(d) for d in range(0, 400, 7)])
+        with self.assertRaises(AssertionError) as ctx:
+            self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "never", swipes=0)
+        self.assertIn("never settled after 6 more UI dumps", str(ctx.exception))
+        self.assertEqual(screen.reads, 7, "one first dump plus exactly 6 more")
+        self.assertEqual(screen.taps, [])
+
+    def test_settle_pauses_exactly_0_3_seconds_before_each_extra_dump(self):
+        screen = self.screen([shifted(0)])
+        self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "still", swipes=0)
+        self.assertEqual(self.clock.sleeps, [0.3], "one 0.3 s pause before the confirming dump")
+        self.assertEqual(screen.reads, 2)
+
+        self.clock.sleeps.clear()
+        screen = self.screen([shifted(d) for d in range(0, 400, 7)])
+        with self.assertRaises(AssertionError):
+            self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "never", swipes=0)
+        self.assertEqual(self.clock.sleeps, [0.3] * 6, "a 0.3 s pause before each of the 6 extra dumps")
+
+    def test_layout_differing_only_in_enabled_is_not_settled(self):
+        base = smoke.settle_signature(enabled_only(True))
+        self.assertNotEqual(base, smoke.settle_signature(enabled_only(False)), "enabled alone")
+
+        # enabled flips off, then on again and stays on. Ignoring enabled would treat the first two dumps as settled
+        # and refuse the disabled Save; honouring enabled waits until the later enabled dumps agree and taps.
+        screen = self.screen([enabled_only(True), enabled_only(False), enabled_only(True), enabled_only(True)])
+        self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "enabled only", swipes=0)
+        self.assertEqual(screen.reads, 4, "the dump that differs only in enabled must not count as settled")
+        self.assertEqual(screen.taps, [SAVE_TAP])
+
+    def test_explanation_box_focus_waits_for_two_matching_dumps(self):
+        screen = self.screen([shifted(d) for d in (160, 110, 60, 0, 0)])
+        view = self.quietly(smoke.focus_lesson_explanation_box)
+        self.assertEqual(screen.reads, 5, "focus must not judge the box from a dump taken while the layout moves")
+        self.assertEqual(screen.taps, [])
+        self.assertIsNotNone(view["field_node"])
+
+    def test_explanation_box_focus_on_a_layout_that_never_settles_stops(self):
+        screen = self.screen([shifted(d) for d in range(0, 400, 7)])
+        with self.assertRaises(AssertionError) as ctx:
+            self.quietly(smoke.focus_lesson_explanation_box, swipes=0)
+        self.assertIn("never settled", str(ctx.exception))
+        self.assertEqual(screen.reads, 7)
+        self.assertEqual(screen.taps, [])
+
+    def test_failed_ui_read_during_settling_is_a_failure_not_a_settled_layout(self):
+        # hierarchy() itself retries, then raises AssertionError. The settle wait does not catch that: the failure
+        # propagates and nothing is tapped. Treating the previous dump as settled would tap it.
+        screen = self.screen(None, screen=_FailingScreen([shifted(0)]))
+        with self.assertRaises(AssertionError) as ctx:
+            self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "failed read", swipes=0)
+        self.assertIn("UI hierarchy unavailable", str(ctx.exception))
+        self.assertEqual(screen.taps, [])
+        self.assertEqual(screen.reads, 2)
+
+
+def box_shifted(dy):
+    """The real capture with the explanation box and everything inside it moved down by dy px."""
+    root = shifted(0)
+    field = smoke.lesson_view(root)["field_node"]
+    for node in field.iter("node"):
+        x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", node.get("bounds")))
+        node.set("bounds", f"[{x1},{y1 + dy}][{x2},{y2 + dy}]")
+    return root
+
+
+class _OrderedScreen(_Screen):
+    """Records each UI read in a shared event log, in the order it happens relative to sleeps."""
+
+    def __init__(self, dumps, events):
+        super().__init__(dumps)
+        self.events = events
+
+    def hierarchy(self):
+        self.events.append(("read",))
+        return super().hierarchy()
+
+
+class _OrderedClock(_RecordingClock):
+    """Records each sleep, unrounded, in the same event log as the UI reads."""
+
+    def __init__(self, events):
+        super().__init__()
+        self.events = events
+
+    def sleep(self, s):
+        self.events.append(("sleep", s))
+        super().sleep(s)
+
+
+class SettleReviewPinTest(unittest.TestCase):
+    """Review follow-up: the 0.3 s pause happens before each extra read, and the explanation-box snapshot
+    returned after settling is the settled one, not an earlier dump."""
+
+    def setUp(self):
+        self.saved = {k: getattr(smoke, k) for k in ("adb", "hierarchy", "time")}
+        self.events = []
+        smoke.time = _OrderedClock(self.events)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(smoke, k, v)
+
+    def screen(self, dumps):
+        screen = _OrderedScreen(dumps, self.events)
+        smoke.hierarchy, smoke.adb = screen.hierarchy, screen.adb
+        return screen
+
+    def quietly(self, call, *args, **kwargs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return call(*args, **kwargs)
+
+    def test_each_settle_pause_comes_before_the_next_ui_read(self):
+        screen = self.screen([shifted(0)])
+        self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "still", swipes=0)
+        self.assertEqual(self.events, [("read",), ("sleep", 0.3), ("read",)],
+                         "a still layout is read, paused for 0.3 s, then read again")
+        self.assertEqual(screen.taps, [SAVE_TAP])
+
+        self.events.clear()
+        screen = self.screen([shifted(d) for d in range(0, 400, 7)])
+        with self.assertRaises(AssertionError) as ctx:
+            self.quietly(smoke.tap_lesson_control, smoke.LESSON_SAVE_BUTTON, "never", swipes=0)
+        self.assertIn("never settled", str(ctx.exception))
+        self.assertEqual(self.events, [("read",)] + [("sleep", 0.3), ("read",)] * 6,
+                         "each of the 6 extra reads is preceded by its own 0.3 s pause")
+        self.assertEqual(screen.taps, [])
+
+    def test_explanation_box_focus_returns_the_settled_box_position(self):
+        # The box itself moves, then comes to rest. The Save button stays where the capture put it.
+        dumps = [box_shifted(dy) for dy in (40, 20, 0, 0)]
+        settled_bounds = smoke.lesson_view(box_shifted(0))["field_node"].get("bounds")
+        moving_bounds = smoke.lesson_view(box_shifted(40))["field_node"].get("bounds")
+        self.assertNotEqual(settled_bounds, moving_bounds)
+        screen = self.screen(dumps)
+        view = self.quietly(smoke.focus_lesson_explanation_box)
+        self.assertEqual(screen.reads, 4, "the box is judged only after two dumps agree")
+        self.assertEqual(view["field_node"].get("bounds"), settled_bounds,
+                         "the returned explanation box is the one from the settled snapshot, not an earlier dump")
+        self.assertEqual(screen.taps, [])
+
+
 if __name__ == "__main__":
     unittest.main()
