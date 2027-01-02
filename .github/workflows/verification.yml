@@ -11,7 +11,7 @@ permissions:
 jobs:
   offline-verification:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +30,112 @@ jobs:
 
       - name: Run verification tests
         run: python -m unittest discover -v
+
+      # Stage 2 of the guard-dex skip audit (stage 1 is the SHAI_REQUIRE_GUARD_DEX_TOOLS opt-in).
+      # The guard-dex routing tests look for kotlinc, the JDK, d8, dexdump and android.jar at fixed
+      # /workspace paths, and for honest voice APKs under fixed /tmp paths. None of these exist on a
+      # GitHub runner, so those tests skip there. tools/ci/provision_guard_dex_tools.sh provisions
+      # exactly those paths from hash-checked downloads (including a hash-pinned Temurin JDK),
+      # refuses destinations that already hold files, and rebuilds the honest APK from committed
+      # fixtures. tools/ci/run_guard_dex_strict.py then runs the guard-dex modules with strict mode
+      # on and fails if any test skips, fails or errors, or if the test count is not the expected
+      # one. The steps above are unchanged and still run with the flag unset.
+      - name: Provision pinned guard-dex tools and honest APK fixtures
+        # Clean environment: start from an empty environment and pass only an explicit allowlist, so no
+        # inherited variable (JAVA_OPTS, BASH_ENV, JVM option variables, ...) can reach the script or
+        # the tools it runs. PATH keeps the directory of the python that setup-python selected, then
+        # the standard system directories. RUNNER_TEMP is required by the script.
+        run: |
+          python_path=$(command -v python) || { echo "guard-dex provisioning: python not found on PATH"; exit 1; }
+          python_dir=$(dirname -- "$python_path") || exit 1
+          case "$python_dir" in /*) ;; *) python_dir="$PWD/$python_dir" ;; esac
+          exec env -i \
+            PATH="$python_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            HOME=/tmp \
+            TMPDIR=/tmp \
+            LANG=C.UTF-8 \
+            LC_ALL=C.UTF-8 \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            bash --noprofile --norc -eo pipefail tools/ci/provision_guard_dex_tools.sh
+
+      - name: Run guard-dex tests (strict; skips, failures and a wrong test count fail)
+        env:
+          ANDROID_HOME: /workspace/qwen_guard/tools/sdk
+          JAVA_HOME: /workspace/qwen_guard/tools/jdk
+          SHAI_REQUIRE_GUARD_DEX_TOOLS: '1'
+        # Reviewed constants: exact test count and exact module list. Call out any change in review.
+        # Clean environment: re-run this step's script from an empty environment with only an explicit
+        # allowlist, so no inherited variable (JAVA_OPTS, BASH_ENV, JVM option variables, ...) can
+        # reach the checks, the runner or the tests. It re-runs itself only if a variable outside
+        # the allowlist is present.
+        run: |
+          # Re-run under the clean environment unless this process already has only allowlisted
+          # variables. The decision depends on the actual environment, not on a marker variable.
+          clean_env=1
+          while IFS= read -r env_name; do
+            case "$env_name" in
+              PATH|HOME|TMPDIR|LANG|LC_ALL|JAVA_HOME|ANDROID_HOME|SHAI_REQUIRE_GUARD_DEX_TOOLS) ;;
+              PWD|OLDPWD|SHLVL|_) ;;
+              *) clean_env=0 ;;
+            esac
+          done < <(compgen -e)
+          if [ "$clean_env" != 1 ]; then
+            python_path=$(command -v python) || { echo "GUARD-DEX STRICT FAIL: python not found on PATH"; exit 1; }
+            python_dir=$(dirname -- "$python_path") || exit 1
+            case "$python_dir" in /*) ;; *) python_dir="$PWD/$python_dir" ;; esac
+            step_script=$(realpath -- "$0") || { echo "GUARD-DEX STRICT FAIL: cannot locate the step script"; exit 1; }
+            exec env -i \
+              PATH="/workspace/qwen_guard/tools/jdk/bin:$python_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+              HOME=/tmp \
+              TMPDIR=/tmp \
+              LANG=C.UTF-8 \
+              LC_ALL=C.UTF-8 \
+              JAVA_HOME=/workspace/qwen_guard/tools/jdk \
+              ANDROID_HOME=/workspace/qwen_guard/tools/sdk \
+              SHAI_REQUIRE_GUARD_DEX_TOOLS=1 \
+              bash --noprofile --norc -eo pipefail "$step_script"
+          fi
+          unset JAVACMD JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS JAVA_OPTS KOTLIN_RUNNER KOTLIN_COMPILER KOTLIN_TOOL
+          export PATH="$JAVA_HOME/bin:$PATH"
+          # The pinned java must exist and be executable, and PATH must resolve java to that file,
+          # so a missing or non-executable pinned java cannot fall through to another java.
+          pinned_java=/workspace/qwen_guard/tools/jdk/bin/java
+          if ! test -f "$pinned_java" || ! test -x "$pinned_java"; then
+            echo "GUARD-DEX STRICT FAIL: pinned java $pinned_java is missing, not a regular file, or not executable"
+            exit 1
+          fi
+          if ! found_java=$(command -v java); then
+            echo "GUARD-DEX STRICT FAIL: java not found on PATH"
+            exit 1
+          fi
+          # The pinned java must be the literal path: a symlinked java, bin directory or JDK directory
+          # resolves somewhere else and is refused.
+          if ! literal_real=$(realpath -- "$pinned_java") || [ "$literal_real" != "$pinned_java" ]; then
+            echo "GUARD-DEX STRICT FAIL: pinned java $pinned_java is a symlink or resolves through one"
+            exit 1
+          fi
+          if ! found_real=$(realpath -- "$found_java") || ! pinned_real=$(realpath -- "$pinned_java") \
+              || [ "$found_real" != "$pinned_real" ]; then
+            echo "GUARD-DEX STRICT FAIL: java on PATH ($found_java) does not resolve to the pinned $pinned_java"
+            exit 1
+          fi
+          if ! java_version=$("$JAVA_HOME/bin/java" -version 2>&1); then
+            echo "GUARD-DEX STRICT FAIL: cannot run $JAVA_HOME/bin/java -version"
+            exit 1
+          fi
+          case $'\n'"$java_version"$'\n' in
+            *$'\n'"OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)"$'\n'*) ;;
+            *)
+              echo "GUARD-DEX STRICT FAIL: unexpected Java version; expected 17.0.21.1+2"
+              printf '%s\n' "$java_version"
+              exit 1
+              ;;
+          esac
+          python -B tools/ci/run_guard_dex_strict.py 314 \
+            test_guard_routing_bootstrap \
+            test_guard_dex_require_tools \
+            test_guard_dex_verifier_bootstrap \
+            test_guard_routing_and_baseline
 
   # Python 3.13+ is the first CPython that emits ResourceWarning for unclosed
   # sqlite3 connections, so this job is where the SQLite leak guard
