@@ -190,6 +190,13 @@ TOOLS_GRADLE_PINS = {
     "tools/gradle/verify_guard_classes.py": "e75c7a12851227f869456c43b09a65e152d72400980ece0f14458ebf1120b6a6",
     "tools/gradle/verify_shared_guard_build.py": "5138f3fc7a42aa940a2ec26c8a59fbf83b28900dac607ff3f81fdf07ae0eb1e2",
 }
+# TRANSITIONAL (Vietnamese guard 8.x landing, step 1a of 3; remove in step 3):
+# Allow exactly the current pin (in TOOLS_GRADLE_PINS) OR step 1b's final hash for these two files.
+# No wildcards; fail-closed for any third hash and for all other files.
+TRANSITIONAL_TOOLS_GRADLE_PINS = {
+    "tools/gradle/guard-baseline.sha256": "e6338feea4269d93f11869db7e96525e32220023318c819bf023dc675f2e8247",
+    "tools/gradle/verify_guard_baseline.py": "19debffb490eca3fd5d433a1a8b2d827e928b3f36adf1549edf2a35a2b8aaabd",
+}
 # Present on the bootstrap branch and on B. B also carries the two B-only verifiers above.
 TOOLS_GRADLE_REQUIRED = tuple(p for p in TOOLS_GRADLE_PINS if p not in (
     "tools/gradle/verify_guard_classes.py",
@@ -251,7 +258,10 @@ def _workflow_trust_problems(pr):
         if err:
             problems.append(err)
             continue
-        if blob is None or hashlib.sha256(blob).hexdigest() != TOOLS_GRADLE_PINS[rel]:
+        allowed = (TOOLS_GRADLE_PINS[rel],)
+        if rel in TRANSITIONAL_TOOLS_GRADLE_PINS:
+            allowed = allowed + (TRANSITIONAL_TOOLS_GRADLE_PINS[rel],)
+        if blob is None or hashlib.sha256(blob).hexdigest() not in allowed:
             problems.append("%s differs from the reviewed tools/gradle file (Muskegon W1)" % rel)
     if tool_paths:
         for rel in TOOLS_GRADLE_REQUIRED:
